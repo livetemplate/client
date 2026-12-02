@@ -24,6 +24,20 @@ import type {
   Uploader,
 } from "./types";
 
+/** Chunk size for WebSocket uploads when neither the server nor the caller sets one. */
+export const DEFAULT_CHUNK_SIZE = 256 * 1024;
+
+/**
+ * Returns the chunk size the server sent in an upload_start response, or
+ * undefined when it sent none or sent something unusable (not a number, not
+ * finite, below one byte).
+ */
+function serverChunkSize(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const size = Math.floor(value);
+  return size > 0 ? size : undefined;
+}
+
 export class UploadHandler {
   private entries: Map<string, UploadEntry> = new Map();
   private pendingFiles: Map<string, File[]> = new Map(); // uploadName -> files
@@ -56,7 +70,7 @@ export class UploadHandler {
     private sendMessage: (message: any) => void,
     options: UploadHandlerOptions = {}
   ) {
-    this.chunkSize = options.chunkSize || 256 * 1024; // 256KB default
+    this.chunkSize = options.chunkSize || DEFAULT_CHUNK_SIZE;
     this.onProgress = options.onProgress;
     this.onComplete = options.onComplete;
     this.onError = options.onError;
@@ -275,6 +289,7 @@ export class UploadHandler {
     response: UploadStartResponse
   ): Promise<void> {
     const { upload_name, entries: entryInfos } = response;
+    const chunkSize = serverChunkSize(response.chunk_size);
 
     // Store autoUpload configuration from first entry
     if (entryInfos.length > 0) {
@@ -329,6 +344,7 @@ export class UploadHandler {
         // dispatch then only ever sees a concrete mode.
         mode: info.mode ?? (info.external ? "direct" : "volume"),
         external: info.external,
+        chunkSize,
         sourceInput,
       };
 
@@ -663,6 +679,7 @@ export class UploadHandler {
    */
   private async uploadChunked(entry: UploadEntry): Promise<void> {
     const { file, id } = entry;
+    const chunkSize = entry.chunkSize ?? this.chunkSize;
     let offset = 0;
 
     this.warnIfMarkedFieldsCannotTravel(entry, "chunked WebSocket");
@@ -677,7 +694,7 @@ export class UploadHandler {
           throw new Error("Upload cancelled");
         }
         // Read chunk
-        const end = Math.min(offset + this.chunkSize, file.size);
+        const end = Math.min(offset + chunkSize, file.size);
         const chunk = file.slice(offset, end);
 
         // Convert to base64

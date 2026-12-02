@@ -1,4 +1,4 @@
-import { UploadHandler } from "../upload/upload-handler";
+import { DEFAULT_CHUNK_SIZE, UploadHandler } from "../upload/upload-handler";
 import type { UploadEntry, UploadStartResponse } from "../upload/types";
 
 // Mock FileReader to simulate async file reading behavior.
@@ -223,6 +223,71 @@ describe("UploadHandler", () => {
         })
       );
     });
+
+    // Offsets of the upload_chunk messages sent so far, in order.
+    const chunkOffsets = () =>
+      mockSendMessage.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.action === "upload_chunk")
+        .map((message) => message.offset);
+
+    const startChunkedUpload = async (
+      target: UploadHandler,
+      size: number,
+      extra: Record<string, unknown> = {},
+      autoUpload = true
+    ) => {
+      const file = createMockFile("big.bin", "x".repeat(size), "application/octet-stream");
+      await target.startUpload("test", [file]);
+      await target.handleUploadStartResponse({
+        upload_name: "test",
+        entries: [
+          { entry_id: "entry-1", client_name: "big.bin", valid: true, auto_upload: autoUpload },
+        ],
+        ...extra,
+      } as UploadStartResponse);
+      await jest.runAllTimersAsync();
+    };
+
+    it("chunks by the chunk_size the server sends (livetemplate#572)", async () => {
+      await startChunkedUpload(handler, 2500, { chunk_size: 1000 });
+
+      expect(chunkOffsets()).toEqual([0, 1000, 2000]);
+    });
+
+    it("lets the server's chunk_size override the handler's own option", async () => {
+      handler = new UploadHandler(mockSendMessage, { chunkSize: 2000 });
+
+      await startChunkedUpload(handler, 2500, { chunk_size: 1000 });
+
+      expect(chunkOffsets()).toEqual([0, 1000, 2000]);
+    });
+
+    it("keeps the server's chunk_size for an upload triggered later", async () => {
+      await startChunkedUpload(handler, 2500, { chunk_size: 1000 }, false);
+      expect(chunkOffsets()).toEqual([]);
+
+      handler.triggerPendingUploads("test");
+      await jest.runAllTimersAsync();
+
+      expect(chunkOffsets()).toEqual([0, 1000, 2000]);
+    });
+
+    it("uses the 256 KB default when the server sends no chunk_size", async () => {
+      await startChunkedUpload(handler, DEFAULT_CHUNK_SIZE + 10);
+
+      expect(DEFAULT_CHUNK_SIZE).toBe(256 * 1024);
+      expect(chunkOffsets()).toEqual([0, DEFAULT_CHUNK_SIZE]);
+    });
+
+    it.each([0, -1, 0.5, NaN, Infinity, "1000", null])(
+      "uses the 256 KB default when chunk_size is %p",
+      async (chunkSize) => {
+        await startChunkedUpload(handler, DEFAULT_CHUNK_SIZE + 10, { chunk_size: chunkSize });
+
+        expect(chunkOffsets()).toEqual([0, DEFAULT_CHUNK_SIZE]);
+      }
+    );
 
     it("posts a multipart upload (not WS chunks) when mode is proxied", async () => {
       const postMultipart = jest.fn().mockResolvedValue(undefined);

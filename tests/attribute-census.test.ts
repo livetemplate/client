@@ -57,7 +57,6 @@ const REAL_CORPUS = [
   "lvt-on:click",
   "lvt-on:click-away",
   "lvt-on:window:keydown",
-  "lvt-persist",
   "lvt-scroll-away",
   "lvt-scroll-sentinel",
   "lvt-upload",

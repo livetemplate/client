@@ -1,3 +1,4 @@
+import { actionNamesMatch } from "../utils/action-name";
 import { isDOMEventTrigger, SYNTHETIC_TRIGGERS, resolveTarget } from "./reactive-attributes";
 
 // ─── Trigger parsing for lvt-fx: attributes ─────────────────────────────────
@@ -126,7 +127,12 @@ export function processFxLifecycleAttributes(
       const parsed = parseFxTrigger(attr.name);
       if (!parsed.trigger || !FX_LIFECYCLE_SET.has(parsed.trigger)) continue;
       if (parsed.trigger !== lifecycle) continue;
-      if (parsed.actionName && parsed.actionName !== actionName) continue;
+      if (
+        parsed.actionName &&
+        (actionName === undefined || !actionNamesMatch(parsed.actionName, actionName))
+      ) {
+        continue;
+      }
 
       const effect = attr.name.match(/^lvt-fx:(\w+)/i)?.[1];
       if (!effect) continue;

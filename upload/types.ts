@@ -53,6 +53,12 @@ export interface UploadStartMessage {
 export interface UploadStartResponse {
   upload_name: string;
   entries: UploadEntryInfo[];
+  /**
+   * Chunk size in bytes for this upload's chunked WebSocket transfer, from the
+   * server's UploadConfig.ChunkSize. The server omits it when unset; the client
+   * then uses its own default.
+   */
+  chunk_size?: number;
 }
 
 export interface UploadChunkMessage {
@@ -125,6 +131,9 @@ export interface UploadEntry {
   error?: string;
   mode?: UploadMode;
   external?: ExternalUploadMeta;
+  // Chunk size in bytes the server asked for in the upload_start response.
+  // Unset means the handler's default.
+  chunkSize?: number;
   abortController?: AbortController;
   // The file input that triggered this upload, when known. Proxied uploads use
   // its enclosing form to serialize the form's value fields (e.g. a record id)
