@@ -337,6 +337,35 @@ describe("Reactive Attributes", () => {
       expect(matchesEvent(binding, "success")).toBe(false);
     });
 
+    // The HTML parser lowercases attribute names, so a trigger written
+    // on:saveDraft:pending is parsed with the action "savedraft" (client#178).
+    it.each(["saveDraft", "save_draft", "save-draft", "savedraft"])(
+      "matches a binding parsed as savedraft to the action %s",
+      (actionName) => {
+        const binding: ReactiveBinding = {
+          action: "addClass",
+          lifecycle: "pending",
+          actionName: "savedraft",
+        };
+
+        expect(matchesEvent(binding, "pending", actionName)).toBe(true);
+      }
+    );
+
+    it.each(["save-draft", "save_draft"])(
+      "matches a binding written as %s to the action saveDraft",
+      (written) => {
+        const binding: ReactiveBinding = {
+          action: "addClass",
+          lifecycle: "pending",
+          actionName: written,
+        };
+
+        expect(matchesEvent(binding, "pending", "saveDraft")).toBe(true);
+        expect(matchesEvent(binding, "pending", "save")).toBe(false);
+      }
+    );
+
     it("does not match different lifecycle events", () => {
       const binding: ReactiveBinding = {
         action: "reset",
@@ -380,6 +409,36 @@ describe("Reactive Attributes", () => {
       // Should reset for matching action
       processReactiveAttributes("success", "create-todo");
       expect(input.value).toBe("");
+    });
+
+    // Parsed from markup, as a browser would: the attribute name is lowercased.
+    it.each([
+      ["saveDraft", "saveDraft"],
+      ["saveDraft", "save_draft"],
+      ["saveDraft", "save-draft"],
+      ["save-draft", "saveDraft"],
+      ["save_draft", "saveDraft"],
+      ["save_draft", "save-draft"],
+    ])("fires a trigger scoped to %s for the action %s", (written, sent) => {
+      document.body.innerHTML = `<button id="b" name="${sent}" lvt-el:addClass:on:${written}:pending="busy">Save draft</button>`;
+      const button = document.getElementById("b")!;
+
+      processReactiveAttributes("pending", "deleteDraft");
+      expect(button.classList.contains("busy")).toBe(false);
+
+      processReactiveAttributes("pending", sent);
+      expect(button.classList.contains("busy")).toBe(true);
+    });
+
+    it("fires a camelCase scoped trigger from the lvt:pending event", () => {
+      setupReactiveAttributeListeners();
+      document.body.innerHTML = `<button id="b" name="saveDraft" lvt-el:addClass:on:saveDraft:pending="busy">Save draft</button>`;
+
+      document.dispatchEvent(
+        new CustomEvent("lvt:pending", { detail: { action: "saveDraft" } })
+      );
+
+      expect(document.getElementById("b")!.classList.contains("busy")).toBe(true);
     });
 
     it("processes multiple bindings on same element", () => {

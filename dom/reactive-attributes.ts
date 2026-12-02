@@ -8,6 +8,8 @@
  * 1. Lifecycle states (server action request-response cycle):
  *    - pending, success, error, done
  *    - Supports action scoping: lvt-el:reset:on:create-todo:success
+ *    - The action matches whatever its casing or separators: create-todo,
+ *      create_todo, createTodo and createtodo name the same action
  *
  * 2. Native DOM events (client-side, no server round-trip):
  *    - Any browser event: click, focusin, focusout, mouseenter, mouseleave, keydown, etc.
@@ -31,6 +33,7 @@
  * any unrelated re-render.
  */
 
+import { actionNamesMatch } from "../utils/action-name";
 import { recordAttr, recordClass } from "./client-owned-state";
 
 export type ReactiveAction =
@@ -206,7 +209,8 @@ export function matchesEvent(
 ): boolean {
   if (binding.lifecycle !== lifecycle) return false;
   if (!binding.actionName) return true;
-  return binding.actionName === actionName;
+  if (actionName === undefined) return false;
+  return actionNamesMatch(binding.actionName, actionName);
 }
 
 /**
@@ -216,39 +220,11 @@ export function processReactiveAttributes(
   lifecycle: LifecycleEvent,
   actionName?: string
 ): void {
-  // Target only elements with lvt-el: attributes instead of scanning all DOM elements.
-  // CSS doesn't support attribute-name-starts-with, so we build selectors from known
-  // method prefixes. This covers both unscoped (lvt-el:reset:on:success) and
-  // action-scoped (lvt-el:reset:on:create-todo:success) patterns.
-  const methodKeys = Object.keys(METHOD_MAP);
-  const selectorParts: string[] = [];
-
-  // Escape CSS-special characters in actionName for use in attribute selectors
-  const escapedAction = actionName
-    ? actionName.replace(/([^\w-])/g, "\\$1")
-    : undefined;
-
-  for (const m of methodKeys) {
-    selectorParts.push(`[lvt-el\\:${m}\\:on\\:${lifecycle}]`);
-    if (escapedAction) {
-      selectorParts.push(`[lvt-el\\:${m}\\:on\\:${escapedAction}\\:${lifecycle}]`);
-    }
-  }
-  const selector = selectorParts.join(", ");
-
-  let candidates: NodeListOf<Element>;
-  try {
-    candidates = document.querySelectorAll(selector);
-  } catch {
-    // If selector is still invalid despite escaping, scan targeted elements only
-    // by matching unscoped patterns (without actionName)
-    const fallbackParts = methodKeys.map(m => `[lvt-el\\:${m}\\:on\\:${lifecycle}]`);
-    try {
-      candidates = document.querySelectorAll(fallbackParts.join(", "));
-    } catch {
-      return; // Cannot construct any valid selector
-    }
-  }
+  // Scan every element. CSS has no attribute-name-starts-with selector, and a
+  // selector built from the action name would find only one spelling of it:
+  // a scoped trigger written on:save-draft:pending must fire for the action
+  // saveDraft (see utils/action-name.ts).
+  const candidates = document.querySelectorAll("*");
 
   candidates.forEach((element) => {
     Array.from(element.attributes).forEach((attr) => {

@@ -4,6 +4,7 @@ import {
   handleAnimateDirectives,
   handleShadowRootHydration,
   setupFxDOMEventTriggers,
+  processFxLifecycleAttributes,
 } from "../dom/directives";
 
 describe("handleScrollDirectives", () => {
@@ -1001,5 +1002,54 @@ describe("handleShadowRootHydration", () => {
       clonable: false,
       serializable: false,
     });
+  });
+});
+
+describe("processFxLifecycleAttributes", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const highlighted = (el: HTMLElement) => el.style.backgroundColor === "rgb(255, 193, 7)";
+
+  // Parsed from markup, as a browser would: the attribute name is lowercased,
+  // so on:saveDraft:success arrives as on:savedraft:success (client#178).
+  it.each([
+    ["saveDraft", "saveDraft"],
+    ["saveDraft", "save_draft"],
+    ["saveDraft", "save-draft"],
+    ["save-draft", "saveDraft"],
+    ["save_draft", "saveDraft"],
+  ])("fires an effect scoped to %s for the action %s", (written, sent) => {
+    document.body.innerHTML = `<div id="target" lvt-fx:highlight:on:${written}:success="flash"></div>`;
+    const target = document.getElementById("target")!;
+
+    processFxLifecycleAttributes(document.body, "success", sent);
+
+    expect(highlighted(target)).toBe(true);
+  });
+
+  it("does not fire a scoped effect for another action or for no action", () => {
+    document.body.innerHTML = `<div id="target" lvt-fx:highlight:on:saveDraft:success="flash"></div>`;
+    const target = document.getElementById("target")!;
+
+    processFxLifecycleAttributes(document.body, "success", "deleteDraft");
+    processFxLifecycleAttributes(document.body, "success");
+
+    expect(highlighted(target)).toBe(false);
+  });
+
+  it("fires an unscoped effect for any action", () => {
+    document.body.innerHTML = `<div id="target" lvt-fx:highlight:on:success="flash"></div>`;
+    const target = document.getElementById("target")!;
+
+    processFxLifecycleAttributes(document.body, "success", "saveDraft");
+
+    expect(highlighted(target)).toBe(true);
   });
 });
