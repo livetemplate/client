@@ -32,7 +32,6 @@ export const CORE_CLAIMS: readonly string[] = [
   "lvt-form:",
   "lvt-nav:",
   "lvt-key",
-  "lvt-persist",
   "lvt-no-intercept",
   "lvt-autofocus",
   "lvt-focus-trap",

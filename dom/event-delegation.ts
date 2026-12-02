@@ -281,15 +281,6 @@ export class EventDelegator {
           let actionElement = element;
           let isOrphanButton = false;
 
-          // Check for lvt-persist on form submit (auto-persist to database)
-          if (!action && eventType === "submit" && element instanceof HTMLFormElement) {
-            const persistTable = element.getAttribute("lvt-persist");
-            if (persistTable) {
-              action = `persist:${persistTable}`;
-              actionElement = element;
-            }
-          }
-
           // Orphan button detection (Tier 1: formless standalone buttons).
           // A <button name="action"> outside any form triggers the named action directly.
           // Resolution order for click events:
