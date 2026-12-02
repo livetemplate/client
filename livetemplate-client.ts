@@ -343,7 +343,6 @@ export class LiveTemplateClient {
     this.uploadHandler = new UploadHandler(
       (message) => this.send(message),
       {
-        chunkSize: 256 * 1024, // 256KB chunks
         onProgress: (entry) => {
           // Trigger DOM update to refresh upload progress
           if (this.wrapperElement) {
