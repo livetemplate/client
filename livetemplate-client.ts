@@ -2085,6 +2085,31 @@ export class LiveTemplateClient {
           return false;
         }
 
+        // lvt-guard: ask the page before replacing this element. A handler that holds
+        // state the server has not seen yet (text typed into the element, say) cancels
+        // the `lvt:before-update` event, and the element and its subtree stay as they
+        // are for this render. The event bubbles, so one listener on a container can
+        // guard every row inside it; `detail.to` is the element the server sent. Only
+        // guarded elements dispatch, so an unguarded page pays one attribute check.
+        // A keyed row updated by RangeDomApplier morphs through these same callbacks.
+        if (
+          fromEl.nodeType === Node.ELEMENT_NODE &&
+          toEl.nodeType === Node.ELEMENT_NODE &&
+          (fromEl as Element).hasAttribute("lvt-guard") &&
+          !(toEl as Element).hasAttribute("data-lvt-force-update")
+        ) {
+          const allowed = (fromEl as Element).dispatchEvent(
+            new CustomEvent("lvt:before-update", {
+              bubbles: true,
+              cancelable: true,
+              detail: { to: toEl },
+            })
+          );
+          if (!allowed) {
+            return false;
+          }
+        }
+
         // Carry client-created DOM state across the morph. The server never emits any of it, so
         // toEl lacks it and morphdom's attribute diff would strip it on every render. Both helpers
         // write onto toEl — the hook runs before morphAttrs, which stamps toEl onto the live
