@@ -715,3 +715,89 @@ describe("RangeDomApplier - cleanupMarkers", () => {
     expect(fx.wrapper.hasAttribute(TARGETED_APPLIED_ATTR)).toBe(false);
   });
 });
+
+describe("RangeDomApplier - adopting a row the page already made", () => {
+  // The page adds a row before the server confirms it, with the key the
+  // server will use. The confirming op must not add a second copy.
+  function localRow(key: string, text: string): Element {
+    const tr = document.createElement("tr");
+    tr.setAttribute("data-key", key);
+    const td = document.createElement("td");
+    td.textContent = text;
+    tr.appendChild(td);
+    return tr;
+  }
+  const keys = (fx: Fixture) =>
+    Array.from(fx.container.children).map((c) => c.getAttribute("data-key"));
+
+  it("i: updates the existing row in place and keeps its identity", () => {
+    const fx = makeFixture(3);
+    const local = localRow("row-new", "typed");
+    fx.container.insertBefore(local, fx.container.children[2]);
+    const item = { _k: "row-new", "0": "row-new", "1": "from-server" };
+    fx.itemState.set("row-new", item);
+    fx.hookCalls.length = 0;
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    expect(keys(fx)).toEqual(["row-0", "row-1", "row-new", "row-2"]);
+    expect(fx.container.children[2]).toBe(local);
+    expect(local.textContent).toBe("from-server");
+    // An adopted row was not added, so it gets no lvt-mounted.
+    expect(fx.hookCalls.filter((c) => c.hook === "lvt-mounted")).toEqual([]);
+  });
+
+  it("i: moves an existing row that is out of place", () => {
+    const fx = makeFixture(3);
+    const local = localRow("row-new", "typed");
+    fx.container.appendChild(local);
+    const item = { _k: "row-new", "0": "row-new", "1": "v" };
+    fx.itemState.set("row-new", item);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-0", item]]), {});
+    expect(keys(fx)).toEqual(["row-0", "row-new", "row-1", "row-2"]);
+    expect(fx.container.children[1]).toBe(local);
+  });
+
+  it("i: mixes adopted and new rows in the order the server sent", () => {
+    const fx = makeFixture(2);
+    const local = localRow("b", "typed");
+    fx.container.insertBefore(local, fx.container.children[1]);
+    const items = ["a", "b", "c"].map((k) => ({ _k: k, "0": k, "1": k }));
+    for (const it of items) fx.itemState.set(it._k, it);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-0", items]]), {});
+    expect(keys(fx)).toEqual(["row-0", "a", "b", "c", "row-1"]);
+    expect(fx.container.children[2]).toBe(local);
+  });
+
+  it("a: adopts a row that is already last", () => {
+    const fx = makeFixture(2);
+    const local = localRow("row-new", "typed");
+    fx.container.appendChild(local);
+    const item = { _k: "row-new", "0": "row-new", "1": "v" };
+    fx.itemState.set("row-new", item);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", item]]), {});
+    expect(keys(fx)).toEqual(["row-0", "row-1", "row-new"]);
+    expect(fx.container.lastElementChild).toBe(local);
+    expect(local.textContent).toBe("v");
+  });
+
+  it("p: adopts a row that is already first", () => {
+    const fx = makeFixture(2);
+    const local = localRow("row-new", "typed");
+    fx.container.insertBefore(local, fx.container.firstChild);
+    const item = { _k: "row-new", "0": "row-new", "1": "v" };
+    fx.itemState.set("row-new", item);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["p", item]]), {});
+    expect(keys(fx)).toEqual(["row-new", "row-0", "row-1"]);
+    expect(fx.container.firstElementChild).toBe(local);
+  });
+
+  it("does not move a row that is in place, so a selection inside it survives", () => {
+    const fx = makeFixture(2);
+    const local = localRow("row-new", "typed");
+    fx.container.insertBefore(local, fx.container.children[1]);
+    const insertBefore = jest.spyOn(fx.container, "insertBefore");
+    const item = { _k: "row-new", "0": "row-new", "1": "v" };
+    fx.itemState.set("row-new", item);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-0", item]]), {});
+    expect(insertBefore).not.toHaveBeenCalled();
+  });
+});
