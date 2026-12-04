@@ -40,6 +40,7 @@ export const CORE_CLAIMS: readonly string[] = [
   // Morphdom hooks.
   "lvt-ignore",
   "lvt-ignore-attrs",
+  "lvt-guard",
   // Change auto-wirer. It also still skips lvt-change and lvt-input, but those
   // were removed in v0.8.13 for lvt-on:: a leftover never sends its action, so
   // they stay unclaimed and warn.

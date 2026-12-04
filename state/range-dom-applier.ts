@@ -229,7 +229,8 @@ export class RangeDomApplier {
               op[1] as string,
               op[2],
               statics,
-              rangePath
+              rangePath,
+              morphdomOptions
             );
             break;
           case "a":
@@ -237,7 +238,8 @@ export class RangeDomApplier {
               container,
               op[1],
               statics,
-              rangePath
+              rangePath,
+              morphdomOptions
             );
             break;
           case "p":
@@ -245,7 +247,8 @@ export class RangeDomApplier {
               container,
               op[1],
               statics,
-              rangePath
+              rangePath,
+              morphdomOptions
             );
             break;
           case "o":
@@ -378,6 +381,12 @@ export class RangeDomApplier {
       );
       return false;
     }
+    this.morphRow(row, newRow, morphdomOptions);
+    return true;
+  }
+
+  /** Bring a live row to the state of a freshly rendered one, in place. */
+  private morphRow(row: Element, newRow: Element, morphdomOptions?: any): void {
     if (morphdomOptions) {
       // Override childrenOnly: the main morphdom call uses childrenOnly:true
       // because it's diffing the wrapper's children. For a single-row morph
@@ -397,7 +406,6 @@ export class RangeDomApplier {
       this.ctx.onNodeAdded?.(newRow);
       this.fireHookOnSubtree(newRow, "lvt-mounted");
     }
-    return true;
   }
 
   private applyInsertAfter(
@@ -405,7 +413,8 @@ export class RangeDomApplier {
     afterKey: string,
     items: any | any[],
     statics: string[],
-    rangePath: string
+    rangePath: string,
+    morphdomOptions?: any
   ): boolean {
     const anchor = this.findItemByKey(container, afterKey);
     if (!anchor) {
@@ -419,7 +428,9 @@ export class RangeDomApplier {
       statics,
       rangePath,
       this.indexOfChild(container, anchor) + 1,
-      (frag) => container.insertBefore(frag, anchor.nextSibling)
+      container,
+      () => anchor,
+      morphdomOptions
     );
   }
 
@@ -427,14 +438,23 @@ export class RangeDomApplier {
     container: Element,
     items: any | any[],
     statics: string[],
-    rangePath: string
+    rangePath: string,
+    morphdomOptions?: any
   ): boolean {
     return this.renderItemsAtomic(
       items,
       statics,
       rangePath,
       container.children.length,
-      (frag) => container.appendChild(frag)
+      container,
+      // After the last row that this op does not itself name: a row the page
+      // already made for one of these items must not anchor its own insert.
+      (adopted) => {
+        let last = container.lastElementChild;
+        while (last && adopted.has(last)) last = last.previousElementSibling;
+        return last;
+      },
+      morphdomOptions
     );
   }
 
@@ -442,34 +462,45 @@ export class RangeDomApplier {
     container: Element,
     items: any | any[],
     statics: string[],
-    rangePath: string
+    rangePath: string,
+    morphdomOptions?: any
   ): boolean {
     return this.renderItemsAtomic(
       items,
       statics,
       rangePath,
       0,
-      (frag) => container.insertBefore(frag, container.firstChild)
+      container,
+      () => null,
+      morphdomOptions
     );
   }
 
   /**
-   * Render N items into a scratch DocumentFragment, splicing them into the
-   * live DOM only if ALL renders succeeded. On partial failure no DOM
-   * mutation happens and the caller falls back to a full rebuild — this
-   * avoids `lvt-mounted` firing on items that morphdom is then about to
-   * re-add (which would double-fire the hook).
+   * Render N items and place them, in order, after the element `start`
+   * returns (null means the top of the container). Every item is rendered
+   * before the live DOM changes: on a failed render no mutation happens and
+   * the caller falls back to a full rebuild — this avoids `lvt-mounted` firing
+   * on items that morphdom is then about to re-add (which would double-fire
+   * the hook).
+   *
+   * A page may make a row before the server confirms it (an editor adds the
+   * line on Enter, a list adds the item on submit). When an item's key already
+   * names a child of the container, that child is adopted: it is morphed to
+   * the server's row and moved only if it is out of place, so focus and the
+   * caret inside it survive. Without this the row would show twice.
    */
   private renderItemsAtomic(
     items: any | any[],
     statics: string[],
     rangePath: string,
     baseIdx: number,
-    splice: (frag: DocumentFragment) => void
+    container: Element,
+    start: (adopted: Set<Element>) => Element | null,
+    morphdomOptions?: any
   ): boolean {
     const list = Array.isArray(items) ? items : [items];
-    const scratch = document.createDocumentFragment();
-    const newRows: Element[] = [];
+    const rendered: Element[] = [];
     for (let i = 0; i < list.length; i++) {
       const newRow = this.renderAndParse(
         list[i],
@@ -480,15 +511,70 @@ export class RangeDomApplier {
       if (!newRow) {
         return false;
       }
-      scratch.appendChild(newRow);
-      newRows.push(newRow);
+      rendered.push(newRow);
     }
-    splice(scratch);
-    for (const row of newRows) {
-      this.ctx.onNodeAdded?.(row);
-      this.fireHookOnSubtree(row, "lvt-mounted");
+
+    // One pass over the container's children, not one per item: a bulk append
+    // of N rows into M must stay O(N + M). A live row is adopted once; a second
+    // item with the same key (a server bug) is inserted as a new row.
+    // No map when nothing can match: an empty container, or rows with no key.
+    const byKey =
+      container.children.length && rendered.some((row) => this.keyOf(row) !== null)
+        ? this.childrenByKey(container)
+        : undefined;
+    const adopted = new Set<Element>();
+    const existing = rendered.map((row) => {
+      const live = byKey?.get(this.keyOf(row) ?? "");
+      if (!live || adopted.has(live)) return undefined;
+      adopted.add(live);
+      return live;
+    });
+
+    let cursor = start(adopted);
+    for (let i = 0; i < rendered.length; i++) {
+      const node = existing[i] ?? rendered[i];
+      const next = cursor
+        ? cursor.nextElementSibling
+        : container.firstElementChild;
+      // node === cursor: the item is the anchor itself. It is in place, and
+      // re-inserting it would drop focus and the selection inside it.
+      if (next !== node && node !== cursor) {
+        container.insertBefore(
+          node,
+          cursor ? cursor.nextSibling : container.firstChild
+        );
+      }
+      cursor = node;
+    }
+    for (let i = 0; i < rendered.length; i++) {
+      const live = existing[i];
+      if (live) {
+        this.morphRow(live, rendered[i], morphdomOptions);
+      } else {
+        this.ctx.onNodeAdded?.(rendered[i]);
+        this.fireHookOnSubtree(rendered[i], "lvt-mounted");
+      }
     }
     return true;
+  }
+
+  /** The key an element carries, under the first key attribute it has. */
+  private keyOf(el: Element): string | null {
+    for (const attr of KEY_ATTRIBUTES) {
+      const key = el.getAttribute(attr);
+      if (key !== null) return key;
+    }
+    return null;
+  }
+
+  /** The container's direct children by key; the first child wins a tie. */
+  private childrenByKey(container: Element): Map<string, Element> {
+    const byKey = new Map<string, Element>();
+    for (const child of Array.from(container.children)) {
+      const key = this.keyOf(child);
+      if (key !== null && !byKey.has(key)) byKey.set(key, child);
+    }
+    return byKey;
   }
 
   /**

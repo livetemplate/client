@@ -1,0 +1,143 @@
+/**
+ * lvt-guard: an element with this attribute gets a cancelable
+ * `lvt:before-update` event before the client replaces it. A listener that
+ * calls preventDefault() keeps the element as it is for that render.
+ */
+
+import { LiveTemplateClient } from "../livetemplate-client";
+
+describe("lvt-guard", () => {
+  let client: LiveTemplateClient;
+  let wrapper: HTMLElement;
+
+  beforeEach(() => {
+    client = new LiveTemplateClient();
+    document.body.replaceChildren();
+    wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", "test-guard");
+    document.body.appendChild(wrapper);
+  });
+
+  const tree = (text: string, cls = "a") => ({
+    s: [`<p lvt-guard class="`, `"><b>`, `</b></p><i>`, `</i>`],
+    0: cls,
+    1: text,
+    2: text,
+  });
+
+  it("updates a guarded element when nothing cancels the event", () => {
+    client.updateDOM(wrapper, tree("one"));
+    const seen: Element[] = [];
+    wrapper.addEventListener("lvt:before-update", (e) => {
+      seen.push((e as CustomEvent).detail.to);
+    });
+    client.updateDOM(wrapper, { 0: "b", 1: "two", 2: "two" });
+    expect(wrapper.querySelector("p")!.outerHTML).toBe(
+      `<p lvt-guard="" class="b"><b>two</b></p>`,
+    );
+    // The listener got the element the server sent, before it was applied.
+    expect(seen).toHaveLength(1);
+    expect(seen[0].textContent).toBe("two");
+  });
+
+  it("keeps the element and its subtree when the event is cancelled", () => {
+    client.updateDOM(wrapper, tree("one"));
+    const p = wrapper.querySelector("p")!;
+    p.querySelector("b")!.textContent = "typed by the user";
+    wrapper.addEventListener("lvt:before-update", (e) => e.preventDefault());
+    client.updateDOM(wrapper, { 0: "b", 1: "two", 2: "two" });
+    expect(wrapper.querySelector("p")).toBe(p);
+    expect(p.outerHTML).toBe(
+      `<p lvt-guard="" class="a"><b>typed by the user</b></p>`,
+    );
+    // An element outside the guard still takes the update.
+    expect(wrapper.querySelector("i")!.textContent).toBe("two");
+  });
+
+  it("takes a later update once the listener allows it", () => {
+    client.updateDOM(wrapper, tree("one"));
+    let hold = true;
+    wrapper.addEventListener("lvt:before-update", (e) => {
+      if (hold) e.preventDefault();
+    });
+    client.updateDOM(wrapper, { 1: "two", 2: "two" });
+    expect(wrapper.querySelector("b")!.textContent).toBe("one");
+    hold = false;
+    client.updateDOM(wrapper, { 1: "three", 2: "three" });
+    expect(wrapper.querySelector("b")!.textContent).toBe("three");
+  });
+
+  it("does not dispatch for an element without the attribute", () => {
+    client.updateDOM(wrapper, {
+      s: [`<p><b>`, `</b></p>`],
+      0: "one",
+    });
+    const listener = jest.fn();
+    wrapper.addEventListener("lvt:before-update", listener);
+    client.updateDOM(wrapper, { 0: "two" });
+    expect(listener).not.toHaveBeenCalled();
+    expect(wrapper.querySelector("b")!.textContent).toBe("two");
+  });
+
+  it("data-lvt-force-update on the server's element skips the guard", () => {
+    client.updateDOM(wrapper, {
+      s: [`<p lvt-guard`, `><b>`, `</b></p>`],
+      0: "",
+      1: "one",
+    });
+    wrapper.addEventListener("lvt:before-update", (e) => e.preventDefault());
+    client.updateDOM(wrapper, { 0: " data-lvt-force-update", 1: "two" });
+    expect(wrapper.querySelector("b")!.textContent).toBe("two");
+  });
+
+  it("guards by the live element: the render that drops the attribute is still asked", () => {
+    client.updateDOM(wrapper, {
+      s: [`<p`, `><b>`, `</b></p>`],
+      0: " lvt-guard",
+      1: "one",
+    });
+    const listener = jest.fn();
+    wrapper.addEventListener("lvt:before-update", listener);
+    // The server stops sending lvt-guard. The live element still has it.
+    client.updateDOM(wrapper, { 0: "", 1: "two" });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(wrapper.querySelector("p")!.hasAttribute("lvt-guard")).toBe(false);
+    // From then on the element is not guarded.
+    client.updateDOM(wrapper, { 1: "three" });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(wrapper.querySelector("b")!.textContent).toBe("three");
+  });
+
+  describe("on a keyed row", () => {
+    const rows = {
+      s: [`<div class="rows">`, `</div>`],
+      0: {
+        s: [`<p data-key="`, `" lvt-guard>`, `</p>`],
+        d: [
+          { _k: "k1", 0: "k1", 1: "one" },
+          { _k: "k2", 0: "k2", 1: "two" },
+        ],
+      },
+    };
+
+    it("guards a row that the server updates by key", () => {
+      client.updateDOM(wrapper, rows);
+      const k1 = wrapper.querySelector('[data-key="k1"]')!;
+      k1.textContent = "typed";
+      wrapper.addEventListener("lvt:before-update", (e) => {
+        if ((e.target as Element).getAttribute("data-key") === "k1") {
+          e.preventDefault();
+        }
+      });
+      client.updateDOM(wrapper, {
+        0: [
+          ["u", "k1", { 1: "ONE" }],
+          ["u", "k2", { 1: "TWO" }],
+        ],
+      });
+      expect(wrapper.querySelector('[data-key="k1"]')).toBe(k1);
+      expect(k1.textContent).toBe("typed");
+      expect(wrapper.querySelector('[data-key="k2"]')!.textContent).toBe("TWO");
+    });
+  });
+});
