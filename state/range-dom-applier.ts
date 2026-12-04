@@ -517,9 +517,11 @@ export class RangeDomApplier {
     // One pass over the container's children, not one per item: a bulk append
     // of N rows into M must stay O(N + M). A live row is adopted once; a second
     // item with the same key (a server bug) is inserted as a new row.
-    const byKey = container.children.length
-      ? this.childrenByKey(container)
-      : undefined;
+    // No map when nothing can match: an empty container, or rows with no key.
+    const byKey =
+      container.children.length && rendered.some((row) => this.keyOf(row) !== null)
+        ? this.childrenByKey(container)
+        : undefined;
     const adopted = new Set<Element>();
     const existing = rendered.map((row) => {
       const live = byKey?.get(this.keyOf(row) ?? "");
@@ -534,7 +536,9 @@ export class RangeDomApplier {
       const next = cursor
         ? cursor.nextElementSibling
         : container.firstElementChild;
-      if (next !== node) {
+      // node === cursor: the item is the anchor itself. It is in place, and
+      // re-inserting it would drop focus and the selection inside it.
+      if (next !== node && node !== cursor) {
         container.insertBefore(
           node,
           cursor ? cursor.nextSibling : container.firstChild

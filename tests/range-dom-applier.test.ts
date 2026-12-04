@@ -806,7 +806,9 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     const anchor = fx.container.children[1];
     const item = { _k: "row-1", "0": "row-1", "1": "again" };
     fx.itemState.set("row-1", item);
+    const insertBefore = jest.spyOn(fx.container, "insertBefore");
     fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    expect(insertBefore).not.toHaveBeenCalled(); // a re-insert drops the caret
     expect(keys(fx)).toEqual(["row-0", "row-1", "row-2"]);
     expect(fx.container.children[1]).toBe(anchor);
     expect(anchor.textContent).toContain("again");
