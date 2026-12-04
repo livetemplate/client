@@ -514,11 +514,19 @@ export class RangeDomApplier {
       rendered.push(newRow);
     }
 
-    const existing = rendered.map((row) => this.childWithKeyOf(container, row));
+    // One pass over the container's children, not one per item: a bulk append
+    // of N rows into M must stay O(N + M). A live row is adopted once; a second
+    // item with the same key (a server bug) is inserted as a new row.
+    const byKey = container.children.length
+      ? this.childrenByKey(container)
+      : undefined;
     const adopted = new Set<Element>();
-    for (const el of existing) {
-      if (el) adopted.add(el);
-    }
+    const existing = rendered.map((row) => {
+      const live = byKey?.get(this.keyOf(row) ?? "");
+      if (!live || adopted.has(live)) return undefined;
+      adopted.add(live);
+      return live;
+    });
 
     let cursor = start(adopted);
     for (let i = 0; i < rendered.length; i++) {
@@ -546,17 +554,23 @@ export class RangeDomApplier {
     return true;
   }
 
-  /** The direct child of container that carries the same key as row, if any. */
-  private childWithKeyOf(container: Element, row: Element): Element | null {
+  /** The key an element carries, under the first key attribute it has. */
+  private keyOf(el: Element): string | null {
     for (const attr of KEY_ATTRIBUTES) {
-      const key = row.getAttribute(attr);
-      if (key === null) continue;
-      for (const child of Array.from(container.children)) {
-        if (child.getAttribute(attr) === key) return child;
-      }
-      return null;
+      const key = el.getAttribute(attr);
+      if (key !== null) return key;
     }
     return null;
+  }
+
+  /** The container's direct children by key; the first child wins a tie. */
+  private childrenByKey(container: Element): Map<string, Element> {
+    const byKey = new Map<string, Element>();
+    for (const child of Array.from(container.children)) {
+      const key = this.keyOf(child);
+      if (key !== null && !byKey.has(key)) byKey.set(key, child);
+    }
+    return byKey;
   }
 
   /**

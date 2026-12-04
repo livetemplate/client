@@ -790,6 +790,67 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     expect(fx.container.firstElementChild).toBe(local);
   });
 
+  it("i: adopts a row that sits before the anchor and moves it after", () => {
+    const fx = makeFixture(3);
+    const local = localRow("row-new", "typed");
+    fx.container.insertBefore(local, fx.container.firstChild);
+    const item = { _k: "row-new", "0": "row-new", "1": "v" };
+    fx.itemState.set("row-new", item);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    expect(keys(fx)).toEqual(["row-0", "row-1", "row-new", "row-2"]);
+    expect(fx.container.children[2]).toBe(local);
+  });
+
+  it("i: an item with the anchor's own key leaves the anchor in place", () => {
+    const fx = makeFixture(3);
+    const anchor = fx.container.children[1];
+    const item = { _k: "row-1", "0": "row-1", "1": "again" };
+    fx.itemState.set("row-1", item);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    expect(keys(fx)).toEqual(["row-0", "row-1", "row-2"]);
+    expect(fx.container.children[1]).toBe(anchor);
+    expect(anchor.textContent).toContain("again");
+  });
+
+  it("adopts a live row once when two items of one op share its key", () => {
+    const fx = makeFixture(1);
+    const local = localRow("dup", "typed");
+    fx.container.appendChild(local);
+    const first = { _k: "dup", "0": "dup", "1": "first" };
+    const second = { _k: "dup", "0": "dup", "1": "second" };
+    fx.itemState.set("dup", first);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", [first, second]]]), {});
+    // The live row takes the first item; the second is a new row after it.
+    expect(keys(fx)).toEqual(["row-0", "dup", "dup"]);
+    expect(fx.container.children[1]).toBe(local);
+    expect(fx.container.children[2]).not.toBe(local);
+  });
+
+  it("tells the host of a new row and not of an adopted one", () => {
+    const fx = makeFixture(1);
+    const local = localRow("b", "typed");
+    fx.container.appendChild(local);
+    const added: Element[] = [];
+    (fx.applier as any).ctx.onNodeAdded = (el: Element) => added.push(el);
+    const items = ["b", "c"].map((k) => ({ _k: k, "0": k, "1": k }));
+    for (const it of items) fx.itemState.set(it._k, it);
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", items]]), {});
+    expect(added.map((el) => el.getAttribute("data-key"))).toEqual(["c"]);
+  });
+
+  it("morphs an adopted row through the caller's callbacks, so a guard can keep it", () => {
+    const fx = makeFixture(1);
+    const local = localRow("row-new", "typed");
+    fx.container.appendChild(local);
+    const item = { _k: "row-new", "0": "row-new", "1": "from-server" };
+    fx.itemState.set("row-new", item);
+    // What the client's lvt-guard does: refuse the update of this element.
+    const options = { onBeforeElUpdated: (from: Element) => from !== local };
+    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", item]]), options);
+    expect(fx.container.lastElementChild).toBe(local);
+    expect(local.textContent).toBe("typed");
+  });
+
   it("does not move a row that is in place, so a selection inside it survives", () => {
     const fx = makeFixture(2);
     const local = localRow("row-new", "typed");

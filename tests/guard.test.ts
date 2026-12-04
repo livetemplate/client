@@ -90,6 +90,24 @@ describe("lvt-guard", () => {
     expect(wrapper.querySelector("b")!.textContent).toBe("two");
   });
 
+  it("guards by the live element: the render that drops the attribute is still asked", () => {
+    client.updateDOM(wrapper, {
+      s: [`<p`, `><b>`, `</b></p>`],
+      0: " lvt-guard",
+      1: "one",
+    });
+    const listener = jest.fn();
+    wrapper.addEventListener("lvt:before-update", listener);
+    // The server stops sending lvt-guard. The live element still has it.
+    client.updateDOM(wrapper, { 0: "", 1: "two" });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(wrapper.querySelector("p")!.hasAttribute("lvt-guard")).toBe(false);
+    // From then on the element is not guarded.
+    client.updateDOM(wrapper, { 1: "three" });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(wrapper.querySelector("b")!.textContent).toBe("three");
+  });
+
   describe("on a keyed row", () => {
     const rows = {
       s: [`<div class="rows">`, `</div>`],

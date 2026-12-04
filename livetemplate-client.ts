@@ -2092,6 +2092,11 @@ export class LiveTemplateClient {
         // guard every row inside it; `detail.to` is the element the server sent. Only
         // guarded elements dispatch, so an unguarded page pays one attribute check.
         // A keyed row updated by RangeDomApplier morphs through these same callbacks.
+        // Two rules for a listener. It must not change the DOM here: this runs
+        // inside the morph's walk, and removing or moving an element breaks it.
+        // And a cancelled update is the page's to reconcile: the client's own
+        // state has moved on to what the server sent, so the element changes
+        // again only when the server sends it again.
         if (
           fromEl.nodeType === Node.ELEMENT_NODE &&
           toEl.nodeType === Node.ELEMENT_NODE &&
