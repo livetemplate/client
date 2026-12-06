@@ -1,5 +1,6 @@
 import { debounce, throttle } from "../utils/rate-limit";
 import { redactActionData, redactFormData } from "./redact";
+import { holdAttr } from "./client-owned-state";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
 import type { Logger } from "../utils/logger";
@@ -665,7 +666,8 @@ export class EventDelegator {
                   submitButton.hasAttribute("lvt-form:disable-with")
                 ) {
                   originalButtonText = submitButton.textContent;
-                  submitButton.disabled = true;
+                  // Held across renders; FormLifecycleManager releases it.
+                  holdAttr(submitButton, "disabled", "");
                   submitButton.textContent =
                     submitButton.getAttribute("lvt-form:disable-with");
                   this.logger.debug("Disabled submit button");

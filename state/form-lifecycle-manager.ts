@@ -1,4 +1,5 @@
 import type { ResponseMetadata } from "../types";
+import { holdAttr, releaseAttr } from "../dom/client-owned-state";
 
 /**
  * Tracks form submission lifecycle for LiveTemplate actions.
@@ -15,16 +16,20 @@ export class FormLifecycleManager {
     button: HTMLButtonElement | null,
     originalButtonText: string | null
   ): void {
+    // Only one submission is tracked. Unlock the previous one first: its holds would
+    // otherwise never be released, and a hold outlives every later render.
+    this.restoreFormState();
+
     this.activeForm = form;
     this.activeButton = button;
     this.originalButtonText = originalButtonText;
 
-    // Auto aria-busy + fieldset disabled for loading states
+    // Auto aria-busy + fieldset disabled for loading states, held across renders.
     if (form) {
-      form.setAttribute("aria-busy", "true");
+      holdAttr(form, "aria-busy", "true");
       const fieldset = form.querySelector("fieldset");
       if (fieldset) {
-        fieldset.disabled = true;
+        holdAttr(fieldset, "disabled", "");
       }
     }
   }
@@ -80,16 +85,22 @@ export class FormLifecycleManager {
   }
 
   private restoreFormState(): void {
+    // `aria-busy` on a submitting form belongs to the framework: always removed at the end.
+    // `disabled` goes back to what the server last rendered; an element with no hold (a
+    // fieldset the server swapped in mid-submit, say) is enabled directly.
     if (this.activeForm) {
+      releaseAttr(this.activeForm, "aria-busy");
       this.activeForm.removeAttribute("aria-busy");
       const fieldset = this.activeForm.querySelector("fieldset");
-      if (fieldset) {
+      if (fieldset && !releaseAttr(fieldset, "disabled")) {
         fieldset.disabled = false;
       }
     }
 
     if (this.activeButton && this.originalButtonText !== null) {
-      this.activeButton.disabled = false;
+      if (!releaseAttr(this.activeButton, "disabled")) {
+        this.activeButton.disabled = false;
+      }
       this.activeButton.textContent = this.originalButtonText;
     }
 

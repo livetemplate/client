@@ -121,7 +121,8 @@ export function recordAttr(element: Element, name: string, value: string | null)
 }
 
 /**
- * Re-apply an element's client-owned state onto the incoming `toEl`, from onBeforeElUpdated.
+ * Re-apply an element's client-owned state — the lvt-el: overlay, then any held attributes (see
+ * the end of this file) — onto the incoming `toEl`, from onBeforeElUpdated.
  *
  * Writing to `toEl` rather than `fromEl` is the whole trick: morphdom calls onBeforeElUpdated
  * BEFORE morphAttrs(fromEl, toEl), and morphAttrs copies toEl's attributes ONTO the live element.
@@ -135,6 +136,12 @@ export function recordAttr(element: Element, name: string, value: string | null)
  * overlay had just restored.
  */
 export function reapplyClientOwnedState(fromEl: Element, toEl: Element): void {
+  reapplyOverlay(fromEl, toEl);
+  // Held attributes go last: a lock outranks both the server's value and the lvt-el: overlay.
+  reapplyHeldAttrs(fromEl, toEl);
+}
+
+function reapplyOverlay(fromEl: Element, toEl: Element): void {
   const state = ownedState.get(fromEl);
   if (!state) return;
 
@@ -166,5 +173,82 @@ export function reapplyClientOwnedState(fromEl: Element, toEl: Element): void {
 
   if (state.classes.size === 0 && state.attrs.size === 0) {
     ownedState.delete(fromEl);
+  }
+}
+
+/**
+ * Held attributes — a lock the client puts on an element and takes off itself.
+ *
+ * The framework locks a form while a request is in flight (`disabled` on its controls, `aria-busy`
+ * on the form). The server never emits that lock, so without a record any render that lands
+ * mid-request strips it and the form can be submitted twice.
+ *
+ * This is a separate record from the overlay above because the rules differ:
+ *
+ *   - The overlay retires an entry when the server agrees with it. A hold never retires on its
+ *     own: it lasts until `releaseAttr`, whatever the server renders in between (including a
+ *     `data-lvt-force-update` render).
+ *   - The overlay never restores anything. A hold remembers the value the server last rendered
+ *     and `releaseAttr` puts it back, so a `disabled` the server emitted mid-request is not lost.
+ *
+ * Attributes are enough even for `disabled`, which morphdom syncs as a PROPERTY on
+ * input/select/textarea: `disabled` is a reflected attribute, so setting it on the freshly parsed
+ * `toEl` sets `toEl.disabled` too, and morphdom copies that onto the live control.
+ *
+ * An element holds one value per attribute. A second `holdAttr` on a held attribute updates the
+ * held value and keeps the remembered server value; the first `releaseAttr` ends the hold.
+ */
+interface HeldAttr {
+  /** the value the client holds on the live element */
+  value: string;
+  /** the value the server last rendered, or null if it rendered none — restored on release */
+  server: string | null;
+}
+
+const heldAttrs = new WeakMap<Element, Map<string, HeldAttr>>();
+
+/** Set `name` to `value` on the element and keep it there across morphs until released. */
+export function holdAttr(element: Element, name: string, value: string): void {
+  let held = heldAttrs.get(element);
+  if (!held) {
+    held = new Map();
+    heldAttrs.set(element, held);
+  }
+  const existing = held.get(name);
+  if (existing) {
+    existing.value = value;
+  } else {
+    held.set(name, { value, server: element.getAttribute(name) });
+  }
+  element.setAttribute(name, value);
+}
+
+/**
+ * End the hold on `name` and restore the value the server last rendered (or remove the attribute
+ * if it rendered none). Returns false, and touches nothing, when the element had no hold on `name`.
+ */
+export function releaseAttr(element: Element, name: string): boolean {
+  const held = heldAttrs.get(element);
+  const entry = held?.get(name);
+  if (!held || !entry) return false;
+
+  held.delete(name);
+  if (held.size === 0) heldAttrs.delete(element);
+
+  if (entry.server === null) {
+    element.removeAttribute(name);
+  } else {
+    element.setAttribute(name, entry.server);
+  }
+  return true;
+}
+
+function reapplyHeldAttrs(fromEl: Element, toEl: Element): void {
+  const held = heldAttrs.get(fromEl);
+  if (!held) return;
+
+  for (const [name, entry] of held) {
+    entry.server = toEl.getAttribute(name);
+    toEl.setAttribute(name, entry.value);
   }
 }
