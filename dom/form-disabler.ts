@@ -1,28 +1,33 @@
+import { holdAttr, releaseAttr } from "./client-owned-state";
+
+// `:scope` keeps the match to forms INSIDE the wrapper; a bare `form input` would also match
+// when the wrapper itself sits inside a form.
+const CONTROLS = ["input", "textarea", "select", "button"]
+  .map((tag) => `:scope form ${tag}`)
+  .join(", ");
+
 /**
- * Enables and disables all form controls inside the LiveTemplate wrapper.
+ * Enables and disables all form controls inside the LiveTemplate wrapper. The lock is a held
+ * attribute (dom/client-owned-state.ts), so it survives a render.
  */
 export class FormDisabler {
   disable(wrapper: Element | null): void {
-    if (!wrapper) return;
+    this.eachControl(wrapper, (control) => holdAttr(control, "disabled", ""));
+  }
 
-    const forms = wrapper.querySelectorAll("form");
-    forms.forEach((form) => {
-      const inputs = form.querySelectorAll("input, textarea, select, button");
-      inputs.forEach((input) => {
-        (input as HTMLInputElement).disabled = true;
-      });
+  /**
+   * Unlock the controls. A control this class locked goes back to what the server last rendered
+   * for it; any other control is enabled.
+   */
+  enable(wrapper: Element | null): void {
+    this.eachControl(wrapper, (control) => {
+      if (!releaseAttr(control, "disabled")) {
+        control.removeAttribute("disabled");
+      }
     });
   }
 
-  enable(wrapper: Element | null): void {
-    if (!wrapper) return;
-
-    const forms = wrapper.querySelectorAll("form");
-    forms.forEach((form) => {
-      const inputs = form.querySelectorAll("input, textarea, select, button");
-      inputs.forEach((input) => {
-        (input as HTMLInputElement).disabled = false;
-      });
-    });
+  private eachControl(wrapper: Element | null, fn: (control: Element) => void): void {
+    wrapper?.querySelectorAll(CONTROLS).forEach(fn);
   }
 }
