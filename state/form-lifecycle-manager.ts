@@ -11,11 +11,38 @@ export class FormLifecycleManager {
 
   constructor() {}
 
+  /**
+   * The socket dropped, so the response this submission waits for will not arrive: unlock.
+   * Without this the holds below would outlive the reconnect and the form would stay locked
+   * until a reload. `lvt:disconnected` does not bubble, so it is caught in the capture phase
+   * and matched to the wrapper that contains the active form (a page can hold several).
+   */
+  private readonly onDisconnected = (event: Event): void => {
+    const wrapper = event.target;
+    if (this.activeForm && wrapper instanceof Node && wrapper.contains(this.activeForm)) {
+      this.restoreFormState();
+    }
+  };
+
   setActiveSubmission(
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
     originalButtonText: string | null
   ): void {
+    // The same lvt-form:disable-with button submitted again while its earlier submission is
+    // still tracked. The caller has already locked and relabelled it, so the restore below
+    // must leave it alone, and the text to restore later is the earlier original — what the
+    // caller read off the button this time is the disable-with label.
+    if (
+      button !== null &&
+      button === this.activeButton &&
+      originalButtonText !== null &&
+      this.originalButtonText !== null
+    ) {
+      originalButtonText = this.originalButtonText;
+      this.activeButton = null;
+    }
+
     // Only one submission is tracked. Unlock the previous one first: its holds would
     // otherwise never be released, and a hold outlives every later render.
     this.restoreFormState();
@@ -31,6 +58,7 @@ export class FormLifecycleManager {
       if (fieldset) {
         holdAttr(fieldset, "disabled", "");
       }
+      form.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
     }
   }
 
@@ -89,6 +117,11 @@ export class FormLifecycleManager {
     // `disabled` goes back to what the server last rendered; an element with no hold (a
     // fieldset the server swapped in mid-submit, say) is enabled directly.
     if (this.activeForm) {
+      this.activeForm.ownerDocument.removeEventListener(
+        "lvt:disconnected",
+        this.onDisconnected,
+        true
+      );
       releaseAttr(this.activeForm, "aria-busy");
       this.activeForm.removeAttribute("aria-busy");
       const fieldset = this.activeForm.querySelector("fieldset");

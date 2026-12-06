@@ -200,6 +200,79 @@ describe("submit lock survives morphdom", () => {
     });
   });
 
+  describe("the same disable-with button submitted again", () => {
+    it("keeps the button locked and restores its first label", () => {
+      const manager = new FormLifecycleManager();
+      const submit = button();
+      // What the delegated submit handler does on each submit: read the label, hold the
+      // button, relabel it, then call setActiveSubmission.
+      const submitOnce = () => {
+        const original = submit.textContent;
+        holdAttr(submit, "disabled", "");
+        submit.textContent = "Saving...";
+        manager.setActiveSubmission(form(), submit, original);
+      };
+
+      submitOnce();
+      submitOnce(); // e.g. form.requestSubmit() while the first is still in flight
+
+      expect(submit.disabled).toBe(true);
+      expect(submit.textContent).toBe("Saving...");
+      expect(fieldset().disabled).toBe(true);
+
+      client.updateDOM(wrapper, { 0: "b" });
+      expect(submit.disabled).toBe(true);
+
+      manager.handleResponse({ success: false } as any);
+      expect(submit.disabled).toBe(false);
+      expect(submit.textContent).toBe("Save"); // not the disable-with label
+    });
+  });
+
+  describe("the socket drops mid-submit", () => {
+    it("unlocks the form, and a later render leaves it unlocked", () => {
+      const manager = new FormLifecycleManager();
+      const submit = button();
+      holdAttr(submit, "disabled", "");
+      submit.textContent = "Saving...";
+      manager.setActiveSubmission(form(), submit, "Save");
+
+      // Exactly what the client dispatches from its onDisconnected callback.
+      wrapper.dispatchEvent(new Event("lvt:disconnected"));
+
+      expect(form().hasAttribute("aria-busy")).toBe(false);
+      expect(fieldset().disabled).toBe(false);
+      expect(submit.disabled).toBe(false);
+      expect(submit.textContent).toBe("Save");
+
+      client.updateDOM(wrapper, { 0: "b" }); // the render after the reconnect
+      expect(fieldset().disabled).toBe(false);
+      controls().forEach((control) => expect(control.disabled).toBe(false));
+    });
+
+    it("ignores another wrapper's disconnect", () => {
+      const otherWrapper = document.createElement("div");
+      document.body.appendChild(otherWrapper);
+      const manager = new FormLifecycleManager();
+      manager.setActiveSubmission(form(), null, null);
+
+      otherWrapper.dispatchEvent(new Event("lvt:disconnected"));
+
+      expect(form().getAttribute("aria-busy")).toBe("true");
+      expect(fieldset().disabled).toBe(true);
+    });
+
+    it("stops listening once the submission ends", () => {
+      const manager = new FormLifecycleManager();
+      const remove = jest.spyOn(document, "removeEventListener");
+      manager.setActiveSubmission(form(), null, null);
+      manager.handleResponse({ success: false } as any);
+
+      expect(remove).toHaveBeenCalledWith("lvt:disconnected", expect.any(Function), true);
+      remove.mockRestore();
+    });
+  });
+
   describe("without a lock", () => {
     it("lets a server-emitted disabled reach the live control, and lets the server remove it", () => {
       client.updateDOM(wrapper, { s: statics({ disabledInput: true }), 0: "b" });
