@@ -5,6 +5,14 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.29.2] - 2026-12-06
+
+### Changes
+
+- fix: keep the submit lock on when a render lands mid-request (#182) (23ebf5c)
+
+
+
 ## [v0.29.1] - 2026-12-04
 
 ### Changes
