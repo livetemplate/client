@@ -33,6 +33,7 @@
  * any unrelated re-render.
  */
 
+import { resetForm } from "./form-methods";
 import { actionNamesMatch } from "../utils/action-name";
 import { recordAttr, recordClass } from "./client-owned-state";
 
@@ -150,7 +151,7 @@ export function executeAction(
   switch (action) {
     case "reset":
       if (element instanceof HTMLFormElement) {
-        element.reset();
+        resetForm(element);
       }
       break;
 

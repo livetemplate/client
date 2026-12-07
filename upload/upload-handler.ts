@@ -9,6 +9,7 @@
  * - Upload cancellation
  */
 
+import { formElements } from "../dom/form-methods";
 import { S3Uploader } from "./s3-uploader";
 import type {
   ExternalUploadMeta,
@@ -531,7 +532,7 @@ export class UploadHandler {
     // successful-control semantics (unchecked boxes, disabled controls, multi
     // selects) stay the browser's job rather than ours.
     const optedIn = new Set<string>();
-    for (const el of Array.from(form.elements)) {
+    for (const el of Array.from(formElements(form))) {
       const name = (el as HTMLInputElement).name;
       if (name && el.hasAttribute("lvt-upload-with")) optedIn.add(name);
     }
@@ -655,7 +656,7 @@ export class UploadHandler {
   ): void {
     const form = entry.sourceInput?.form;
     if (!form) return;
-    const marked = Array.from(form.elements)
+    const marked = Array.from(formElements(form))
       .filter((el) => el.hasAttribute("lvt-upload-with"))
       .map((el) => (el as HTMLInputElement).name)
       .filter(Boolean);
