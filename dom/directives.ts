@@ -198,7 +198,6 @@ function applyFxEffect(htmlElement: HTMLElement, effect: string, config: string)
       // creates fresh DOM nodes for new rows (not in the WeakSet → animate);
       // reused nodes are already in the set and skip.
       if (animatedElements.has(htmlElement)) break;
-      animatedElements.add(htmlElement);
 
       const duration = parseInt(
         computed.getPropertyValue("--lvt-animate-duration").trim() || "500", 10
@@ -220,6 +219,9 @@ function applyFxEffect(htmlElement: HTMLElement, effect: string, config: string)
           console.warn(`Unknown lvt-fx:animate mode: ${animation}`);
       }
       if (!animationValue) break;
+      // Recorded only once something will play, so that an unknown mode
+      // corrected on this same node still animates.
+      animatedElements.add(htmlElement);
       htmlElement.style.animation = animationValue;
       htmlElement.addEventListener("animationend", () => {
         // Only remove the animation we set. Do NOT remove
@@ -437,7 +439,7 @@ export function handleHighlightDirectives(rootElement: Element): void {
 /**
  * Apply animation directives to elements with lvt-fx:animate attributes.
  * Configuration read from CSS custom properties:
- *   --lvt-animate-duration: <ms> (default: 300)
+ *   --lvt-animate-duration: <ms> (default: 500)
  */
 export function handleAnimateDirectives(rootElement: Element): void {
   rootElement.querySelectorAll("[lvt-fx\\:animate]").forEach((element) => {

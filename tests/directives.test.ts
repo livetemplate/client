@@ -600,6 +600,28 @@ describe("handleAnimateDirectives", () => {
     expect(console.warn).toHaveBeenCalledWith("Unknown lvt-fx:animate mode: unknown");
   });
 
+  it("plays the corrected animation after an unknown mode on the same element", () => {
+    document.body.innerHTML = `<div id="target" lvt-fx:animate="bounse"></div>`;
+    const target = document.getElementById("target")!;
+
+    handleAnimateDirectives(document.body);
+    handleAnimateDirectives(document.body);
+
+    expect(console.warn).toHaveBeenCalledTimes(2);
+    expect(target.style.animation).toBe("");
+
+    target.setAttribute("lvt-fx:animate", "fade");
+    handleAnimateDirectives(document.body);
+
+    expect(target.style.animation).toContain("lvt-fade-in");
+
+    // The valid mode uses up the one play: no replay on a later render.
+    target.dispatchEvent(new Event("animationend"));
+    handleAnimateDirectives(document.body);
+
+    expect(target.style.animation).toBe("");
+  });
+
   it("handles empty lvt-animate attribute", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:animate=""></div>`;
     const target = document.getElementById("target")!;
