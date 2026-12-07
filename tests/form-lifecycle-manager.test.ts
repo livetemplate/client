@@ -111,3 +111,65 @@ describe("FormLifecycleManager", () => {
     expect(dialog.open).toBe(true);
   });
 });
+
+describe("FormLifecycleManager with controls named like form methods", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  // A control named "reset" shadows form.reset in the DOM (form.reset is the
+  // button). Calling it threw before the unlock, so the form stayed locked.
+  it("unlocks a form that has a button named reset", () => {
+    document.body.innerHTML =
+      `<form><fieldset><button name="decrement">-1</button>` +
+      `<button name="reset">Reset</button></fieldset></form>`;
+    const form = document.querySelector("form") as HTMLFormElement;
+    const fieldset = form.querySelector("fieldset") as HTMLFieldSetElement;
+    // Browsers expose a named control as a form property; jsdom does not.
+    Object.defineProperty(form, "reset", { value: form.querySelector('[name="reset"]') });
+    const manager = new FormLifecycleManager();
+
+    manager.setActiveSubmission(form, form.querySelector("button"), null);
+    expect(form.getAttribute("aria-busy")).toBe("true");
+
+    expect(() =>
+      manager.handleResponse({ success: true, errors: {} } as ResponseMetadata)
+    ).not.toThrow();
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+    expect(fieldset.disabled).toBe(false);
+  });
+
+  it("still resets the fields of a form that has a control named reset", () => {
+    document.body.innerHTML =
+      `<form><input name="title"><button name="reset">Reset</button></form>`;
+    const form = document.querySelector("form") as HTMLFormElement;
+    const input = form.querySelector("input") as HTMLInputElement;
+    Object.defineProperty(form, "reset", { value: form.querySelector('[name="reset"]') });
+    input.value = "typed";
+    const manager = new FormLifecycleManager();
+
+    manager.setActiveSubmission(form, null, null);
+    manager.handleResponse({ success: true, errors: {} } as ResponseMetadata);
+    expect(input.value).toBe("");
+  });
+
+  it("unlocks the form even when resetting it throws", () => {
+    document.body.innerHTML = `<form><fieldset><button>Go</button></fieldset></form>`;
+    const form = document.querySelector("form") as HTMLFormElement;
+    const manager = new FormLifecycleManager();
+    manager.setActiveSubmission(form, null, null);
+    // Make the reset step fail, standing in for any error in handleSuccess.
+    const realReset = HTMLFormElement.prototype.reset;
+    HTMLFormElement.prototype.reset = function () { throw new Error("boom"); };
+    try {
+      try {
+        manager.handleResponse({ success: true, errors: {} } as ResponseMetadata);
+      } catch {
+        // the error may surface; the lock must still be gone
+      }
+    } finally {
+      HTMLFormElement.prototype.reset = realReset;
+    }
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+  });
+});

@@ -1,5 +1,6 @@
 import type { ResponseMetadata } from "../types";
 import { holdAttr, releaseAttr } from "../dom/client-owned-state";
+import { resetForm } from "../dom/form-methods";
 
 /**
  * Tracks form submission lifecycle for LiveTemplate actions.
@@ -69,13 +70,17 @@ export class FormLifecycleManager {
       );
     }
 
-    if (meta.success) {
-      this.handleSuccess(meta);
-    } else {
-      this.handleError(meta);
+    // Unlock whatever happens: a throw here must not leave the form locked,
+    // because a held lock outlives every later render.
+    try {
+      if (meta.success) {
+        this.handleSuccess(meta);
+      } else {
+        this.handleError(meta);
+      }
+    } finally {
+      this.restoreFormState();
     }
-
-    this.restoreFormState();
   }
 
   reset(): void {
@@ -98,7 +103,7 @@ export class FormLifecycleManager {
     }
 
     if (!this.activeForm.hasAttribute("lvt-form:preserve")) {
-      this.activeForm.reset();
+      resetForm(this.activeForm);
     }
   }
 
