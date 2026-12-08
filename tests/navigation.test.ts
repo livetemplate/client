@@ -15,6 +15,9 @@ describe("handleNavigationResponse", () => {
 
     client = new LiveTemplateClient();
     (client as any).wrapperElement = wrapper;
+    // Navigation can reconnect. A real connect() opens a real WebSocket that
+    // outlives the test and stops the jest worker from exiting.
+    jest.spyOn(client, "connect").mockResolvedValue(undefined);
   });
 
   afterEach(() => {
