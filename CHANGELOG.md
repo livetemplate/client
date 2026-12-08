@@ -5,6 +5,15 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.30.0] - 2026-12-08
+
+### Changes
+
+- feat: warn in debug mode when two elements share a key (c4f8fc6)
+- fix: an unknown lvt-fx:animate mode no longer blocks a later correction (#184) (d0a1f98)
+
+
+
 ## [v0.29.3] - 2026-12-07
 
 ### Changes
