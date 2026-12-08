@@ -6,6 +6,8 @@
  */
 
 import morphdom from "morphdom";
+import { warnDuplicateKeys } from "./dom/duplicate-keys";
+import { nodeKey } from "./utils/node-key";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -509,7 +511,16 @@ export class LiveTemplateClient {
     const init = () => {
       const wrapper = document.querySelector("[data-lvt-id]");
       if (wrapper) {
-        const client = new LiveTemplateClient();
+        // Debug mode: opt in with `data-lvt-debug` on the wrapper, falling back
+        // to <body>. Presence turns it on; "false" keeps it off.
+        const debugAttr =
+          wrapper.getAttribute("data-lvt-debug") ??
+          document.body?.getAttribute("data-lvt-debug") ??
+          null;
+
+        const client = new LiveTemplateClient({
+          debug: debugAttr !== null && debugAttr !== "false",
+        });
         client.wrapperElement = wrapper;
 
         // Check if loading indicator should be shown
@@ -2065,11 +2076,7 @@ export class LiveTemplateClient {
       getNodeKey: (node: any) => {
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          return (
-            node.getAttribute("data-key") ||
-            node.getAttribute("data-lvt-key") ||
-            undefined
-          );
+          return nodeKey(node);
         }
       },
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
@@ -2446,6 +2453,11 @@ export class LiveTemplateClient {
       } else {
         this.replaceTargetedSkipPlaceholders(tempWrapper);
       }
+    }
+
+    // Debug only. Reads the live DOM as morphdom is about to index it.
+    if (this.logger.isDebugEnabled()) {
+      warnDuplicateKeys(element, this.logger);
     }
 
     try {

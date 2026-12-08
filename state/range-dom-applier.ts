@@ -2,8 +2,8 @@ import morphdom from "morphdom";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
+import { KEY_ATTRIBUTES } from "../utils/node-key";
 
-const KEY_ATTRIBUTES = ["data-key", "data-lvt-key"] as const;
 // Pre-compile attribute-presence regexes once at module load — these were
 // previously rebuilt on every staticsContainKeyAttribute call (per static
 // segment, per attribute) which showed up in profiling on initial render.
