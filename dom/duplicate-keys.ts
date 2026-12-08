@@ -4,7 +4,8 @@ import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
 export const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(", ");
 
 /**
- * Warns once for each key that two or more descendants of `root` share.
+ * Warns for each key that two or more descendants of `root` share: one warning
+ * per key per call, so a duplicate that stays on the page warns on every patch.
  *
  * morphdom indexes the keyed elements of the whole patch root by key, so a
  * later element overwrites an earlier one and the earlier one can be left on

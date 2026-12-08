@@ -97,7 +97,9 @@ A page that starts the client automatically turns debug mode on with `data-lvt-d
 <body {{if .lvt.DevMode}}data-lvt-debug{{end}}>
 ```
 
-Debug mode turns on debug logs. It also checks for duplicate keys before each patch, and prints a warning like this:
+Only the value `"false"` keeps debug mode off. Any other value turns it on, including an empty one.
+
+Debug mode turns on debug logs. It also checks for duplicate keys before each patch, so a page with many keyed elements patches more slowly. It prints a warning like this, and repeats it on each patch while the duplicate stays:
 
 ```
 [LiveTemplate:Client] Duplicate key "a" on 2 elements (<li>, <li>). Each data-key / data-lvt-key must be unique, or a patch can leave a stale element on the page.
