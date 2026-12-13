@@ -13,6 +13,21 @@ const KEY_ATTR_REGEXES: RegExp[] = KEY_ATTRIBUTES.map(
 export const TARGETED_APPLIED_ATTR = "data-lvt-targeted-applied";
 export const TARGETED_SKIP_ATTR = "data-lvt-targeted-skip";
 
+/**
+ * The morphdom key of a range container in one targeted update: the live
+ * container (TARGETED_APPLIED_ATTR) and its placeholder in the rebuilt HTML
+ * (TARGETED_SKIP_ATTR) both carry the range path, so morphdom pairs them by
+ * key. Without it morphdom pairs unkeyed elements by position: when the same
+ * update adds an element before the container, the live container is morphed
+ * into that element and an empty one takes its place. The prefix keeps the
+ * key apart from any data-key value.
+ */
+export function targetedContainerKey(el: Element): string | undefined {
+  const path =
+    el.getAttribute(TARGETED_APPLIED_ATTR) || el.getAttribute(TARGETED_SKIP_ATTR);
+  return path ? "lvt-targeted-range:" + path : undefined;
+}
+
 type RenderItemFn = (
   item: any,
   itemIdx: number,

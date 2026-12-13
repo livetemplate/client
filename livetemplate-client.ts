@@ -48,6 +48,7 @@ import {
   RangeDomApplier,
   TARGETED_APPLIED_ATTR,
   TARGETED_SKIP_ATTR,
+  targetedContainerKey,
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
@@ -2076,7 +2077,7 @@ export class LiveTemplateClient {
       getNodeKey: (node: any) => {
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          return nodeKey(node);
+          return nodeKey(node) || targetedContainerKey(node);
         }
       },
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
@@ -2432,7 +2433,10 @@ export class LiveTemplateClient {
           morphdomOptions
         );
         if (container) {
-          container.setAttribute(TARGETED_APPLIED_ATTR, "");
+          // The value is the range path, which the rebuilt container's
+          // skip marker carries too, so getNodeKey pairs the two even when
+          // the update moved the container to another position.
+          container.setAttribute(TARGETED_APPLIED_ATTR, op.rangePath);
           successContainers.push(container);
         } else {
           anyFailed = true;
