@@ -5,6 +5,14 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.33.0] - 2026-12-13
+
+### Changes
+
+- fix: keep a keyed range's rows when the same update adds content before it (#186) (95de74b)
+
+
+
 ## [v0.30.0] - 2026-12-08
 
 ### Changes
