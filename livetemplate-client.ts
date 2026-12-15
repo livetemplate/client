@@ -104,6 +104,17 @@ export type {
 // re-rendered what it already had" (see onBeforeElUpdated).
 const lastRenderedChecked = new WeakMap<Element, boolean>();
 
+/**
+ * Sets the tab's title from an update. The server sends a title only when a
+ * page's <title> is built from template data and its text changed; the
+ * text is plain, and document.title never parses it as HTML.
+ */
+export function applyTitle(title: string | undefined): void {
+  if (typeof title === "string") {
+    document.title = title;
+  }
+}
+
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
@@ -739,6 +750,7 @@ export class LiveTemplateClient {
       this.changeAutoWirer.analyzeStatics(response.tree);
 
       this.updateDOM(this.wrapperElement, response.tree, response.meta);
+      applyTitle(response.title);
       this.messageCount++;
 
       this.wrapperElement.dispatchEvent(
@@ -1409,6 +1421,7 @@ export class LiveTemplateClient {
           updateResponse.tree,
           updateResponse.meta
         );
+        applyTitle(updateResponse.title);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
@@ -1460,6 +1473,7 @@ export class LiveTemplateClient {
           updateResponse.tree,
           updateResponse.meta
         );
+        applyTitle(updateResponse.title);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP multipart request:", error);
@@ -1505,6 +1519,7 @@ export class LiveTemplateClient {
         updateResponse.tree,
         updateResponse.meta
       );
+      applyTitle(updateResponse.title);
     }
   }
 
@@ -1576,6 +1591,7 @@ export class LiveTemplateClient {
         updateResponse.tree,
         updateResponse.meta
       );
+      applyTitle(updateResponse.title);
     }
   }
 
