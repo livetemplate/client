@@ -68,4 +68,23 @@ describe("LiveTemplateClient live title", () => {
     expect(document.title).toBe("Tom & <b>Jerry</b>");
     expect(document.head.querySelector("b")).toBeNull();
   });
+
+  it("sets the title from an action's HTTP response too", async () => {
+    await connected();
+    (globalThis.fetch as jest.Mock).mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tree: { s: ["<p>", "</p>"], 0: "0 unread" },
+          meta: { success: true, errors: {} },
+          title: "Inbox · read",
+        }),
+      })
+    );
+    const logged = jest.spyOn((client as any).logger, "error");
+    await (client as any).sendHTTP({ action: "read" });
+    expect(logged).not.toHaveBeenCalled();
+    expect(document.title).toBe("Inbox · read");
+  });
 });

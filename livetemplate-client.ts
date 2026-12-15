@@ -104,17 +104,6 @@ export type {
 // re-rendered what it already had" (see onBeforeElUpdated).
 const lastRenderedChecked = new WeakMap<Element, boolean>();
 
-/**
- * Sets the tab's title from an update. The server sends a title only when a
- * page's <title> is built from template data and its text changed; the
- * text is plain, and document.title never parses it as HTML.
- */
-export function applyTitle(title: string | undefined): void {
-  if (typeof title === "string") {
-    document.title = title;
-  }
-}
-
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
@@ -749,8 +738,7 @@ export class LiveTemplateClient {
       // rendered templates are detected as they appear in updates.
       this.changeAutoWirer.analyzeStatics(response.tree);
 
-      this.updateDOM(this.wrapperElement, response.tree, response.meta);
-      applyTitle(response.title);
+      this.applyServerResponse(this.wrapperElement, response);
       this.messageCount++;
 
       this.wrapperElement.dispatchEvent(
@@ -1416,12 +1404,7 @@ export class LiveTemplateClient {
       // Handle the update response
       const updateResponse: UpdateResponse = await response.json();
       if (this.wrapperElement) {
-        this.updateDOM(
-          this.wrapperElement,
-          updateResponse.tree,
-          updateResponse.meta
-        );
-        applyTitle(updateResponse.title);
+        this.applyServerResponse(this.wrapperElement, updateResponse);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
@@ -1468,12 +1451,7 @@ export class LiveTemplateClient {
 
       const updateResponse: UpdateResponse = await response.json();
       if (this.wrapperElement) {
-        this.updateDOM(
-          this.wrapperElement,
-          updateResponse.tree,
-          updateResponse.meta
-        );
-        applyTitle(updateResponse.title);
+        this.applyServerResponse(this.wrapperElement, updateResponse);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP multipart request:", error);
@@ -1514,12 +1492,7 @@ export class LiveTemplateClient {
 
     const updateResponse: UpdateResponse = await response.json();
     if (this.wrapperElement) {
-      this.updateDOM(
-        this.wrapperElement,
-        updateResponse.tree,
-        updateResponse.meta
-      );
-      applyTitle(updateResponse.title);
+      this.applyServerResponse(this.wrapperElement, updateResponse);
     }
   }
 
@@ -1586,12 +1559,7 @@ export class LiveTemplateClient {
     // unmounted mid-upload); drop the tree as the sibling HTTP fallbacks
     // (postUploadStartHTTP / postUploadMultipart) do — there's nothing to morph.
     if (this.wrapperElement) {
-      this.updateDOM(
-        this.wrapperElement,
-        updateResponse.tree,
-        updateResponse.meta
-      );
-      applyTitle(updateResponse.title);
+      this.applyServerResponse(this.wrapperElement, updateResponse);
     }
   }
 
@@ -1918,6 +1886,19 @@ export class LiveTemplateClient {
    * @param update - Tree update object from LiveTemplate server
    * @param meta - Optional metadata about the update (action, success, errors)
    */
+  /**
+   * Applies a server update: the tree to the page, then the title to the
+   * tab. Every transport goes through here, so none can drop the title. The
+   * server sends a title only when a <title> built from template data
+   * changed; it is plain text, and document.title never parses it as HTML.
+   */
+  private applyServerResponse(element: Element, update: UpdateResponse): void {
+    this.updateDOM(element, update.tree, update.meta);
+    if (typeof update.title === "string") {
+      document.title = update.title;
+    }
+  }
+
   updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): void {
     // Reset per-render counters before applying the update.
     // - nodesAddedThisRender: incremented by morphdom.onNodeAdded and the
