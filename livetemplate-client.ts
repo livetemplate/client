@@ -1881,12 +1881,6 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Update a live DOM element with new tree data
-   * @param element - DOM element containing the LiveTemplate content (the wrapper div)
-   * @param update - Tree update object from LiveTemplate server
-   * @param meta - Optional metadata about the update (action, success, errors)
-   */
-  /**
    * Applies a server update: the tree to the page, then the title to the
    * tab. Every transport goes through here, so none can drop the title. The
    * server sends a title only when a <title> built from template data
@@ -1899,6 +1893,12 @@ export class LiveTemplateClient {
     }
   }
 
+  /**
+   * Update a live DOM element with new tree data
+   * @param element - DOM element containing the LiveTemplate content (the wrapper div)
+   * @param update - Tree update object from LiveTemplate server
+   * @param meta - Optional metadata about the update (action, success, errors)
+   */
   updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): void {
     // Reset per-render counters before applying the update.
     // - nodesAddedThisRender: incremented by morphdom.onNodeAdded and the
