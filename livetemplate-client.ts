@@ -738,7 +738,7 @@ export class LiveTemplateClient {
       // rendered templates are detected as they appear in updates.
       this.changeAutoWirer.analyzeStatics(response.tree);
 
-      this.updateDOM(this.wrapperElement, response.tree, response.meta);
+      this.applyServerResponse(this.wrapperElement, response);
       this.messageCount++;
 
       this.wrapperElement.dispatchEvent(
@@ -1404,11 +1404,7 @@ export class LiveTemplateClient {
       // Handle the update response
       const updateResponse: UpdateResponse = await response.json();
       if (this.wrapperElement) {
-        this.updateDOM(
-          this.wrapperElement,
-          updateResponse.tree,
-          updateResponse.meta
-        );
+        this.applyServerResponse(this.wrapperElement, updateResponse);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
@@ -1455,11 +1451,7 @@ export class LiveTemplateClient {
 
       const updateResponse: UpdateResponse = await response.json();
       if (this.wrapperElement) {
-        this.updateDOM(
-          this.wrapperElement,
-          updateResponse.tree,
-          updateResponse.meta
-        );
+        this.applyServerResponse(this.wrapperElement, updateResponse);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP multipart request:", error);
@@ -1500,11 +1492,7 @@ export class LiveTemplateClient {
 
     const updateResponse: UpdateResponse = await response.json();
     if (this.wrapperElement) {
-      this.updateDOM(
-        this.wrapperElement,
-        updateResponse.tree,
-        updateResponse.meta
-      );
+      this.applyServerResponse(this.wrapperElement, updateResponse);
     }
   }
 
@@ -1571,11 +1559,7 @@ export class LiveTemplateClient {
     // unmounted mid-upload); drop the tree as the sibling HTTP fallbacks
     // (postUploadStartHTTP / postUploadMultipart) do — there's nothing to morph.
     if (this.wrapperElement) {
-      this.updateDOM(
-        this.wrapperElement,
-        updateResponse.tree,
-        updateResponse.meta
-      );
+      this.applyServerResponse(this.wrapperElement, updateResponse);
     }
   }
 
@@ -1894,6 +1878,19 @@ export class LiveTemplateClient {
       /<body>[\s\S]*?<\/body>/,
       `<body>${newBodyContent}</body>`
     );
+  }
+
+  /**
+   * Applies a server update: the tree to the page, then the title to the
+   * tab. Every transport goes through here, so none can drop the title. The
+   * server sends a title only when a <title> built from template data
+   * changed; it is plain text, and document.title never parses it as HTML.
+   */
+  private applyServerResponse(element: Element, update: UpdateResponse): void {
+    this.updateDOM(element, update.tree, update.meta);
+    if (typeof update.title === "string") {
+      document.title = update.title;
+    }
   }
 
   /**

@@ -35,6 +35,8 @@ export interface ResponseMetadata {
 export interface UpdateResponse {
   tree: TreeNode;
   meta?: ResponseMetadata;
+  /** The page's new title text, sent only when a dynamic <title> changed. */
+  title?: string;
 }
 
 import type { Logger, LogLevel } from "./utils/logger";
