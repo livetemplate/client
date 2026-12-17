@@ -110,8 +110,9 @@ const lastRenderedChecked = new WeakMap<Element, boolean>();
 const textareaServerChanged = new WeakSet<Element>();
 
 // Input types whose value the user does not type, so the keep-typed-value
-// rule in onBeforeElUpdated leaves them to their own handling.
-const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file"]);
+// rule in onBeforeElUpdated leaves them to their own handling. A hidden
+// input's value is the server's, as before.
+const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
@@ -2084,6 +2085,9 @@ export class LiveTemplateClient {
     // element the server inserts mid-form would otherwise pair each later
     // field with the wrong one and drop what the user typed. A key that
     // occurs twice falls back to position, as before.
+    // The targeted row morphs below use these counts; keys are scoped by
+    // the row's data-key, so a row's controls rarely share one. The main
+    // morph counts again after them.
     let controlCounts = countControlKeys(element, tempWrapper);
     const morphdomOptions = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself

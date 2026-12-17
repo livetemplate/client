@@ -148,6 +148,17 @@ describe("typed values survive an insert", () => {
     expect(note().value).toBe("A");
   });
 
+  it("takes the server's value for a hidden input, as before", () => {
+    client.updateDOM(wrapper, {
+      s: [`<form><input type="hidden" name="id" value="7"`, `></form>`],
+      0: "",
+    });
+    const hidden = document.querySelector('[name="id"]') as HTMLInputElement;
+    hidden.value = "set-by-script";
+    client.updateDOM(wrapper, { 0: ` data-x="1"` });
+    expect((document.querySelector('[name="id"]') as HTMLInputElement).value).toBe("7");
+  });
+
   it("lets the server win when it changes the value attribute", () => {
     client.updateDOM(wrapper, {
       s: [`<form>\n`, `<label><input name="email" value="`, `"></label></form>`],
