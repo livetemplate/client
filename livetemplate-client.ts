@@ -109,6 +109,10 @@ const lastRenderedChecked = new WeakMap<Element, boolean>();
 // those take the server's text in onElUpdated; any other keeps the user's.
 const textareaServerChanged = new WeakSet<Element>();
 
+// Input types whose value the user does not type, so the keep-typed-value
+// rule in onBeforeElUpdated leaves them to their own handling.
+const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file"]);
+
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
@@ -2368,7 +2372,7 @@ export class LiveTemplateClient {
         if (
           fromEl instanceof HTMLInputElement &&
           toEl instanceof HTMLInputElement &&
-          !["checkbox", "radio", "file"].includes(fromEl.type) &&
+          !UNTYPED_INPUTS.has(fromEl.type) &&
           !force &&
           fromEl.getAttribute("value") === toEl.getAttribute("value")
         ) {
@@ -2461,6 +2465,9 @@ export class LiveTemplateClient {
     // would empty the live container. Both are wrong. We re-render the
     // full HTML from treeState (which is authoritative) and let morphdom
     // sync from there.
+    // Before any morph, the targeted row morphs included, so a field they
+    // move keeps its caret.
+    this.focusManager.rememberFocus();
     if (result.targetedOps && result.targetedOps.length > 0) {
       const successContainers: Element[] = [];
       let anyFailed = false;
@@ -2505,7 +2512,6 @@ export class LiveTemplateClient {
     // The targeted ops above changed the live DOM and tempWrapper, so count
     // the control keys again for the main morph.
     controlCounts = countControlKeys(element, tempWrapper);
-    this.focusManager.rememberFocus();
     try {
       // Use morphdom to efficiently update the element
       morphdom(element, tempWrapper, morphdomOptions);

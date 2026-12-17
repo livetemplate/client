@@ -133,6 +133,21 @@ describe("typed values survive an insert", () => {
     expect(field("email").selectionEnd).toBe(4);
   });
 
+  it("lets the server set a textarea's text A, then B, then A again", () => {
+    client.updateDOM(wrapper, {
+      s: [`<form>\n`, `<textarea name="note">`, `</textarea></form>`],
+      0: "",
+      1: "A",
+    });
+    const note = () => document.querySelector('[name="note"]') as HTMLTextAreaElement;
+    note().value = "typed";
+    client.updateDOM(wrapper, { 1: "B" });
+    expect(note().value).toBe("B");
+    note().value = "typed again";
+    client.updateDOM(wrapper, { 1: "A" });
+    expect(note().value).toBe("A");
+  });
+
   it("lets the server win when it changes the value attribute", () => {
     client.updateDOM(wrapper, {
       s: [`<form>\n`, `<label><input name="email" value="`, `"></label></form>`],
