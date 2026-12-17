@@ -2492,7 +2492,6 @@ export class LiveTemplateClient {
         // Re-render full HTML (no skip placeholders) and reset tempWrapper.
         const fullHtml = this.treeRenderer.renderState();
         tempWrapper.innerHTML = fullHtml;
-        controlCounts = countControlKeys(element, tempWrapper);
       } else {
         this.replaceTargetedSkipPlaceholders(tempWrapper);
       }
@@ -2503,6 +2502,9 @@ export class LiveTemplateClient {
       warnDuplicateKeys(element, this.logger);
     }
 
+    // The targeted ops above changed the live DOM and tempWrapper, so count
+    // the control keys again for the main morph.
+    controlCounts = countControlKeys(element, tempWrapper);
     this.focusManager.rememberFocus();
     try {
       // Use morphdom to efficiently update the element
