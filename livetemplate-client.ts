@@ -8,7 +8,7 @@
 import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { nodeKey } from "./utils/node-key";
-import { controlKey, countControlKeys, hasNamedControl } from "./utils/control-key";
+import { controlKey, countControlKeys } from "./utils/control-key";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -2080,11 +2080,7 @@ export class LiveTemplateClient {
     // element the server inserts mid-form would otherwise pair each later
     // field with the wrong one and drop what the user typed. A key that
     // occurs twice falls back to position, as before.
-    const countControls = () =>
-      hasNamedControl(element) || hasNamedControl(tempWrapper)
-        ? countControlKeys(element, tempWrapper)
-        : new Map<string, number>();
-    let controlCounts = countControls();
+    let controlCounts = countControlKeys(element, tempWrapper);
     const morphdomOptions = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
       getNodeKey: (node: any) => {
@@ -2496,7 +2492,7 @@ export class LiveTemplateClient {
         // Re-render full HTML (no skip placeholders) and reset tempWrapper.
         const fullHtml = this.treeRenderer.renderState();
         tempWrapper.innerHTML = fullHtml;
-        controlCounts = countControls();
+        controlCounts = countControlKeys(element, tempWrapper);
       } else {
         this.replaceTargetedSkipPlaceholders(tempWrapper);
       }

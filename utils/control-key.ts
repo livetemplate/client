@@ -57,8 +57,3 @@ export function countControlKeys(...roots: ParentNode[]): Map<string, number> {
   }
   return highest;
 }
-
-/** Whether root holds a control that could get a key. */
-export function hasNamedControl(root: ParentNode): boolean {
-  return root.querySelector(CONTROLS) !== null;
-}
