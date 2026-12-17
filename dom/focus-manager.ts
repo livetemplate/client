@@ -106,6 +106,23 @@ export class FocusManager {
     this.logger.debug("[Focus] Focus tracking set up");
   }
 
+  /**
+   * Remember the focused field and its caret right before a morph. A morph
+   * can move the focused field to a new position, which blurs it without a
+   * blur event, so the caret saved at focus time would be stale.
+   */
+  rememberFocus(): void {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || !this.wrapperElement?.contains(el)) return;
+    if (this.isTextualInput(el) || el instanceof HTMLSelectElement) {
+      this.lastFocusedElement = el;
+      if (this.isTextualInput(el)) {
+        this.lastFocusedSelectionStart = el.selectionStart;
+        this.lastFocusedSelectionEnd = el.selectionEnd;
+      }
+    }
+  }
+
   restoreFocusedElement(): void {
     this.logger.debug(
       "[Focus] restoreFocusedElement - lastFocusedElement:",
