@@ -321,3 +321,51 @@ describe("a successful submit clears the submitted fields", () => {
     expect((wrapper.querySelector('[name="item"]') as HTMLInputElement).value).toBe("Test Item");
   });
 });
+
+describe("a successful submit resets checkboxes and radios to the rendered state", () => {
+  function mount(id: string, form: string) {
+    document.body.replaceChildren();
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", id);
+    document.body.appendChild(wrapper);
+    const client = new LiveTemplateClient();
+    client.updateDOM(wrapper, { s: [`<div>`, form + `</div>`], 0: "" } as any);
+    const submit = (success: boolean) => {
+      (client as any).formLifecycleManager.setActiveSubmission(wrapper.querySelector("form"), null, null);
+      client.updateDOM(wrapper, { 0: "<p>done</p>" } as any, { success, errors: success ? {} : { urgent: "no" } } as any);
+    };
+    const box = (sel: string) => wrapper.querySelector(sel) as HTMLInputElement;
+    return { client, wrapper, submit, box };
+  }
+
+  it("unticks a checkbox the user ticked", () => {
+    const { submit, box } = mount("cb-reset", `<form method="POST"><input type="checkbox" name="urgent" value="yes"><button>Add</button></form>`);
+    box('[name="urgent"]').checked = true;
+    submit(true);
+    expect(box('[name="urgent"]').checked).toBe(false);
+  });
+
+  it("ticks again a checkbox the server rendered ticked, after a refresh in between", () => {
+    const { client, wrapper, submit, box } = mount("cb-reset-on", `<form method="POST"><input type="checkbox" name="urgent" value="yes" checked><button>Add</button></form>`);
+    box('[name="urgent"]').checked = false;
+    client.updateDOM(wrapper, { 0: "<p>refresh</p>" } as any);
+    expect(box('[name="urgent"]').checked).toBe(false);
+    submit(true);
+    expect(box('[name="urgent"]').checked).toBe(true);
+  });
+
+  it("puts a radio group back on the rendered choice", () => {
+    const { submit, box } = mount("radio-reset", `<form method="POST"><input type="radio" name="size" value="s" checked><input type="radio" name="size" value="l"><button>Add</button></form>`);
+    box('[value="l"]').checked = true;
+    submit(true);
+    expect(box('[value="s"]').checked).toBe(true);
+    expect(box('[value="l"]').checked).toBe(false);
+  });
+
+  it("keeps the user's tick when the submit failed", () => {
+    const { submit, box } = mount("cb-keep", `<form method="POST"><input type="checkbox" name="urgent" value="yes"><button>Add</button></form>`);
+    box('[name="urgent"]').checked = true;
+    submit(false);
+    expect(box('[name="urgent"]').checked).toBe(true);
+  });
+});

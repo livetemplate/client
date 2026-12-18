@@ -2344,15 +2344,14 @@ export class LiveTemplateClient {
               fromEl.removeAttribute("data-lvt-force-update");
             }
           } else {
-            toEl.checked = fromEl.checked;
-            // Align the checked attribute with the property so morphdom's
-            // attribute diff doesn't add a spurious checked attr to fromEl
-            // (which IS in the DOM and would trigger radio mutual exclusion).
-            if (fromEl.checked) {
-              toEl.setAttribute("checked", "");
-            } else {
-              toEl.removeAttribute("checked");
-            }
+            const picked = fromEl.checked;
+            toEl.checked = picked;
+            // The checked attribute stays the server's: it is the default
+            // that form.reset() goes back to. This write is deliberate: it
+            // marks the live control dirty, so when morphdom writes that
+            // attribute it no longer changes what the user picked, and a
+            // radio does not uncheck the sibling the user chose.
+            fromEl.checked = picked;
             if (fromEl.type === "checkbox") {
               toEl.indeterminate = fromEl.indeterminate;
             }
