@@ -8,6 +8,7 @@
 import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { nodeKey } from "./utils/node-key";
+import { controlKey, countControlKeys } from "./utils/control-key";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -103,6 +104,15 @@ export type {
 // change-routed control can tell "the server changed its mind" from "the server
 // re-rendered what it already had" (see onBeforeElUpdated).
 const lastRenderedChecked = new WeakMap<Element, boolean>();
+
+// Textareas whose text the server changed in the morph running now. Only
+// those take the server's text in onElUpdated; any other keeps the user's.
+const textareaServerChanged = new WeakSet<Element>();
+
+// Input types whose value the user does not type, so the keep-typed-value
+// rule in onBeforeElUpdated leaves them to their own handling. A hidden
+// input's value is the server's, as before.
+const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
@@ -2069,12 +2079,25 @@ export class LiveTemplateClient {
     // Build morphdom options once so the applier's `u` op (which morphdoms
     // a single row) uses the same callback set — focus skip, lvt-ignore,
     // checkbox preservation, lifecycle hooks all stay consistent.
+    //
+    // A named form control pairs by its name (utils/control-key.ts) when that
+    // key occurs once in both trees. Unkeyed siblings pair by position, so an
+    // element the server inserts mid-form would otherwise pair each later
+    // field with the wrong one and drop what the user typed. A key that
+    // occurs twice falls back to position, as before.
+    // The targeted row morphs below use these counts; keys are scoped by
+    // the row's data-key, so a row's controls rarely share one. The main
+    // morph counts again after them.
+    let controlCounts = countControlKeys(element, tempWrapper);
     const morphdomOptions = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
       getNodeKey: (node: any) => {
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          return nodeKey(node) || targetedContainerKey(node);
+          const key = nodeKey(node) || targetedContainerKey(node);
+          if (key) return key;
+          const control = controlKey(node);
+          if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
@@ -2343,6 +2366,31 @@ export class LiveTemplateClient {
           return false;
         }
 
+        // A field the server re-renders with the same value keeps what the
+        // user typed, even when its other attributes change (aria-invalid or
+        // an error class on a failed submit). morphdom copies toEl's value
+        // onto the live field, so give toEl the user's value. A changed value
+        // attribute (or text, for a textarea) or data-lvt-force-update still
+        // takes the server's.
+        const force = toEl instanceof Element && toEl.hasAttribute("data-lvt-force-update");
+        if (
+          fromEl instanceof HTMLInputElement &&
+          toEl instanceof HTMLInputElement &&
+          !UNTYPED_INPUTS.has(fromEl.type) &&
+          !force &&
+          fromEl.getAttribute("value") === toEl.getAttribute("value")
+        ) {
+          toEl.value = fromEl.value;
+        }
+        if (fromEl instanceof HTMLTextAreaElement && toEl instanceof HTMLTextAreaElement) {
+          if (force || fromEl.textContent !== toEl.textContent) {
+            textareaServerChanged.add(fromEl);
+          } else {
+            textareaServerChanged.delete(fromEl);
+            toEl.value = fromEl.value;
+          }
+        }
+
         // Only update if content actually changed — but honour
         // data-lvt-force-update which means the server wants morphdom
         // to process this element or one of its descendants
@@ -2373,8 +2421,9 @@ export class LiveTemplateClient {
         // ignore textContent changes to "dirty" textareas (ones the user
         // has typed in), so we explicitly set .value. Inputs don't need
         // this — morphdom sets .value directly for input elements.
-        if (el instanceof HTMLTextAreaElement) {
+        if (el instanceof HTMLTextAreaElement && textareaServerChanged.has(el)) {
           el.value = el.textContent ?? "";
+          textareaServerChanged.delete(el);
         }
         // Strip data-lvt-force-update from the live DOM after each
         // render. If the server stops sending it, preservation resumes;
@@ -2420,6 +2469,9 @@ export class LiveTemplateClient {
     // would empty the live container. Both are wrong. We re-render the
     // full HTML from treeState (which is authoritative) and let morphdom
     // sync from there.
+    // Before any morph, the targeted row morphs included, so a field they
+    // move keeps its caret.
+    this.focusManager.rememberFocus();
     if (result.targetedOps && result.targetedOps.length > 0) {
       const successContainers: Element[] = [];
       let anyFailed = false;
@@ -2461,6 +2513,9 @@ export class LiveTemplateClient {
       warnDuplicateKeys(element, this.logger);
     }
 
+    // The targeted ops above changed the live DOM and tempWrapper, so count
+    // the control keys again for the main morph.
+    controlCounts = countControlKeys(element, tempWrapper);
     try {
       // Use morphdom to efficiently update the element
       morphdom(element, tempWrapper, morphdomOptions);
