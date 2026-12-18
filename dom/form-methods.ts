@@ -14,3 +14,23 @@ export function formElements(form: HTMLFormElement): HTMLFormControlsCollection 
   const getter = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements")!.get!;
   return getter.call(form) as HTMLFormControlsCollection;
 }
+
+/**
+ * Set one control back to its default, as form.reset() does for every
+ * control of its form: the value or checked state the server rendered.
+ */
+export function resetControl(el: Element): void {
+  if (el instanceof HTMLInputElement) {
+    if (el.type === "checkbox" || el.type === "radio") {
+      el.checked = el.defaultChecked;
+    } else if (el.type !== "file") {
+      el.value = el.defaultValue;
+    }
+  } else if (el instanceof HTMLTextAreaElement) {
+    el.value = el.defaultValue;
+  } else if (el instanceof HTMLSelectElement) {
+    for (const option of Array.from(el.options)) {
+      option.selected = option.defaultSelected;
+    }
+  }
+}

@@ -1,12 +1,15 @@
 import type { ResponseMetadata } from "../types";
 import { holdAttr, releaseAttr } from "../dom/client-owned-state";
-import { resetForm } from "../dom/form-methods";
+import { formElements, resetControl, resetForm } from "../dom/form-methods";
 
 /**
  * Tracks form submission lifecycle for LiveTemplate actions.
  */
 export class FormLifecycleManager {
   private activeForm: HTMLFormElement | null = null;
+  // The submitted form's controls. A render can move a control into a form
+  // element the morph rebuilt, so a success resets each one where it is.
+  private activeControls: Element[] = [];
   private activeButton: HTMLButtonElement | null = null;
   private originalButtonText: string | null = null;
 
@@ -49,6 +52,7 @@ export class FormLifecycleManager {
     this.restoreFormState();
 
     this.activeForm = form;
+    this.activeControls = form ? Array.from(formElements(form)) : [];
     this.activeButton = button;
     this.originalButtonText = originalButtonText;
 
@@ -104,6 +108,12 @@ export class FormLifecycleManager {
 
     if (!this.activeForm.hasAttribute("lvt-form:preserve")) {
       resetForm(this.activeForm);
+      const form = this.activeForm;
+      for (const control of this.activeControls) {
+        if (control.isConnected && !form.contains(control)) {
+          resetControl(control);
+        }
+      }
     }
   }
 
@@ -143,6 +153,7 @@ export class FormLifecycleManager {
     }
 
     this.activeForm = null;
+    this.activeControls = [];
     this.activeButton = null;
     this.originalButtonText = null;
   }
