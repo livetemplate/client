@@ -2345,14 +2345,12 @@ export class LiveTemplateClient {
             }
           } else {
             toEl.checked = fromEl.checked;
-            // Align the checked attribute with the property so morphdom's
-            // attribute diff doesn't add a spurious checked attr to fromEl
-            // (which IS in the DOM and would trigger radio mutual exclusion).
-            if (fromEl.checked) {
-              toEl.setAttribute("checked", "");
-            } else {
-              toEl.removeAttribute("checked");
-            }
+            // The checked attribute stays the server's: it is the default
+            // that form.reset() goes back to. Assigning the property marks
+            // the live control dirty, so when morphdom writes that attribute
+            // it no longer changes what the user picked, and a radio does
+            // not uncheck the sibling the user chose.
+            fromEl.checked = fromEl.checked;
             if (fromEl.type === "checkbox") {
               toEl.indeterminate = fromEl.indeterminate;
             }
