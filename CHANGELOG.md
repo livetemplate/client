@@ -5,6 +5,14 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.36.1] - 2026-12-18
+
+### Changes
+
+- fix: typed values survive an element inserted mid-form (#188) (262fe68)
+
+
+
 ## [v0.33.1] - 2026-12-15
 
 ### Changes
