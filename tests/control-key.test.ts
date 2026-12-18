@@ -284,6 +284,24 @@ describe("a successful submit clears the submitted fields", () => {
     expect(item().value).toBe("");
   });
 
+  it("resets a moved textarea to its rendered text", () => {
+    document.body.replaceChildren();
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", "flash-form-note");
+    document.body.appendChild(wrapper);
+    const client = new LiveTemplateClient();
+    client.updateDOM(wrapper, {
+      s: [`<div>`, `<form method="POST" name="add"><textarea name="note"></textarea><button name="add">Add</button></form></div>`],
+      0: "",
+    } as any);
+    const form = wrapper.querySelector("form") as HTMLFormElement;
+    const note = () => wrapper.querySelector('[name="note"]') as HTMLTextAreaElement;
+    note().value = "typed";
+    (client as any).formLifecycleManager.setActiveSubmission(form, null, null);
+    client.updateDOM(wrapper, { 0: { s: [`<p class="flash">Added</p>`] } } as any, { success: true, errors: {} } as any);
+    expect(note().value).toBe("");
+  });
+
   it("keeps the fields when the submit failed", () => {
     document.body.replaceChildren();
     const wrapper = document.createElement("div");

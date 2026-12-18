@@ -108,9 +108,12 @@ export class FormLifecycleManager {
 
     if (!this.activeForm.hasAttribute("lvt-form:preserve")) {
       resetForm(this.activeForm);
+      // A control the render moved into a rebuilt form is no longer this
+      // form's, so form.reset() above missed it. A removed one is gone, and
+      // a control the server sent anew has its rendered value already.
       const form = this.activeForm;
       for (const control of this.activeControls) {
-        if (control.isConnected && !form.contains(control)) {
+        if (control.isConnected && (control as HTMLInputElement).form !== form) {
           resetControl(control);
         }
       }
