@@ -2344,13 +2344,14 @@ export class LiveTemplateClient {
               fromEl.removeAttribute("data-lvt-force-update");
             }
           } else {
-            toEl.checked = fromEl.checked;
+            const picked = fromEl.checked;
+            toEl.checked = picked;
             // The checked attribute stays the server's: it is the default
-            // that form.reset() goes back to. Assigning the property marks
-            // the live control dirty, so when morphdom writes that attribute
-            // it no longer changes what the user picked, and a radio does
-            // not uncheck the sibling the user chose.
-            fromEl.checked = fromEl.checked;
+            // that form.reset() goes back to. This write is deliberate: it
+            // marks the live control dirty, so when morphdom writes that
+            // attribute it no longer changes what the user picked, and a
+            // radio does not uncheck the sibling the user chose.
+            fromEl.checked = picked;
             if (fromEl.type === "checkbox") {
               toEl.indeterminate = fromEl.indeterminate;
             }
