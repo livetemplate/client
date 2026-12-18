@@ -261,3 +261,63 @@ describe("typed values in keyed rows", () => {
     expect(input("r2", "qty").value).toBe("7");
   });
 });
+
+describe("a successful submit clears the submitted fields", () => {
+  it("resets a field moved into a rebuilt form by a flash above it", () => {
+    document.body.replaceChildren();
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", "flash-form");
+    document.body.appendChild(wrapper);
+    const client = new LiveTemplateClient();
+    client.updateDOM(wrapper, {
+      s: [`<div>`, `<form method="POST" name="add"><fieldset><input type="text" name="item"><button name="add">Add</button></fieldset></form></div>`],
+      0: "",
+    } as any);
+    const form = wrapper.querySelector("form") as HTMLFormElement;
+    const item = () => wrapper.querySelector('[name="item"]') as HTMLInputElement;
+    item().value = "Test Item";
+    (client as any).formLifecycleManager.setActiveSubmission(form, null, null);
+
+    client.updateDOM(wrapper, { 0: { s: [`<p class="flash">Added item</p>`] } } as any, { success: true, errors: {} } as any);
+
+    expect(wrapper.querySelector(".flash")?.textContent).toBe("Added item");
+    expect(item().value).toBe("");
+  });
+
+  it("resets a moved textarea to its rendered text", () => {
+    document.body.replaceChildren();
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", "flash-form-note");
+    document.body.appendChild(wrapper);
+    const client = new LiveTemplateClient();
+    client.updateDOM(wrapper, {
+      s: [`<div>`, `<form method="POST" name="add"><textarea name="note"></textarea><button name="add">Add</button></form></div>`],
+      0: "",
+    } as any);
+    const form = wrapper.querySelector("form") as HTMLFormElement;
+    const note = () => wrapper.querySelector('[name="note"]') as HTMLTextAreaElement;
+    note().value = "typed";
+    (client as any).formLifecycleManager.setActiveSubmission(form, null, null);
+    client.updateDOM(wrapper, { 0: { s: [`<p class="flash">Added</p>`] } } as any, { success: true, errors: {} } as any);
+    expect(note().value).toBe("");
+  });
+
+  it("keeps the fields when the submit failed", () => {
+    document.body.replaceChildren();
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", "flash-form-err");
+    document.body.appendChild(wrapper);
+    const client = new LiveTemplateClient();
+    client.updateDOM(wrapper, {
+      s: [`<div>`, `<form method="POST" name="add"><input type="text" name="item"><button name="add">Add</button></form></div>`],
+      0: "",
+    } as any);
+    const form = wrapper.querySelector("form") as HTMLFormElement;
+    (wrapper.querySelector('[name="item"]') as HTMLInputElement).value = "Test Item";
+    (client as any).formLifecycleManager.setActiveSubmission(form, null, null);
+
+    client.updateDOM(wrapper, { 0: { s: [`<p class="flash">Not added</p>`] } } as any, { success: false, errors: { item: "taken" } } as any);
+
+    expect((wrapper.querySelector('[name="item"]') as HTMLInputElement).value).toBe("Test Item");
+  });
+});
