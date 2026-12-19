@@ -2506,11 +2506,11 @@ export class LiveTemplateClient {
       if (morphAroundRows) {
         morphAroundRows();
       } else {
-        this.rangeDomApplier.forgetEmptied();
         controlCounts = countControlKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
         morphdom(element, tempWrapper, morphdomOptions);
       }
+      this.rangeDomApplier.pruneEmptied();
     } finally {
       // Also when morphdom threw: the next update must not see these pairs.
       this.rangeDomApplier.endUpdate();

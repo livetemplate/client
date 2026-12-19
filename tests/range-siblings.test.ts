@@ -531,6 +531,54 @@ describe("rows that need care", () => {
     expect(page.hits()).toBe(1);
   });
 
+  it("keeps the value the user chose when the options beside the rows shift", () => {
+    const plain = (...v: string[]) => ({
+      s: [v.map((x) => `<option value="${x[0]}">${x}</option>`).join("")],
+    });
+    const page = open({
+      s: ["<select>", "", "</select>"],
+      "0": plain("x", "y", "z 1"),
+      "1": { d: [option("a")], s: O, m: { idKey: "0" } },
+    });
+    const select = page.wrapper.querySelector("select")!;
+    select.value = "y";
+    page.update({ "0": plain("y", "z 2"), "1": [["a", [option("b")]]] });
+    expect(select.value).toBe("y");
+  });
+
+  it.each([
+    ["beside the rows", { "0": "", "1": [["a", [option("b")]]] }, " selected", ""],
+    ["on a row", { "1": [["u", "a", { "2": "" }]] }, "", " selected"],
+  ])("goes back to the first option when the server clears its choice %s", (_n, u, me, a) => {
+    const page = open({
+      s: [
+        '<select><option value="">pick</option><option value="me"',
+        ">me</option>",
+        "</select>",
+      ],
+      "0": me,
+      "1": { d: [option("a", a)], s: O, m: { idKey: "0" } },
+    });
+    page.update(u);
+    expect(page.wrapper.querySelector("select")!.value).toBe("");
+  });
+
+  it("keeps unconfirmed rows of an emptied list when another list changed since", () => {
+    const li = (k: string) => ({ ...range(k), s: ['<li data-key="', '">', "</li>"] });
+    const page = open({
+      s: ["<ul>", "</ul><ol>", "</ol>"],
+      "0": li("a"),
+      "1": li("q"),
+    });
+    page.update({ "0": [["r", "a"]] });
+    page.update({ "1": append("r") });
+    const ul = page.wrapper.querySelector("ul")!;
+    ul.innerHTML = '<li data-key="x">x</li><li data-key="y">y</li>';
+    const y = ul.lastElementChild!;
+    expect(() => page.update({ "0": append("x") })).toThrow(); // y is not confirmed yet
+    expect(y.isConnected).toBe(true);
+  });
+
   it("leaves what is beside the rows alone in an open popover", () => {
     const page = open({
       s: ["<div popover>", "", "</div>"],

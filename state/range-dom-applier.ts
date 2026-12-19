@@ -103,9 +103,13 @@ export class RangeDomApplier {
     this.live.clear();
   }
 
-  /** The whole page was compared: an element can now show something else. */
-  forgetEmptied(): void {
-    this.emptied.clear();
+  /** After the main morph, which can make an empty container show something else. */
+  pruneEmptied(): void {
+    for (const [rangePath, container] of this.emptied) {
+      if (!container.isConnected || container.childElementCount > 0) {
+        this.emptied.delete(rangePath);
+      }
+    }
   }
 
   /**
@@ -406,8 +410,6 @@ export class RangeDomApplier {
     morphdomOptions: any
   ): (() => void) | undefined {
     const frames: Frames = new Map();
-    // This morph can make an empty container show something else.
-    this.emptied.clear();
     for (const [rangePath, placeholder] of placeholders) {
       const range = this.live.get(rangePath);
       if (!range) return undefined;
