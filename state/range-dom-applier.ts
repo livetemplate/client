@@ -1,8 +1,8 @@
-import morphdom from "morphdom";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
 import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
+import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
 import { planFrames, type Frames } from "./frame-morph";
@@ -537,10 +537,9 @@ export class RangeDomApplier {
       // we MUST diff the row element itself too (its attributes — class,
       // style, aria, etc. — are produced by statics+dynamics and may have
       // changed). Reuse the same callbacks for behavioral consistency.
-      morphdomOptions.scopeKeys?.(row, newRow);
       return keepChoice(
         row.closest("select"),
-        () => morphdom(row, newRow, { ...morphdomOptions, childrenOnly: false }) as Element
+        () => morphByKey(row, newRow, { ...morphdomOptions, childrenOnly: false }) as Element
       );
     } else {
       // No morphdom options provided — fall back to wholesale replacement.

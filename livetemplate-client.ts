@@ -9,7 +9,7 @@ import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { nodeKey } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
-import { scopeRepeatedKeys } from "./utils/repeated-keys";
+import { morphByKey } from "./utils/repeated-keys";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -2099,17 +2099,12 @@ export class LiveTemplateClient {
     // the row's data-key, so a row's controls rarely share one. The main
     // morph counts again after them.
     let controlCounts = countControlKeys(element, tempWrapper);
-    let scopedKeys = new Map<Node, string>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
-      // Not for morphdom: called before it compares these two trees.
-      scopeKeys: (from: Element, to: Element) => {
-        scopedKeys = scopeRepeatedKeys(from, to);
-      },
       getNodeKey: (node: any) => {
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          const key = scopedKeys.get(node) ?? nodeKey(node);
+          const key = nodeKey(node);
           if (key) return key;
           const control = controlKey(node);
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
@@ -2512,9 +2507,8 @@ export class LiveTemplateClient {
     try {
       const morphAll = () => {
         controlCounts = countControlKeys(element, tempWrapper);
-        morphdomOptions.scopeKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
-        morphdom(element, tempWrapper, morphdomOptions);
+        morphByKey(element, tempWrapper, morphdomOptions);
       };
       try {
         (morphAroundRows ?? morphAll)();
