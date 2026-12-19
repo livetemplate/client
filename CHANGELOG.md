@@ -5,6 +5,14 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.39.3] - 2026-12-19
+
+### Changes
+
+- fix: a link whose server answer is a redirect shows the final address (#192) (b0ed9ac)
+
+
+
 ## [v0.37.0] - 2026-12-18
 
 ### Changes
