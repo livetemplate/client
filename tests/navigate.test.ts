@@ -372,4 +372,77 @@ describe("LinkInterceptor same-pathname navigate bypass", () => {
     // Restore location for other tests.
     history.replaceState(null, "", "/claude?s=initial");
   });
+
+  describe("a link whose server answer is a redirect", () => {
+    const answer = (url: string, redirected: boolean) => {
+      // jsdom has no Response.
+      fetchMock.mockResolvedValue({
+        ok: true,
+        url,
+        redirected,
+        text: () => Promise.resolve("<html></html>"),
+      });
+    };
+    const follow = async (href: string) => {
+      const link = document.createElement("a");
+      link.href = href;
+      wrapper.appendChild(link);
+      link.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const at = () => window.location.href.slice(window.location.origin.length);
+
+    // The live connection opens for window.location, so the address must be
+    // the page that is shown: at the link's own address the server would
+    // render the page that the redirect left.
+    it("shows the address where the redirect ended", async () => {
+      answer(`${window.location.origin}/card/42?from=poster`, true);
+      await follow("/card");
+
+      expect(at()).toBe("/card/42?from=poster");
+      expect(handleNavigationResponseSpy).toHaveBeenCalledWith(
+        "<html></html>",
+        window.location.href
+      );
+    });
+
+    it("keeps the link's fragment, as the browser does", async () => {
+      answer(`${window.location.origin}/card/42`, true);
+      await follow("/card#stamps");
+
+      expect(at()).toBe("/card/42#stamps");
+    });
+
+    it("corrects the history entry on back and forward, and adds none", async () => {
+      answer(`${window.location.origin}/card/42`, true);
+      history.pushState(null, "", "/card");
+      const entries = history.length;
+      window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(at()).toBe("/card/42");
+      expect(history.length).toBe(entries);
+    });
+
+    // The browser refuses another origin's address in the history, and the
+    // link then opens as a normal navigation, which may go there.
+    it("does not show a page of another origin in place", async () => {
+      const before = at();
+      const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+      answer("https://login.example.com/start", true);
+      await follow("/card");
+
+      expect(at()).toBe(before);
+      expect(handleNavigationResponseSpy).not.toHaveBeenCalled();
+      // jsdom cannot navigate and says so: the full navigation was tried.
+      expect(String(consoleError.mock.calls[0]?.[0])).toContain("navigation");
+    });
+
+    it("keeps the link's address when there was no redirect", async () => {
+      answer(`${window.location.origin}/card`, false);
+      await follow("/card#stamps");
+
+      expect(at()).toBe("/card#stamps");
+    });
+  });
 });
