@@ -424,6 +424,20 @@ describe("LinkInterceptor same-pathname navigate bypass", () => {
       expect(history.length).toBe(entries);
     });
 
+    // The browser refuses another origin's address in the history, and the
+    // link then opens as a normal navigation, which may go there.
+    it("does not show a page of another origin in place", async () => {
+      const before = at();
+      const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+      answer("https://login.example.com/start", true);
+      await follow("/card");
+
+      expect(at()).toBe(before);
+      expect(handleNavigationResponseSpy).not.toHaveBeenCalled();
+      // jsdom cannot navigate and says so: the full navigation was tried.
+      expect(String(consoleError.mock.calls[0]?.[0])).toContain("navigation");
+    });
+
     it("keeps the link's address when there was no redirect", async () => {
       answer(`${window.location.origin}/card`, false);
       await follow("/card#stamps");
