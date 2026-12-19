@@ -47,9 +47,7 @@ import { reportUnclaimedAttributes } from "./attribute-census";
 import { TreeRenderer } from "./state/tree-renderer";
 import {
   RangeDomApplier,
-  TARGETED_APPLIED_ATTR,
-  TARGETED_SKIP_ATTR,
-  targetedContainerKey,
+  RANGE_PLACEHOLDER_ATTR,
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
@@ -117,6 +115,8 @@ const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
+  /** A deferred update changed the tree state and not the DOM. */
+  private domBehindState = false;
   private nodesAddedThisRender: number = 0;
   private directiveTouchedThisRender: boolean = false;
   private readonly focusManager: FocusManager;
@@ -944,7 +944,8 @@ export class LiveTemplateClient {
   // intent — tests can observe the init transition a second time.
   private resetSessionState(): void {
     this.treeRenderer.reset();
-    this.rangeDomApplier.invalidate();
+    this.rangeDomApplier.endUpdate();
+    this.domBehindState = false;
     this.focusManager.reset();
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
@@ -1921,6 +1922,8 @@ export class LiveTemplateClient {
     // Either signal triggers the wrapper-wide directive scans below.
     this.nodesAddedThisRender = 0;
     this.directiveTouchedThisRender = false;
+    this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
+    const domBehindState = this.domBehindState;
 
     // Apply update to internal state and get reconstructed HTML.
     // Pass canApplyTargeted so eligible top-level range diff ops mutate
@@ -1928,11 +1931,15 @@ export class LiveTemplateClient {
     // mutation (skipping the full HTML rebuild + morphdom diff for that
     // subtree).
     const result = this.treeRenderer.applyUpdate(update, {
-      canApplyTargeted: (rangeStructure, rangePath) => {
+      canApplyTargeted: (rangeStructure, rangePath, alone) => {
+        // An in-place update touches only the rows it names, so it can't show
+        // what an earlier, deferred update changed.
+        if (domBehindState) return false;
         const r = this.rangeDomApplier.canApplyTargeted(
           element,
           rangeStructure,
-          rangePath
+          rangePath,
+          alone
         );
         return r.ok;
       },
@@ -2072,6 +2079,7 @@ export class LiveTemplateClient {
       !tempWrapper.querySelector("[data-lvt-force-update]")
     ) {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
+      this.domBehindState = true;
       this.focusManager.restoreFocusedElement();
       return;
     }
@@ -2089,30 +2097,18 @@ export class LiveTemplateClient {
     // the row's data-key, so a row's controls rarely share one. The main
     // morph counts again after them.
     let controlCounts = countControlKeys(element, tempWrapper);
-    const morphdomOptions = {
+    const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
       getNodeKey: (node: any) => {
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          const key = nodeKey(node) || targetedContainerKey(node);
+          const key = nodeKey(node);
           if (key) return key;
           const control = controlKey(node);
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
-        // Targeted-apply skip: the live container's children were already
-        // mutated directly by RangeDomApplier, and the rebuilt tempWrapper
-        // has the container empty + tagged with data-lvt-targeted-skip.
-        // Returning false short-circuits the entire subtree update —
-        // morphdom skips both the diff walk AND the children-replacement.
-        if (
-          toEl.nodeType === Node.ELEMENT_NODE &&
-          (toEl as Element).hasAttribute(TARGETED_SKIP_ATTR)
-        ) {
-          return false;
-        }
-
         // lvt-guard: ask the page before replacing this element. A handler that holds
         // state the server has not seen yet (text typed into the element, say) cancels
         // the `lvt:before-update` event, and the element and its subtree stay as they
@@ -2454,56 +2450,49 @@ export class LiveTemplateClient {
       },
     };
 
-    // Apply per-op targeted DOM mutations BEFORE morphdom. The applier
-    // mutates the live DOM in place; tempWrapper has corresponding
-    // <!--lvt-targeted-skip:path--> placeholders that we now convert to
-    // data-lvt-targeted-skip markers on their parent elements so morphdom
-    // short-circuits those subtrees.
+    // Update the targeted ranges' rows in the live DOM BEFORE the main morph,
+    // then plan that morph around them.
     //
-    // Robustness: if any targeted op fails (apply returns null — e.g.
-    // container couldn't be located, or an op threw), the treeState was
-    // updated but the live DOM wasn't, so leaving the placeholder in
-    // place would either (a) tell morphdom to skip → live DOM stays
-    // stale, or (b) leave an empty container in tempWrapper → morphdom
-    // would empty the live container. Both are wrong. We re-render the
-    // full HTML from treeState (which is authoritative) and let morphdom
-    // sync from there.
+    // If an op fails or there is no plan, the live DOM no longer matches what
+    // tempWrapper leaves out. treeState is authoritative, so we render all of
+    // it and let morphdom sync from there.
+    //
     // Before any morph, the targeted row morphs included, so a field they
     // move keeps its caret.
     this.focusManager.rememberFocus();
+    let morphAroundRows: (() => void) | undefined;
     if (result.targetedOps && result.targetedOps.length > 0) {
-      const successContainers: Element[] = [];
-      let anyFailed = false;
-      for (const op of result.targetedOps) {
-        const container = this.rangeDomApplier.apply(
+      const applier = this.rangeDomApplier;
+      const placeholders = new Map<string, Element>();
+      tempWrapper
+        .querySelectorAll(`[${RANGE_PLACEHOLDER_ATTR}]`)
+        .forEach((el) =>
+          placeholders.set(el.getAttribute(RANGE_PLACEHOLDER_ATTR)!, el)
+        );
+      const ops = result.targetedOps;
+      const applied =
+        ops.every(({ rangePath }) => placeholders.has(rangePath)) &&
+        ops.every((op) =>
+          applier.apply(op, placeholders.get(op.rangePath), morphdomOptions)
+        );
+      if (applied) {
+        // The ops changed the live DOM and tempWrapper, so count again.
+        controlCounts = countControlKeys(element, tempWrapper);
+        morphAroundRows = applier.planMorph(
           element,
-          op,
+          tempWrapper,
+          placeholders,
           morphdomOptions
         );
-        if (container) {
-          // The value is the range path, which the rebuilt container's
-          // skip marker carries too, so getNodeKey pairs the two even when
-          // the update moved the container to another position.
-          container.setAttribute(TARGETED_APPLIED_ATTR, op.rangePath);
-          successContainers.push(container);
-        } else {
-          anyFailed = true;
-        }
       }
-
-      if (anyFailed) {
-        this.logger.warn(
-          "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from treeState for a full morphdom sync"
-        );
-        // Strip success markers — we're going to do a full diff now.
-        for (const c of successContainers) {
-          c.removeAttribute(TARGETED_APPLIED_ATTR);
+      if (!morphAroundRows) {
+        if (!applied) {
+          this.logger.warn(
+            "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from treeState for a full morphdom sync"
+          );
         }
-        // Re-render full HTML (no skip placeholders) and reset tempWrapper.
-        const fullHtml = this.treeRenderer.renderState();
-        tempWrapper.innerHTML = fullHtml;
-      } else {
-        this.replaceTargetedSkipPlaceholders(tempWrapper);
+        applier.endUpdate();
+        tempWrapper.innerHTML = this.treeRenderer.renderState();
       }
     }
 
@@ -2512,16 +2501,27 @@ export class LiveTemplateClient {
       warnDuplicateKeys(element, this.logger);
     }
 
-    // The targeted ops above changed the live DOM and tempWrapper, so count
-    // the control keys again for the main morph.
-    controlCounts = countControlKeys(element, tempWrapper);
+    this.domBehindState = false;
     try {
-      // Use morphdom to efficiently update the element
-      morphdom(element, tempWrapper, morphdomOptions);
+      const morphAll = () => {
+        controlCounts = countControlKeys(element, tempWrapper);
+        // Use morphdom to efficiently update the element
+        morphdom(element, tempWrapper, morphdomOptions);
+      };
+      try {
+        (morphAroundRows ?? morphAll)();
+      } catch (err) {
+        // morphdom can lose its place when a keyed element moves into a
+        // neighbour that it is about to visit, and then it throws. The element
+        // is in its new place by now, so a second pass finishes the work.
+        this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
+        tempWrapper.innerHTML = this.treeRenderer.renderState();
+        morphAll();
+      }
+      this.rangeDomApplier.pruneEmptied();
     } finally {
-      // Strip lifecycle markers regardless of whether morphdom threw,
-      // preventing leaked attributes on the live DOM.
-      this.rangeDomApplier.cleanupMarkers(element);
+      // Also when morphdom threw: the next update must not see these pairs.
+      this.rangeDomApplier.endUpdate();
     }
 
     // Preview-mode hydration: fill [data-lvt-redact] elements from localStorage
@@ -2589,38 +2589,6 @@ export class LiveTemplateClient {
    */
   private handleUploadStartResponse(response: UploadStartResponse): void {
     this.uploadHandler.handleUploadStartResponse(response);
-  }
-
-  /**
-   * Walk tempWrapper for `<!--lvt-targeted-skip:path-->` comments left by
-   * `reconstructFromTree` and convert each into a `data-lvt-targeted-skip`
-   * attribute on its parent element. The marker tells morphdom (via its
-   * onBeforeElUpdated callback) to short-circuit the subtree, leaving the
-   * live container's existing children — already updated by the applier —
-   * untouched.
-   */
-  private replaceTargetedSkipPlaceholders(tempWrapper: Element): void {
-    const walker = document.createTreeWalker(
-      tempWrapper,
-      NodeFilter.SHOW_COMMENT
-    );
-    const toReplace: Comment[] = [];
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      const c = node as Comment;
-      if (c.nodeValue && /^lvt-targeted-skip:.+$/.test(c.nodeValue)) {
-        toReplace.push(c);
-      }
-    }
-    for (const c of toReplace) {
-      const match = c.nodeValue!.match(/^lvt-targeted-skip:(.+)$/);
-      const path = match ? match[1] : "";
-      const parent = c.parentElement;
-      if (parent) {
-        parent.setAttribute(TARGETED_SKIP_ATTR, path);
-      }
-      c.remove();
-    }
   }
 
   /**

@@ -8,11 +8,7 @@
  * The applier bypasses full HTML reconstruction + morphdom diff for
  * the common case of single-row mutation on a large keyed range.
  */
-import {
-  RangeDomApplier,
-  TARGETED_APPLIED_ATTR,
-  TARGETED_SKIP_ATTR,
-} from "../state/range-dom-applier";
+import { RangeDomApplier } from "../state/range-dom-applier";
 import { TreeRenderer } from "../state/tree-renderer";
 import { createLogger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
@@ -70,13 +66,12 @@ function makeFixture(itemCount: number): Fixture {
       return undefined;
     },
   });
-  // Mirror the production flow: callers run canApplyTargeted (which
-  // resolves and caches the container) before calling apply. Without
-  // this, a/p ops can't locate the container — they have no key in
-  // op[1] for findContainer to walk to.
-  if (items.length > 0) {
-    applier.findContainer(wrapper, RANGE_PATH, items[0]._k);
-  }
+  applier.canApplyTargeted(
+    wrapper,
+    { d: items, s: ROW_STATICS, m: { idKey: "0" } },
+    RANGE_PATH,
+    true
+  );
 
   return {
     wrapper,
@@ -99,42 +94,18 @@ function makeTargetedOp(ops: any[]): TargetedRangeOp {
   };
 }
 
+function applyOp(fx: Fixture, op: TargetedRangeOp, options?: any) {
+  return fx.applier.apply(op, undefined, options);
+}
+
 describe("RangeDomApplier - container & predicate", () => {
-  it("findContainer locates the items' parent via data-key sample", () => {
-    const fx = makeFixture(5);
-    const c = fx.applier.findContainer(fx.wrapper, RANGE_PATH, "row-2");
-    expect(c).toBe(fx.container);
-  });
-
-  it("findContainer returns null when no sample key is provided and cache empty", () => {
-    const fx = makeFixture(5);
-    fx.applier.invalidate();
-    // No anyKnownItemKey → must NOT fall back to an unscoped wrapper walk
-    // (which could return a container belonging to a different keyed range).
-    expect(fx.applier.findContainer(fx.wrapper, RANGE_PATH)).toBeNull();
-  });
-
-  it("findContainer returns null when sample key doesn't match any element", () => {
-    const fx = makeFixture(5);
-    fx.applier.invalidate();
-    expect(
-      fx.applier.findContainer(fx.wrapper, RANGE_PATH, "ghost-key")
-    ).toBeNull();
-  });
-
-  it("findContainer re-resolves when cached element detaches", () => {
-    const fx = makeFixture(5);
-    fx.applier.findContainer(fx.wrapper, RANGE_PATH, "row-2");
-    fx.container.remove();
-    expect(fx.applier.findContainer(fx.wrapper, RANGE_PATH, "row-2")).toBeNull();
-  });
-
   it("canApplyTargeted ok for keyed range with no nested ranges", () => {
     const fx = makeFixture(5);
     const result = fx.applier.canApplyTargeted(
       fx.wrapper,
       { d: [...fx.itemState.values()], s: ROW_STATICS, m: { idKey: "0" } },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(true);
     expect(result.container).toBe(fx.container);
@@ -148,7 +119,8 @@ describe("RangeDomApplier - container & predicate", () => {
         d: [{ _k: "x", "0": "a" }],
         s: ["<li>", "</li>"],
       },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/data-key/);
@@ -168,7 +140,8 @@ describe("RangeDomApplier - container & predicate", () => {
         ],
         s: ROW_STATICS,
       },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/nested-range/);
@@ -181,7 +154,8 @@ describe("RangeDomApplier - container & predicate", () => {
     const result = fx.applier.canApplyTargeted(
       fx.wrapper,
       { d: [...fx.itemState.values()], s: ROW_STATICS, m: { idKey: "0" } },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/lvt-ignore/);
@@ -193,7 +167,8 @@ describe("RangeDomApplier - container & predicate", () => {
     const result = fx.applier.canApplyTargeted(
       fx.wrapper,
       { d: [...fx.itemState.values()], s: ROW_STATICS, m: { idKey: "0" } },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/lvt-ignore/);
@@ -204,7 +179,7 @@ describe("RangeDomApplier - r (remove)", () => {
   it("removes a row by key", () => {
     const fx = makeFixture(5);
     expect(fx.container.querySelectorAll("tr").length).toBe(5);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["r", "row-2"]]));
+    applyOp(fx, makeTargetedOp([["r", "row-2"]]));
     expect(fx.container.querySelectorAll("tr").length).toBe(4);
     expect(fx.container.querySelector('[data-key="row-2"]')).toBeNull();
   });
@@ -215,7 +190,7 @@ describe("RangeDomApplier - r (remove)", () => {
       "lvt-destroyed",
       "/* hook */"
     );
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["r", "row-1"]]));
+    applyOp(fx, makeTargetedOp([["r", "row-1"]]));
     expect(fx.hookCalls).toEqual([
       { hook: "lvt-destroyed", key: "row-1" },
     ]);
@@ -226,7 +201,7 @@ describe("RangeDomApplier - r (remove)", () => {
     const row = fx.container.querySelector('[data-key="row-0"]')!;
     const td = row.querySelector("td")!;
     td.setAttribute("lvt-destroyed", "/* hook */");
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["r", "row-0"]]));
+    applyOp(fx, makeTargetedOp([["r", "row-0"]]));
     expect(
       fx.hookCalls.some((c) => c.hook === "lvt-destroyed" && c.key === null)
     ).toBe(true);
@@ -235,7 +210,7 @@ describe("RangeDomApplier - r (remove)", () => {
   it("is a no-op when key is missing (logs debug)", () => {
     const fx = makeFixture(3);
     expect(() =>
-      fx.applier.apply(fx.wrapper, makeTargetedOp([["r", "missing-key"]]))
+      applyOp(fx, makeTargetedOp([["r", "missing-key"]]))
     ).not.toThrow();
     expect(fx.container.querySelectorAll("tr").length).toBe(3);
   });
@@ -249,8 +224,8 @@ describe("RangeDomApplier - u (update)", () => {
       "0": "row-1",
       "1": "updated-value",
     });
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["u", "row-1", { "1": "updated-value" }]])
     );
     const row = fx.container.querySelector('[data-key="row-1"]')!;
@@ -281,8 +256,8 @@ describe("RangeDomApplier - u (update)", () => {
       nodeAddedCalls++;
     };
     // Call apply WITHOUT passing morphdomOptions (third arg).
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["u", "row-1", { "1": "v1-updated" }]])
     );
     // Restore.
@@ -316,8 +291,8 @@ describe("RangeDomApplier - u (update)", () => {
       '<tr data-key="row-0" class="highlighted"><td>v0</td></tr>';
 
     const morphdomOpts = { childrenOnly: true }; // intentionally provoke the bug
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["u", "row-0", { "1": "v0" }]]),
       morphdomOpts
     );
@@ -339,8 +314,8 @@ describe("RangeDomApplier - u (update)", () => {
     // returns null and updateDOM falls back to a full rebuild.
     const fx = makeFixture(3);
     fx.itemState.delete("row-1"); // simulate desync
-    const result = fx.applier.apply(
-      fx.wrapper,
+    const result = applyOp(
+      fx,
       makeTargetedOp([["u", "row-1", { "1": "v1-new" }]])
     );
     expect(result).toBeNull();
@@ -348,8 +323,8 @@ describe("RangeDomApplier - u (update)", () => {
 
   it("returns null from apply() when i op anchor is missing", () => {
     const fx = makeFixture(3);
-    const result = fx.applier.apply(
-      fx.wrapper,
+    const result = applyOp(
+      fx,
       makeTargetedOp([["i", "ghost-anchor", { _k: "row-new" }]])
     );
     expect(result).toBeNull();
@@ -358,8 +333,8 @@ describe("RangeDomApplier - u (update)", () => {
   it("r op is idempotent (apply succeeds even when row already gone)", () => {
     const fx = makeFixture(3);
     fx.container.querySelector('[data-key="row-1"]')!.remove();
-    const result = fx.applier.apply(
-      fx.wrapper,
+    const result = applyOp(
+      fx,
       makeTargetedOp([["r", "row-1"]])
     );
     expect(result).toBe(fx.container);
@@ -367,8 +342,8 @@ describe("RangeDomApplier - u (update)", () => {
 
   it("apply() returns null for unknown op type (forward-compat fail-safe)", () => {
     const fx = makeFixture(3);
-    const result = fx.applier.apply(
-      fx.wrapper,
+    const result = applyOp(
+      fx,
       makeTargetedOp([["zz-future-op", "row-0"]])
     );
     expect(result).toBeNull();
@@ -388,8 +363,8 @@ describe("RangeDomApplier - u (update)", () => {
       { _k: "row-a", "0": "row-a", "1": "va" },
       { _k: "row-b", "0": "row-b", "1": "vb" },
     ];
-    const result = fx.applier.apply(
-      fx.wrapper,
+    const result = applyOp(
+      fx,
       makeTargetedOp([["a", items]])
     );
     ctx.renderItem = origRender;
@@ -413,8 +388,8 @@ describe("RangeDomApplier - u (update)", () => {
       { _k: "row-x", "0": "row-x", "1": "vx" },
       { _k: "row-y", "0": "row-y", "1": "vy" },
     ];
-    const result = fx.applier.apply(
-      fx.wrapper,
+    const result = applyOp(
+      fx,
       makeTargetedOp([["p", items]])
     );
     ctx.renderItem = origRender;
@@ -434,7 +409,8 @@ describe("RangeDomApplier - u (update)", () => {
         d: [{ _k: "x", "0": "value" }],
         s: ['<tr data-keystone="', '"><td>', "</td></tr>"],
       },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(false);
   });
@@ -447,7 +423,8 @@ describe("RangeDomApplier - u (update)", () => {
         d: [{ _k: "row-0", "0": "v" }],
         s: ['<tr data-key="', '"><td>', "</td></tr>"],
       },
-      RANGE_PATH
+      RANGE_PATH,
+      true
     );
     expect(result.ok).toBe(true);
   });
@@ -471,7 +448,6 @@ describe("RangeDomApplier - u (update)", () => {
     document.body.innerHTML = reslt.html;
     const wrapper = document.body.firstElementChild as Element;
     const container = wrapper.querySelector("tbody") as Element;
-    fx.applier.invalidate();
     fx.itemState.clear();
     for (const it of items) fx.itemState.set(it._k, it);
     fx.itemState.set("row-1", {
@@ -503,14 +479,20 @@ describe("RangeDomApplier - u (update)", () => {
       },
     };
 
-    fx.applier.apply(
+    fx.applier.canApplyTargeted(
       wrapper,
+      { d: items, s: formStatics, m: { idKey: "0" } },
+      RANGE_PATH,
+      true
+    );
+    fx.applier.apply(
       {
         rangePath: RANGE_PATH,
         ops: [["u", "row-1", { "2": "v1-updated" }]],
         statics: formStatics,
         idKey: "0",
       },
+      undefined,
       morphdomOpts
     );
 
@@ -523,8 +505,8 @@ describe("RangeDomApplier - i (insert after)", () => {
     const fx = makeFixture(3);
     const newItem = { _k: "row-new", "0": "row-new", "1": "val-new" };
     fx.itemState.set("row-new", newItem);
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["i", "row-1", newItem]])
     );
     const rows = Array.from(fx.container.querySelectorAll("tr"));
@@ -537,8 +519,8 @@ describe("RangeDomApplier - i (insert after)", () => {
     const itemHtml = `<tr data-key="row-new" lvt-mounted="/* */"><td lvt-mounted="/* */">val-new</td></tr>`;
     const ctx = (fx.applier as any).ctx;
     ctx.renderItem = () => itemHtml;
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["i", "row-1", { _k: "row-new" }]])
     );
     expect(fx.hookCalls.filter((c) => c.hook === "lvt-mounted").length).toBe(2);
@@ -553,7 +535,7 @@ describe("RangeDomApplier - a (append)", () => {
       { _k: "row-b", "0": "row-b", "1": "vb" },
     ];
     items.forEach((it) => fx.itemState.set(it._k, it));
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", items]]));
+    applyOp(fx, makeTargetedOp([["a", items]]));
     const rows = Array.from(fx.container.querySelectorAll("tr"));
     expect(rows.length).toBe(4);
     expect(rows[2].getAttribute("data-key")).toBe("row-a");
@@ -569,7 +551,7 @@ describe("RangeDomApplier - p (prepend)", () => {
       { _k: "row-y", "0": "row-y", "1": "vy" },
     ];
     items.forEach((it) => fx.itemState.set(it._k, it));
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["p", items]]));
+    applyOp(fx, makeTargetedOp([["p", items]]));
     const rows = Array.from(fx.container.querySelectorAll("tr"));
     expect(rows.length).toBe(4);
     expect(rows[0].getAttribute("data-key")).toBe("row-x");
@@ -581,8 +563,8 @@ describe("RangeDomApplier - o (reorder)", () => {
   it("reorders existing rows in-place via DocumentFragment", () => {
     const fx = makeFixture(4);
     const beforeRefs = Array.from(fx.container.children);
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["o", ["row-3", "row-1", "row-0", "row-2"]]])
     );
     const after = Array.from(fx.container.children);
@@ -598,8 +580,8 @@ describe("RangeDomApplier - o (reorder)", () => {
 
   it("ignores keys not present in the container", () => {
     const fx = makeFixture(3);
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["o", ["row-2", "ghost", "row-0", "row-1"]]])
     );
     const after = Array.from(fx.container.children).map((r) =>
@@ -619,8 +601,8 @@ describe("RangeDomApplier - o (reorder)", () => {
       .setAttribute("lvt-destroyed", "/* hook3 */");
     fx.hookCalls.length = 0;
     // newKeyOrder excludes row-1 and row-3 → both should be destroyed.
-    fx.applier.apply(
-      fx.wrapper,
+    applyOp(
+      fx,
       makeTargetedOp([["o", ["row-2", "row-0"]]])
     );
     const destroyedKeys = fx.hookCalls
@@ -632,87 +614,6 @@ describe("RangeDomApplier - o (reorder)", () => {
       r.getAttribute("data-key")
     );
     expect(after).toEqual(["row-2", "row-0"]);
-  });
-});
-
-describe("RangeDomApplier - skip mechanism with morphdom", () => {
-  it("morphdom preserves the live container's children when skip marker present", async () => {
-    const morphdom = (await import("morphdom")).default;
-    const fx = makeFixture(50);
-
-    // Snapshot row identities before any change
-    fx.itemState.delete("row-25");
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["r", "row-25"]]));
-    fx.container.setAttribute(TARGETED_APPLIED_ATTR, "");
-    const liveRowsAfterApply = Array.from(fx.container.children);
-    expect(liveRowsAfterApply.length).toBe(49);
-
-    // Build a tempWrapper that mimics what reconstructFromTree+placeholder
-    // produces: the rebuilt container is empty + tagged with the skip marker.
-    const tempWrapper = document.createElement(fx.wrapper.tagName);
-    tempWrapper.innerHTML =
-      "<table><tbody data-lvt-targeted-skip=\"0\"></tbody></table>";
-
-    let beforeElUpdatedCallsInRange = 0;
-    morphdom(fx.wrapper, tempWrapper, {
-      childrenOnly: true,
-      getNodeKey: (node: any) => {
-        if (node.nodeType === 1) {
-          return (
-            node.getAttribute("data-key") ||
-            node.getAttribute("data-lvt-key") ||
-            undefined
-          );
-        }
-      },
-      onBeforeElUpdated: (fromEl: any, toEl: any) => {
-        if (
-          toEl.nodeType === Node.ELEMENT_NODE &&
-          (toEl as Element).hasAttribute(TARGETED_SKIP_ATTR)
-        ) {
-          return false;
-        }
-        if (
-          fromEl.nodeType === 1 &&
-          (fromEl as Element).hasAttribute("data-key")
-        ) {
-          beforeElUpdatedCallsInRange++;
-        }
-        return true;
-      },
-    });
-
-    // Children survived intact — morphdom did NOT remove them despite
-    // toEl having an empty container.
-    const liveRowsAfterMorph = Array.from(fx.container.children);
-    expect(liveRowsAfterMorph.length).toBe(49);
-    // Same element identities — no replacement, no rebuild.
-    expect(
-      liveRowsAfterMorph.every((row, i) => row === liveRowsAfterApply[i])
-    ).toBe(true);
-    // Critical: morphdom never invoked onBeforeElUpdated on any of the
-    // 49 keyed rows — the subtree was short-circuited. This is the
-    // savings vs. the full-rebuild path (which would call it 49 times,
-    // each with attribute diffing + descendant walk).
-    expect(beforeElUpdatedCallsInRange).toBe(0);
-  });
-});
-
-describe("RangeDomApplier - cleanupMarkers", () => {
-  it("strips both data-lvt-targeted-applied and data-lvt-targeted-skip", () => {
-    const fx = makeFixture(2);
-    fx.container.setAttribute(TARGETED_APPLIED_ATTR, "");
-    fx.container.setAttribute(TARGETED_SKIP_ATTR, "8");
-    fx.applier.cleanupMarkers(fx.wrapper);
-    expect(fx.container.hasAttribute(TARGETED_APPLIED_ATTR)).toBe(false);
-    expect(fx.container.hasAttribute(TARGETED_SKIP_ATTR)).toBe(false);
-  });
-
-  it("strips marker even when set on the wrapper itself", () => {
-    const fx = makeFixture(1);
-    fx.wrapper.setAttribute(TARGETED_APPLIED_ATTR, "");
-    fx.applier.cleanupMarkers(fx.wrapper);
-    expect(fx.wrapper.hasAttribute(TARGETED_APPLIED_ATTR)).toBe(false);
   });
 });
 
@@ -737,7 +638,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     const item = { _k: "row-new", "0": "row-new", "1": "from-server" };
     fx.itemState.set("row-new", item);
     fx.hookCalls.length = 0;
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    applyOp(fx, makeTargetedOp([["i", "row-1", item]]), {});
     expect(keys(fx)).toEqual(["row-0", "row-1", "row-new", "row-2"]);
     expect(fx.container.children[2]).toBe(local);
     expect(local.textContent).toBe("from-server");
@@ -751,7 +652,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.container.appendChild(local);
     const item = { _k: "row-new", "0": "row-new", "1": "v" };
     fx.itemState.set("row-new", item);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-0", item]]), {});
+    applyOp(fx, makeTargetedOp([["i", "row-0", item]]), {});
     expect(keys(fx)).toEqual(["row-0", "row-new", "row-1", "row-2"]);
     expect(fx.container.children[1]).toBe(local);
   });
@@ -762,7 +663,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.container.insertBefore(local, fx.container.children[1]);
     const items = ["a", "b", "c"].map((k) => ({ _k: k, "0": k, "1": k }));
     for (const it of items) fx.itemState.set(it._k, it);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-0", items]]), {});
+    applyOp(fx, makeTargetedOp([["i", "row-0", items]]), {});
     expect(keys(fx)).toEqual(["row-0", "a", "b", "c", "row-1"]);
     expect(fx.container.children[2]).toBe(local);
   });
@@ -773,7 +674,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.container.appendChild(local);
     const item = { _k: "row-new", "0": "row-new", "1": "v" };
     fx.itemState.set("row-new", item);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", item]]), {});
+    applyOp(fx, makeTargetedOp([["a", item]]), {});
     expect(keys(fx)).toEqual(["row-0", "row-1", "row-new"]);
     expect(fx.container.lastElementChild).toBe(local);
     expect(local.textContent).toBe("v");
@@ -785,7 +686,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.container.insertBefore(local, fx.container.firstChild);
     const item = { _k: "row-new", "0": "row-new", "1": "v" };
     fx.itemState.set("row-new", item);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["p", item]]), {});
+    applyOp(fx, makeTargetedOp([["p", item]]), {});
     expect(keys(fx)).toEqual(["row-new", "row-0", "row-1"]);
     expect(fx.container.firstElementChild).toBe(local);
   });
@@ -796,7 +697,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.container.insertBefore(local, fx.container.firstChild);
     const item = { _k: "row-new", "0": "row-new", "1": "v" };
     fx.itemState.set("row-new", item);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    applyOp(fx, makeTargetedOp([["i", "row-1", item]]), {});
     expect(keys(fx)).toEqual(["row-0", "row-1", "row-new", "row-2"]);
     expect(fx.container.children[2]).toBe(local);
   });
@@ -807,7 +708,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     const item = { _k: "row-1", "0": "row-1", "1": "again" };
     fx.itemState.set("row-1", item);
     const insertBefore = jest.spyOn(fx.container, "insertBefore");
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-1", item]]), {});
+    applyOp(fx, makeTargetedOp([["i", "row-1", item]]), {});
     expect(insertBefore).not.toHaveBeenCalled(); // a re-insert drops the caret
     expect(keys(fx)).toEqual(["row-0", "row-1", "row-2"]);
     expect(fx.container.children[1]).toBe(anchor);
@@ -821,7 +722,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     const first = { _k: "dup", "0": "dup", "1": "first" };
     const second = { _k: "dup", "0": "dup", "1": "second" };
     fx.itemState.set("dup", first);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", [first, second]]]), {});
+    applyOp(fx, makeTargetedOp([["a", [first, second]]]), {});
     // The live row takes the first item; the second is a new row after it.
     expect(keys(fx)).toEqual(["row-0", "dup", "dup"]);
     expect(fx.container.children[1]).toBe(local);
@@ -836,7 +737,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     (fx.applier as any).ctx.onNodeAdded = (el: Element) => added.push(el);
     const items = ["b", "c"].map((k) => ({ _k: k, "0": k, "1": k }));
     for (const it of items) fx.itemState.set(it._k, it);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", items]]), {});
+    applyOp(fx, makeTargetedOp([["a", items]]), {});
     expect(added.map((el) => el.getAttribute("data-key"))).toEqual(["c"]);
   });
 
@@ -848,7 +749,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.itemState.set("row-new", item);
     // What the client's lvt-guard does: refuse the update of this element.
     const options = { onBeforeElUpdated: (from: Element) => from !== local };
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["a", item]]), options);
+    applyOp(fx, makeTargetedOp([["a", item]]), options);
     expect(fx.container.lastElementChild).toBe(local);
     expect(local.textContent).toBe("typed");
   });
@@ -860,7 +761,7 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     const insertBefore = jest.spyOn(fx.container, "insertBefore");
     const item = { _k: "row-new", "0": "row-new", "1": "v" };
     fx.itemState.set("row-new", item);
-    fx.applier.apply(fx.wrapper, makeTargetedOp([["i", "row-0", item]]), {});
+    applyOp(fx, makeTargetedOp([["i", "row-0", item]]), {});
     expect(insertBefore).not.toHaveBeenCalled();
   });
 });
