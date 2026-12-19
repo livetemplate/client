@@ -2,7 +2,7 @@ import morphdom from "morphdom";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
-import { KEY_ATTRIBUTES } from "../utils/node-key";
+import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
 
 // Pre-compile attribute-presence regexes once at module load — these were
 // previously rebuilt on every staticsContainKeyAttribute call (per static
@@ -180,6 +180,14 @@ export class RangeDomApplier {
     const container = this.findContainer(wrapper, rangePath, sampleKey);
     if (!container) {
       return { ok: false, reason: "container not found in DOM" };
+    }
+    if (container === wrapper) {
+      // morphdom updates only the wrapper's children, so it never asks
+      // whether to skip the wrapper itself.
+      return { ok: false, reason: "container is the wrapper" };
+    }
+    if (!this.holdsOnlyRows(container, items, rangeStructure)) {
+      return { ok: false, reason: "container holds more than the range" };
     }
 
     // Walk up from container through wrapper (inclusive) — if any element
@@ -749,6 +757,31 @@ export class RangeDomApplier {
       }
     }
     return false;
+  }
+
+  /**
+   * Whether the container's content is the range's rows and nothing else. The
+   * ops add rows at the container's start or end, and morphdom skips all of its
+   * children, so a heading, a footer or a second range beside the rows would end
+   * up in the wrong place or keep its old content. A range's rows are next to
+   * each other, so their number and the two ends tell.
+   */
+  private holdsOnlyRows(
+    container: Element,
+    items: any[],
+    rangeStructure: any
+  ): boolean {
+    if (container.childElementCount !== items.length) return false;
+    const { firstElementChild: first, lastElementChild: last } = container;
+    if (!first || !last) return false;
+    const isRow = (el: Element, item: any) =>
+      nodeKey(el) === this.extractItemKey(item, rangeStructure);
+    if (!isRow(first, items[0]) || !isRow(last, items[items.length - 1])) {
+      return false;
+    }
+    const isBlank = (n: Node | null) =>
+      !n || n.nodeType !== Node.TEXT_NODE || n.nodeValue!.trim() === "";
+    return isBlank(container.firstChild) && isBlank(container.lastChild);
   }
 
   private extractItemKey(item: any, rangeStructure: any): string | undefined {

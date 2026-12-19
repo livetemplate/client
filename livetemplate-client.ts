@@ -2100,19 +2100,13 @@ export class LiveTemplateClient {
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
+      // Targeted-apply skip: RangeDomApplier already changed the live
+      // container's children, and the rebuilt tempWrapper has the container
+      // empty, tagged with data-lvt-targeted-skip. Only the children are
+      // skipped: the same update can change the container's own attributes.
+      onBeforeElChildrenUpdated: (_fromEl: any, toEl: any) =>
+        !(toEl as Element).hasAttribute(TARGETED_SKIP_ATTR),
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
-        // Targeted-apply skip: the live container's children were already
-        // mutated directly by RangeDomApplier, and the rebuilt tempWrapper
-        // has the container empty + tagged with data-lvt-targeted-skip.
-        // Returning false short-circuits the entire subtree update —
-        // morphdom skips both the diff walk AND the children-replacement.
-        if (
-          toEl.nodeType === Node.ELEMENT_NODE &&
-          (toEl as Element).hasAttribute(TARGETED_SKIP_ATTR)
-        ) {
-          return false;
-        }
-
         // lvt-guard: ask the page before replacing this element. A handler that holds
         // state the server has not seen yet (text typed into the element, say) cancels
         // the `lvt:before-update` event, and the element and its subtree stay as they
