@@ -231,16 +231,17 @@ describe("a keyed range updated in place", () => {
     expect(page.hits()).toBe(1);
   });
 
-  it("renders the page in full when two ranges show the same rows", () => {
+  it("renders the page in full when another list could be the one to update", () => {
     const page = open({
       s: ["<nav>", "</nav><main>", "</main>"],
       "0": range("a", "b"),
       "1": range("a", "b"),
     });
     page.update({ "1": append("c") });
+    const main = page.wrapper.lastElementChild!;
+    main.append(main.firstElementChild!); // the page reorders its own list first
+    page.update({ "1": [["o", ["b", "c", "a"]]] });
     expect(page.hits()).toBe(0);
-    page.update({ "1": append("d") }); // the rows differ now
-    expect(page.hits()).toBe(1);
   });
 
   it("renders the page in full when a row is more than one element", () => {
@@ -276,6 +277,152 @@ describe("a keyed range updated in place", () => {
   });
 });
 
+describe("what is beside the rows changes in the same update", () => {
+  const rows = (...s: string[]) => ({ ...range("a", "b", "c"), s });
+  const P = ['<p data-key="', '">', "</p>\n"];
+  const on = (tag: string) => ({ s: [`<${tag}>t</${tag}>`] });
+
+  it("removes a heading before rows with whitespace between them", () => {
+    const page = open({
+      s: ["<main>\n ", "\n ", "\n <i>f</i>\n</main><b>", "</b>"],
+      "0": on("h1"),
+      "1": rows('\n <p data-key="', '">', "</p>\n"),
+      "2": "0",
+    });
+    page.update({ "0": "", "1": append("d") });
+    page.update({ "2": "1" });
+    expect(page.wrapper.querySelector("b")!.textContent).toBe("1");
+  });
+
+  it("removes two elements before the rows, with a keyed element after them", () => {
+    const page = open({
+      s: ["<main> ", "", '<b data-key="x">k</b>', "</main>"],
+      "0": { s: ["<h1>t</h1><h2>u</h2>"] },
+      "1": rows(...P),
+      "2": "items",
+    });
+    page.update({ "0": "", "1": [["u", "a", { "1": "A" }]] });
+    page.update({ "0": { s: ["<h1>t</h1><h2>u</h2>"] }, "1": [["o", ["c", "a", "b"]]] });
+    expect(page.hits()).toBe(2);
+  });
+
+  it("leaves elements with the same keys elsewhere alone", () => {
+    const page = open({
+      s: ["<nav>", "</nav><main>", "", "", "<i>f</i></main>"],
+      "0": { ...range("a", "z", "b"), s: ['<button data-key="', '">', "</button>"] },
+      "1": on("h1"),
+      "2": on("h2"),
+      "3": rows(...P),
+    });
+    page.update({ "1": "", "2": "", "3": [["u", "a", { "1": "A" }]] });
+    expect(page.hits()).toBe(1);
+  });
+
+  it("does not move the rows, so focus in them stays", () => {
+    const page = open({
+      s: ["<main>", "", "", "<div>f</div></main>"],
+      "0": "",
+      "1": "",
+      "2": rows('<p data-key="', '">', "<button>x</button></p>"),
+    });
+    const button = row(page, "b").querySelector("button")!;
+    button.focus();
+    page.update({ "0": on("div"), "1": on("div"), "2": append("d") });
+    expect(document.activeElement).toBe(button);
+    page.update({ "0": "", "1": "", "2": [["r", "a"]] });
+    expect(document.activeElement).toBe(button);
+    expect(page.hits()).toBe(2);
+  });
+
+  it("does not move the rows when they are deeper in the changed part", () => {
+    const page = open({
+      s: ["", "<section><ul>", "</ul></section>", "<hr>"],
+      "0": "",
+      "1": rows('<li data-key="', '">', "<button>x</button></li>"),
+      "2": range("k"),
+    });
+    const button = row(page, "b").querySelector("button")!;
+    button.focus();
+    page.update({ "0": on("section"), "1": append("d"), "2": append("l") });
+    expect(document.activeElement).toBe(button);
+    expect(page.hits()).toBe(2);
+  });
+
+  it("does not take a field out of a row for a panel with the same key", () => {
+    const page = open({
+      s: ["<main><ul>", "</ul>", "</main>"],
+      "0": rows('<li data-key="', '"><input name="title" value="', '"></li>'),
+      "1": "",
+    });
+    page.update({
+      "0": [["u", "a", { "1": "A" }]],
+      "1": { s: ['<section data-key="a"><input name="title"></section>'] },
+    });
+    expect(row(page, "a").querySelector("input")).not.toBe(null);
+  });
+
+  it("runs the hooks of elements that come and go beside the rows", () => {
+    const g = window as any;
+    g.seen = [];
+    const page = open({
+      s: ["<main>", "", "</main>"],
+      "0": "",
+      "1": range("a"),
+    });
+    const hook = (n: string) => `lvt-${n}="window.seen.push('${n}')"`;
+    page.update({
+      "0": { s: [`<h1 ${hook("mounted")} ${hook("destroyed")}><b ${hook("mounted")}>t</b></h1>`] },
+      "1": append("b"),
+    });
+    page.update({ "0": "", "1": append("c") });
+    expect(g.seen).toEqual(["mounted", "mounted", "destroyed"]);
+    delete g.seen;
+  });
+});
+
+describe("rows that need care", () => {
+  const O = ['<option data-key="', '" value="', '"', ">x</option>"];
+  const option = (k: string, sel = "") => ({ "0": k, "1": k, "2": sel });
+
+  it.each([
+    ["alone", "<select>"],
+    ["after a prompt", '<select><option value="">pick</option>'],
+  ])("keeps the choice in a select: options %s", (_name, open_) => {
+    const page = open({
+      s: [open_, "</select>"],
+      "0": { d: ["a", "b", "c"].map((k) => option(k)), s: O, m: { idKey: "0" } },
+    });
+    const select = page.wrapper.querySelector("select")!;
+    select.value = "b";
+    page.update({ "0": [["a", [option("d")]]] });
+    expect(select.value).toBe("b");
+  });
+
+  it("adds an svg row as an svg element", () => {
+    const page = open({
+      s: ["<svg><title>t</title>", "</svg>"],
+      "0": { ...range("a"), s: ['<g data-key="', '">', "</g>"] },
+    });
+    page.update({ "0": append("b") });
+    expect(page.hits()).toBe(1);
+    expect(row(page, "b").namespaceURI).toBe("http://www.w3.org/2000/svg");
+  });
+
+  it("shows an update that was deferred while a datalist input had focus", () => {
+    const page = open({
+      s: ['<input list="l"><datalist id="l"><option value="q"></datalist><ul>', "</ul>"],
+      "0": range("a", "b"),
+    });
+    const input = page.wrapper.querySelector("input")!;
+    input.focus();
+    expect(() => page.update({ "0": [["u", "a", { "1": "new" }]] })).toThrow();
+    input.blur();
+    page.update({ "0": append("c") });
+    page.update({ "0": append("d") });
+    expect(page.hits()).toBe(1);
+  });
+});
+
 describe("random updates", () => {
   // A small generator with a fixed seed, so a failure repeats.
   function random(seed: number) {
@@ -285,23 +432,53 @@ describe("random updates", () => {
     };
   }
   const layouts: string[][] = [
-    ["<ul>", "</ul><ul>", "</ul><i>", "</i>"],
-    ["<main>", "", "<i>", "</i></main>"],
-    ["<h1>t</h1>", "<h2>u</h2>", "", ""],
-    ["<main>\n x: ", "<hr>", " y </main><b>", "</b>"],
+    ["<ul>", "</ul><ul>", "</ul><i>", "</i>", ""],
+    ["<main>", "", "<i>", "</i>", "</main>"],
+    ["<h1>t</h1>", "<h2>u</h2>", "", "", ""],
+    ["<main>\n x: ", "<hr>", " y </main><b>", "</b>", ""],
+    // Slots 0 and 1 are the ranges; `order` puts the others before them.
+    ["<main>", "", "", "", "</main>"],
+    ["", "<section><p>n</p>", "", "</section>", "<div>f</div>"],
+    ["<main> ", " <div>", " ", "</div> ", "\n</main>"],
+  ];
+  // What slots 2 and 3 show: nothing, text, or elements of changing number and
+  // kind, some of the rows' kind and some with a key.
+  const beside = [
+    "",
+    "x",
+    "<i>x</i>",
+    "<h3>x</h3><i>y</i>",
+    "<p>x</p><p>y</p>\n<u>z</u>",
+    '<p data-key="x1">x</p><p data-key="x2">y</p>',
+    '<p data-key="x2">z</p><div data-key="x3"><p data-key="x1">x</p></div>',
+    "<section><p>s</p></section>",
+  ];
+  const orders = [
+    ["0", "1", "2", "3"],
+    ["2", "0", "1", "3"],
+    ["2", "0", "3", "1"],
   ];
 
-  it.each(Array.from({ length: 200 }, (_, i) => i))("seed %i", (seed) => {
+  it.each(Array.from({ length: 400 }, (_, i) => i))("seed %i", (seed) => {
     const pick = random(seed + 1);
     let next = 0;
     const fresh = () => `k${next++}`;
     const keys = [[fresh(), fresh()], [fresh()]];
-    const page = open({
-      s: layouts[seed % layouts.length],
+    const order = orders[pick(orders.length)];
+    // Each slot has its own keys: a key is on the page once.
+    const other = (name: string) => ({
+      s: [beside[pick(beside.length)].replace(/"x/g, `"x${name}`)],
+    });
+    const parts: any = {
       "0": range(...keys[0]),
       "1": range(...keys[1]),
-      "2": "0",
-    });
+      "2": other("2"),
+      "3": other("3"),
+    };
+    const slot = (name: string) => String(order.indexOf(name));
+    const first: any = { s: layouts[seed % layouts.length] };
+    for (const name of order) first[slot(name)] = parts[name];
+    const page = open(first);
     let hits = 0;
     for (let step = 1; step <= 25; step++) {
       const u: any = {};
@@ -342,9 +519,11 @@ describe("random updates", () => {
               ops.push(["o", [...now]]);
           }
         }
-        if (ops.length) u[r] = ops;
+        if (ops.length) u[slot(String(r))] = ops;
       }
-      if (pick(2)) u["2"] = String(step);
+      for (const name of ["2", "3"]) {
+        if (pick(3) === 0) u[slot(name)] = other(name);
+      }
       if (Object.keys(u).length) page.update(u);
       hits = page.hits();
     }

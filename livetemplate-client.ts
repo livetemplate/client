@@ -115,6 +115,8 @@ const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
+  /** A deferred update changed the tree state and not the DOM. */
+  private domBehindState = false;
   private nodesAddedThisRender: number = 0;
   private directiveTouchedThisRender: boolean = false;
   private readonly focusManager: FocusManager;
@@ -943,6 +945,7 @@ export class LiveTemplateClient {
   private resetSessionState(): void {
     this.treeRenderer.reset();
     this.rangeDomApplier.endUpdate();
+    this.domBehindState = false;
     this.focusManager.reset();
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
@@ -1920,6 +1923,7 @@ export class LiveTemplateClient {
     this.nodesAddedThisRender = 0;
     this.directiveTouchedThisRender = false;
     this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
+    const domBehindState = this.domBehindState;
 
     // Apply update to internal state and get reconstructed HTML.
     // Pass canApplyTargeted so eligible top-level range diff ops mutate
@@ -1928,6 +1932,9 @@ export class LiveTemplateClient {
     // subtree).
     const result = this.treeRenderer.applyUpdate(update, {
       canApplyTargeted: (rangeStructure, rangePath, alone) => {
+        // An in-place update touches only the rows it names, so it can't show
+        // what an earlier, deferred update changed.
+        if (domBehindState) return false;
         const r = this.rangeDomApplier.canApplyTargeted(
           element,
           rangeStructure,
@@ -2072,6 +2079,7 @@ export class LiveTemplateClient {
       !tempWrapper.querySelector("[data-lvt-force-update]")
     ) {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
+      this.domBehindState = true;
       this.focusManager.restoreFocusedElement();
       return;
     }
@@ -2089,7 +2097,7 @@ export class LiveTemplateClient {
     // the row's data-key, so a row's controls rarely share one. The main
     // morph counts again after them.
     let controlCounts = countControlKeys(element, tempWrapper);
-    const morphdomOptions = {
+    const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
       getNodeKey: (node: any) => {
         const paired = this.rangeDomApplier.morphKey(node);
@@ -2102,10 +2110,9 @@ export class LiveTemplateClient {
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
+      onBeforeElChildrenUpdated: (_fromEl: any, toEl: any) =>
+        !this.rangeDomApplier.morphContainer(toEl, morphdomOptions),
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
-        // Rows that RangeDomApplier already updated.
-        if (this.rangeDomApplier.isPlaceholder(toEl)) return false;
-
         // lvt-guard: ask the page before replacing this element. A handler that holds
         // state the server has not seen yet (text typed into the element, say) cancels
         // the `lvt:before-update` event, and the element and its subtree stay as they
@@ -2495,12 +2502,16 @@ export class LiveTemplateClient {
       warnDuplicateKeys(element, this.logger);
     }
 
+    this.domBehindState = false;
     // The targeted ops above changed the live DOM and tempWrapper, so count
     // the control keys again for the main morph.
     controlCounts = countControlKeys(element, tempWrapper);
     try {
-      // Use morphdom to efficiently update the element
-      morphdom(element, tempWrapper, morphdomOptions);
+      // With childrenOnly, morphdom does not ask about the wrapper's children.
+      if (!this.rangeDomApplier.morphContainer(tempWrapper, morphdomOptions)) {
+        // Use morphdom to efficiently update the element
+        morphdom(element, tempWrapper, morphdomOptions);
+      }
     } finally {
       // Also when morphdom threw: the next update must not see these pairs.
       this.rangeDomApplier.endUpdate();
