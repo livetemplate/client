@@ -334,6 +334,21 @@ describe("what is beside the rows changes in the same update", () => {
     expect(page.hits()).toBe(2);
   });
 
+  it.each([[["b", "a", "c"]], [["c", "b", "a"]], [["a", "c", "b"]]])(
+    "does not move the row with focus in a new order: %s",
+    (order) => {
+      const page = open({
+        s: ["<main><h1>t</h1>", "<i>f</i></main>"],
+        "0": rows('<p data-key="', '">', "<button>x</button></p>"),
+      });
+      const button = row(page, "b").querySelector("button")!;
+      button.focus();
+      page.update({ "0": [["o", order]] });
+      expect(document.activeElement).toBe(button);
+      expect(page.hits()).toBe(1);
+    }
+  );
+
   it("does not move the rows when they are deeper in the changed part", () => {
     const page = open({
       s: ["", "<section><ul>", "</ul></section>", "<hr>"],
@@ -380,6 +395,90 @@ describe("what is beside the rows changes in the same update", () => {
   });
 });
 
+describe("keyed elements and fields that move", () => {
+  const field = { s: ['<input name="title" lvt-destroyed="window.gone.push(1)">'] };
+  const wrapped = { s: ['<div class="err"><input name="title"><em>bad</em></div>'] };
+  const bold = { s: ['<b data-key="K">k</b>'] };
+  const buttons = (...keys: string[]) => ({
+    ...range(...keys),
+    s: ['<p data-key="', '">', "<button>x</button></p>"],
+  });
+
+  beforeEach(() => ((window as any).gone = []));
+  afterEach(() => delete (window as any).gone);
+
+  it("keeps the text of a field that gets a wrapper", () => {
+    const page = open({ s: ["<main>", "", "</main>"], "0": field, "1": range("a") });
+    page.wrapper.querySelector("input")!.value = "typed";
+    page.update({ "0": wrapped, "1": append("b") });
+    expect(page.wrapper.querySelector("input")!.value).toBe("typed");
+  });
+
+  it("does not run the destroy hook of a field that moves elsewhere", () => {
+    const page = open({
+      s: ["<main>", "", "</main><footer>", "</footer>"],
+      "0": field,
+      "1": range("a"),
+      "2": "",
+    });
+    page.update({ "0": "", "1": append("b"), "2": field });
+    expect((window as any).gone).toEqual([]);
+  });
+
+  it("moves a keyed element into the container", () => {
+    const page = open({
+      s: ["<main>", "", "</main>", ""],
+      "0": "",
+      "1": range("a"),
+      "2": { s: ['<div></div><input name="f"><b data-key="K">k</b>'] },
+    });
+    page.update({
+      "0": bold,
+      "1": append("b"),
+      "2": { s: ['<div><input name="f"></div>'] },
+    });
+  });
+
+  it("keeps focus in a row when a keyed sibling goes past the rows", () => {
+    const page = open({
+      s: ["<main>", "", "", "</main>"],
+      "0": bold,
+      "1": buttons("a", "b"),
+      "2": "",
+    });
+    const button = row(page, "b").querySelector("button")!;
+    button.focus();
+    page.update({ "0": "", "1": append("c"), "2": bold });
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("runs the destroy hook of a keyed element inside a removed sibling", () => {
+    const page = open({
+      s: ["<main>", "", "</main>"],
+      "0": { s: ['<section><b data-key="K" lvt-destroyed="window.gone.push(2)">k</b></section>'] },
+      "1": range("a"),
+    });
+    page.update({ "0": "", "1": append("b") });
+    expect((window as any).gone).toEqual([2]);
+    expect(page.hits()).toBe(1);
+  });
+
+  it.each([
+    ["another tag", "<section>", "</section>", "<article>", "</article>"],
+    ["a new tag", "", "", '<section class="w">', "</section>"],
+    ["no tag", "<section>", "</section>", "", ""],
+  ])("shows every row when the rows get %s around them", (_n, o1, c1, o2, c2) => {
+    const page = open({
+      s: ["", "<ul>", "</ul>", "", ""],
+      "0": { s: [o1] },
+      "1": range("a"),
+      "2": { s: [c1] },
+      "3": range("x"),
+    });
+    page.update({ "0": { s: [o2] }, "1": append("b"), "2": { s: [c2] }, "3": append("y") });
+  });
+});
+
 describe("rows that need care", () => {
   const O = ['<option data-key="', '" value="', '"', ">x</option>"];
   const option = (k: string, sel = "") => ({ "0": k, "1": k, "2": sel });
@@ -396,6 +495,76 @@ describe("rows that need care", () => {
     select.value = "b";
     page.update({ "0": [["a", [option("d")]]] });
     expect(select.value).toBe("b");
+  });
+
+  it.each([
+    ["the value of another option", [["u", "c", { "1": "new" }]], 1],
+    ["which option is selected", [["u", "a", { "2": " selected" }], ["u", "b", { "2": "" }]], 0],
+    ["the same the other way round", [["u", "b", { "2": "" }], ["u", "a", { "2": " selected" }]], 0],
+  ])("selects the right option when the server changes %s", (_name, ops, at) => {
+    const page = open({
+      s: ["<select>", "</select>"],
+      "0": {
+        d: [option("a"), option("b", " selected"), option("c")],
+        s: O,
+        m: { idKey: "0" },
+      },
+    });
+    page.update({ "0": ops });
+    expect(page.hits()).toBe(1);
+    expect(page.wrapper.querySelector("select")!.selectedIndex).toBe(at);
+  });
+
+  it("asks lvt-guard before it changes a row", () => {
+    const page = open({
+      s: ["<main lvt-guard><h1>", "</h1>", "</main>"],
+      "0": "1",
+      "1": range("a"),
+    });
+    page.wrapper.addEventListener("lvt:before-update", (e) => e.preventDefault());
+    const before = page.wrapper.innerHTML;
+    expect(() => page.update({ "0": "2", "1": append("b") })).toThrow();
+    expect(page.wrapper.innerHTML).toBe(before);
+  });
+
+  it("finds the rows when the key is on an element inside them", () => {
+    const page = open({
+      s: ['<div class="list">', "</div>"],
+      "0": {
+        ...range("a"),
+        s: ['<div class="card"><button data-key="', '">', "</button></div>"],
+      },
+    });
+    page.update({ "0": append("b") });
+  });
+
+  it.each([
+    ["removed a row", (ul: Element) => ul.children[1].remove(), [["r", "b"]]],
+    ["moved a row", (ul: Element) => ul.prepend(ul.children[1]), [["u", "a", { "1": "A" }]]],
+    ["emptied the list", () => {}, [["r", "a"], ["r", "b"]]],
+  ])("keeps a row the page made when it also %s", (_name, change, ops) => {
+    const page = open({
+      s: ["<ul>", "</ul>"],
+      "0": { ...range("a", "b"), s: ['<li data-key="', '"><input value="', '"></li>'] },
+    });
+    const ul = page.wrapper.querySelector("ul")!;
+    const add = (k: string) => {
+      const li = document.createElement("li");
+      li.setAttribute("data-key", k);
+      li.innerHTML = "<input>";
+      ul.append(li);
+      return li;
+    };
+    const emptied = _name === "emptied the list";
+    if (emptied) page.update({ "0": ops });
+    const x = add("x");
+    const y = add("y");
+    y.querySelector("input")!.focus();
+    if (!emptied) change(ul);
+    const update = { "0": emptied ? append("x") : ops };
+    expect(() => page.update(update)).toThrow(); // y is not confirmed yet
+    expect(x.isConnected && y.isConnected).toBe(true);
+    expect(document.activeElement).toBe(y.querySelector("input"));
   });
 
   it("adds an svg row as an svg element", () => {

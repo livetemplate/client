@@ -2100,8 +2100,6 @@ export class LiveTemplateClient {
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
       getNodeKey: (node: any) => {
-        const paired = this.rangeDomApplier.morphKey(node);
-        if (paired !== undefined) return paired;
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
           const key = nodeKey(node);
@@ -2110,8 +2108,6 @@ export class LiveTemplateClient {
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
-      onBeforeElChildrenUpdated: (_fromEl: any, toEl: any) =>
-        !this.rangeDomApplier.morphContainer(toEl, morphdomOptions),
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
         // lvt-guard: ask the page before replacing this element. A handler that holds
         // state the server has not seen yet (text typed into the element, say) cancels
@@ -2454,16 +2450,17 @@ export class LiveTemplateClient {
       },
     };
 
-    // Update the targeted ranges' rows in the live DOM BEFORE morphdom, then
-    // pair them with their placeholders in tempWrapper, so that the main morph
-    // leaves them alone.
+    // Update the targeted ranges' rows in the live DOM BEFORE the main morph,
+    // then plan that morph around them.
     //
-    // If any op or pairing fails, the live DOM no longer matches what
+    // If an op fails or there is no plan, the live DOM no longer matches what
     // tempWrapper leaves out. treeState is authoritative, so we render all of
     // it and let morphdom sync from there.
+    //
     // Before any morph, the targeted row morphs included, so a field they
     // move keeps its caret.
     this.focusManager.rememberFocus();
+    let morphAroundRows: (() => void) | undefined;
     if (result.targetedOps && result.targetedOps.length > 0) {
       const applier = this.rangeDomApplier;
       const placeholders = new Map<string, Element>();
@@ -2473,25 +2470,27 @@ export class LiveTemplateClient {
           placeholders.set(el.getAttribute(RANGE_PLACEHOLDER_ATTR)!, el)
         );
       const ops = result.targetedOps;
-      // Every range is applied before any is paired: an op can move rows, and
-      // a pairing changes how the next morph reads keys.
-      const done =
+      const applied =
         ops.every(({ rangePath }) => placeholders.has(rangePath)) &&
         ops.every((op) =>
           applier.apply(op, placeholders.get(op.rangePath), morphdomOptions)
-        ) &&
-        ops.every(({ rangePath }) =>
-          applier.pairForMorph(
-            element,
-            tempWrapper,
-            rangePath,
-            placeholders.get(rangePath)!
-          )
         );
-      if (!done) {
-        this.logger.warn(
-          "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from treeState for a full morphdom sync"
+      if (applied) {
+        // The ops changed the live DOM and tempWrapper, so count again.
+        controlCounts = countControlKeys(element, tempWrapper);
+        morphAroundRows = applier.planMorph(
+          element,
+          tempWrapper,
+          placeholders,
+          morphdomOptions
         );
+      }
+      if (!morphAroundRows) {
+        if (!applied) {
+          this.logger.warn(
+            "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from treeState for a full morphdom sync"
+          );
+        }
         applier.endUpdate();
         tempWrapper.innerHTML = this.treeRenderer.renderState();
       }
@@ -2503,12 +2502,12 @@ export class LiveTemplateClient {
     }
 
     this.domBehindState = false;
-    // The targeted ops above changed the live DOM and tempWrapper, so count
-    // the control keys again for the main morph.
-    controlCounts = countControlKeys(element, tempWrapper);
     try {
-      // With childrenOnly, morphdom does not ask about the wrapper's children.
-      if (!this.rangeDomApplier.morphContainer(tempWrapper, morphdomOptions)) {
+      if (morphAroundRows) {
+        morphAroundRows();
+      } else {
+        this.rangeDomApplier.forgetEmptied();
+        controlCounts = countControlKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
         morphdom(element, tempWrapper, morphdomOptions);
       }

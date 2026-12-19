@@ -2,11 +2,11 @@ import morphdom from "morphdom";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
-import { KEY_ATTRIBUTES } from "../utils/node-key";
-import { morphAround, type LiveSegment } from "./gap-morph";
+import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
+import { planFrames, type Frames } from "./frame-morph";
 
 // Pre-compile attribute-presence regexes once at module load — these were
-// previously rebuilt on every staticsContainKeyAttribute call (per static
+// previously rebuilt on every call (per static
 // segment, per attribute) which showed up in profiling on initial render.
 const KEY_ATTR_REGEXES: RegExp[] = KEY_ATTRIBUTES.map(
   (attr) => new RegExp(`(?:^|[\\s<])${attr}\\s*=`)
@@ -14,20 +14,12 @@ const KEY_ATTR_REGEXES: RegExp[] = KEY_ATTRIBUTES.map(
 /** Marks the empty row that stands for a range in the rebuilt HTML. */
 export const RANGE_PLACEHOLDER_ATTR = "data-lvt-targeted-skip";
 
-/** Everything that can have a morph key: see getNodeKey in updateDOM. */
-const KEYED = [...KEY_ATTRIBUTES.map((attr) => `[${attr}]`), "input", "textarea"].join(",");
+const KEY_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
 
 const FOREIGN_ROOTS: Record<string, string> = {
   "http://www.w3.org/2000/svg": "svg",
   "http://www.w3.org/1998/Math/MathML": "math",
 };
-
-/** The child of `ancestor` that is or holds `el`, if any. */
-function childAbove(ancestor: Element, el: Node): ChildNode | undefined {
-  let n: Node | null = el;
-  while (n && n.parentNode !== ancestor) n = n.parentNode;
-  return (n as ChildNode | null) ?? undefined;
-}
 
 /** Whether a non-element node shows nothing: a comment, or only whitespace. */
 function isBlank(n: Node): boolean {
@@ -73,13 +65,6 @@ export interface CanApplyResult {
   container?: Element;
 }
 
-/** A container in the live DOM and in the rebuilt HTML. */
-interface PairedContainer {
-  container: Element;
-  /** The ranges in it, by placeholder. */
-  ranges: Map<Node, LiveRange>;
-}
-
 /** Where a range's rows are in the live DOM, kept current while ops run. */
 interface LiveRange {
   container: Element;
@@ -102,25 +87,24 @@ interface LiveRange {
  *      apart for certain, the caller renders and morphs the whole range.
  *   2. `apply` runs the ops on those rows only, so a heading, a footer or a
  *      second range in the same container keeps its place.
- *   3. `pairForMorph` pairs the range's container with its copy in the rebuilt
- *      HTML, which has one placeholder for the range.
- *   4. The main morph asks `morphContainer` about each element's children. It
- *      updates what is beside the rows and leaves the rows alone.
- *   5. `endUpdate` ends the pairing.
+ *   3. `planMorph` pairs what is beside the rows with the rebuilt HTML, which
+ *      has one placeholder for each range. The plan replaces the main morph.
+ *      Without a plan, the caller renders and morphs the whole page.
  */
 export class RangeDomApplier {
   private live = new Map<string, LiveRange>();
-  /** The morph key of each paired node; "" hides a node from the morph. */
-  private morphKeys = new Map<Node, string>();
-  /** By the container's copy in the rebuilt HTML. */
-  private paired = new Map<Node, PairedContainer>();
+  /** Containers that had only rows and lost the last one, by range. */
+  private emptied = new Map<string, Element>();
 
   constructor(private readonly ctx: RangeDomApplierContext) {}
 
   endUpdate(): void {
     this.live.clear();
-    this.morphKeys.clear();
-    this.paired.clear();
+  }
+
+  /** The whole page was compared: an element can now show something else. */
+  forgetEmptied(): void {
+    this.emptied.clear();
   }
 
   /**
@@ -152,17 +136,13 @@ export class RangeDomApplier {
       }
     }
 
-    const hasKeyInStatics = allStatics.some((arr) =>
-      this.staticsContainKeyAttribute(arr)
-    );
-    if (!hasKeyInStatics) {
-      return { ok: false, reason: "no data-key attribute in statics" };
+    const keyOnRow = allStatics.every((arr) => this.firstTagHasKey(arr));
+    if (!keyOnRow) {
+      return { ok: false, reason: "no data-key attribute on the row itself" };
     }
 
     const items = rangeStructure.d;
-    if (!Array.isArray(items) || items.length === 0) {
-      return { ok: false, reason: "no rows in the DOM yet" };
-    }
+    if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
     const keys: string[] = [];
     for (const item of items) {
       if (this.itemHasNestedRange(item)) {
@@ -173,24 +153,25 @@ export class RangeDomApplier {
       keys.push(key);
     }
 
-    const found = this.findRows(wrapper, keys, alone);
-    if (found.length !== 1) {
-      return {
-        ok: false,
-        reason: "rows not found in DOM for certain",
-      };
-    }
-    const range = found[0];
+    const range =
+      keys.length > 0
+        ? this.findRows(wrapper, keys, alone) ??
+          (alone
+            ? this.changedByPage(wrapper, keys, rangeStructure, rangePath)
+            : undefined)
+        : this.emptiedRange(wrapper, rangePath, rangeStructure);
+    if (!range) return { ok: false, reason: "rows not found in DOM for certain" };
     const { container } = range;
 
     // Walk up from container through wrapper (inclusive) — if any element
     // on the path is lvt-ignore'd, the targeted-apply path would mutate
     // DOM inside an ignored subtree while morphdom would have skipped it,
-    // violating the lvt-ignore contract.
+    // violating the lvt-ignore contract. The same goes for lvt-guard: the page
+    // has to be asked before anything inside it changes.
     let cur: Element | null = container;
     while (cur) {
-      if (cur.hasAttribute("lvt-ignore")) {
-        return { ok: false, reason: "lvt-ignore ancestor" };
+      if (cur.hasAttribute("lvt-ignore") || cur.hasAttribute("lvt-guard")) {
+        return { ok: false, reason: "lvt-ignore or lvt-guard ancestor" };
       }
       if (cur === wrapper) break;
       cur = cur.parentElement;
@@ -209,11 +190,11 @@ export class RangeDomApplier {
     wrapper: Element,
     keys: string[],
     alone: boolean
-  ): LiveRange[] {
+  ): LiveRange | undefined {
     const first = cssEscape(keys[0]);
     const selector = KEY_ATTRIBUTES.map((attr) => `[${attr}="${first}"]`).join(",");
-    const found: LiveRange[] = [];
     const sameKey = Array.from(wrapper.querySelectorAll(selector));
+    const found: LiveRange[] = [];
     for (const el of sameKey) {
       const container = el.parentElement;
       if (!container || this.keyOf(el) !== keys[0]) continue;
@@ -227,7 +208,57 @@ export class RangeDomApplier {
     // Another element of the same kind with the key may be this range's row, in
     // a list that the page itself changed, and the match another range's.
     const rowTag = found[0]?.rows[0].nodeName;
-    return sameKey.filter((el) => el.nodeName === rowTag).length === 1 ? found : [];
+    return found.length === 1 &&
+      sameKey.filter((el) => el.nodeName === rowTag).length === 1
+      ? found[0]
+      : undefined;
+  }
+
+  /**
+   * The rows of a list that the page changed before the server confirmed it (a
+   * line editor that adds, moves and removes rows). The container is certain if
+   * no other element holds any of the keys. All of its children count as rows,
+   * so the ones the page made are kept.
+   */
+  private changedByPage(
+    wrapper: Element,
+    keys: string[],
+    { d: items, s: statics }: any,
+    rangePath: string
+  ): LiveRange | undefined {
+    const known = new Set<string | null>(keys);
+    let container: Element | null = null;
+    for (const el of Array.from(wrapper.querySelectorAll(KEY_SELECTOR))) {
+      if (!known.has(this.keyOf(el))) continue;
+      if (container && el.parentElement !== container) return undefined;
+      container = el.parentElement;
+    }
+    if (!container || container === wrapper) return undefined;
+    const range = this.childrenAsRows(container);
+    // Without a key on every child, a row must be one element for certain.
+    return range && this.renderAndParse(range, items[0], 0, statics, rangePath)
+      ? range
+      : undefined;
+  }
+
+  /** An empty list whose last row an earlier in-place update removed. */
+  private emptiedRange(
+    wrapper: Element,
+    rangePath: string,
+    rangeStructure: any
+  ): LiveRange | undefined {
+    const container = this.emptied.get(rangePath);
+    return container && wrapper.contains(container) && !rangeStructure.else
+      ? this.childrenAsRows(container)
+      : undefined;
+  }
+
+  private childrenAsRows(container: Element): LiveRange | undefined {
+    return Array.from(container.childNodes).every(
+      (n) => n.nodeType === Node.ELEMENT_NODE || isBlank(n)
+    )
+      ? { container, rows: Array.from(container.children), alone: true }
+      : undefined;
   }
 
   /** The keys' rows, next to each other from `first` on, or undefined. */
@@ -364,83 +395,48 @@ export class RangeDomApplier {
   }
 
   /**
-   * Pair a range's container with its copy in the rebuilt HTML. Returns false
-   * if the copy is a different kind of element, and nothing can be paired.
+   * Plan the main morph around the rows that `apply` updated. Returns the work
+   * to do, or undefined if the whole page has to be rendered and compared.
    */
-  pairForMorph(
+  planMorph(
     wrapper: Element,
     newWrapper: Element,
-    rangePath: string,
-    placeholder: Element
-  ): boolean {
-    const range = this.live.get(rangePath);
-    const parent = placeholder.parentElement;
-    if (!range || !parent) return false;
-    const { container } = range;
-    const inWrapper = container === wrapper;
-    if (
-      inWrapper !== (parent === newWrapper) ||
-      (!inWrapper && container.nodeName !== parent.nodeName)
-    ) {
-      return false;
-    }
-    // The rows are not morphed, so the morph must not take an element out of
-    // them, or remove one, because an element elsewhere has the same key.
-    for (const el of this.keyedInRows(range)) this.morphKeys.set(el, "");
-
-    let pair = this.paired.get(parent);
-    if (!pair) {
-      pair = { container, ranges: new Map() };
-      this.paired.set(parent, pair);
-      // Without a key the morph pairs unkeyed elements by position, so the rows
-      // would move if the update adds an element before the container.
-      const key = `lvt-targeted-range:${rangePath}`;
-      if (!inWrapper) this.morphKeys.set(container, key).set(parent, key);
-    }
-    pair.ranges.set(placeholder, range);
-    return pair.container === container;
-  }
-
-  /** The elements with a key in the range's rows, the rows included. */
-  private keyedInRows({ container, rows, alone }: LiveRange): Element[] {
-    const all = Array.from(container.querySelectorAll(KEYED));
-    if (alone || rows.length === 0) return alone ? all : [];
-    const last = rows[rows.length - 1];
-    const from = all.indexOf(rows[0]);
-    let to = all.lastIndexOf(last) + 1;
-    while (to < all.length && last.contains(all[to])) to++;
-    return all.slice(from, to);
-  }
-
-  /**
-   * Update the children of a live element if it holds targeted ranges. Returns
-   * false when it does not, and the morph goes on as usual.
-   */
-  morphContainer(toEl: Element, morphdomOptions: any): boolean {
-    const pair = this.paired.get(toEl);
-    if (!pair) return false;
-    const segments = new Map<Node, LiveSegment>();
-    for (const [placeholder, { rows, alone }] of pair.ranges) {
-      if (alone) return true;
-      if (rows.length === 0) {
-        (placeholder as Element).remove();
-      } else {
-        segments.set(placeholder, { first: rows[0], last: rows[rows.length - 1] });
+    placeholders: Map<string, Element>,
+    morphdomOptions: any
+  ): (() => void) | undefined {
+    const frames: Frames = new Map();
+    for (const [rangePath, placeholder] of placeholders) {
+      const range = this.live.get(rangePath);
+      if (!range) return undefined;
+      const { container, rows, alone } = range;
+      // The elements around the rows must be the same all the way up.
+      let live: Element | null = container;
+      let to: Element | null = placeholder.parentElement;
+      for (;;) {
+        if (!live || !to) return undefined;
+        const atTop = live === wrapper;
+        if (atTop !== (to === newWrapper)) return undefined;
+        if (!atTop && (live.nodeName !== to.nodeName || nodeKey(live) !== nodeKey(to))) {
+          return undefined;
+        }
+        const frame = frames.get(to);
+        if (frame && frame.live !== live) return undefined;
+        if (!frame) frames.set(to, { live, rows: new Map(), rowsOnly: false });
+        if (atTop) break;
+        live = live.parentElement;
+        to = to.parentElement;
       }
+      const frame = frames.get(placeholder.parentElement!)!;
+      frame.rowsOnly = alone;
+      if (rows.length > 0) {
+        frame.rows.set(placeholder, { first: rows[0], last: rows[rows.length - 1] });
+      } else if (!alone) {
+        placeholder.remove();
+      }
+      if (alone && rows.length === 0) this.emptied.set(rangePath, container);
+      else this.emptied.delete(rangePath);
     }
-    const fixed = new Map<Node, ChildNode>();
-    for (const [inner, { container }] of this.paired) {
-      const to = childAbove(toEl, inner);
-      const from = childAbove(pair.container, container);
-      if (to && from) fixed.set(to, from);
-    }
-    morphAround(pair.container, toEl, segments, fixed, morphdomOptions);
-    return true;
-  }
-
-  /** The key the main morph must use for a node, or undefined for its own. */
-  morphKey(node: Node): string | undefined {
-    return this.morphKeys.size > 0 ? this.morphKeys.get(node) : undefined;
+    return planFrames(wrapper, newWrapper, frames, morphdomOptions);
   }
 
   // --- per-op implementations -----------------------------------------------
@@ -493,15 +489,28 @@ export class RangeDomApplier {
    */
   private morphRow(row: Element, newRow: Element, morphdomOptions?: any): Element {
     if (morphdomOptions) {
+      const select = row.closest("select");
+      const chosen = select?.options[select.selectedIndex];
+      const wasSelected = row.hasAttribute("selected");
       // Override childrenOnly: the main morphdom call uses childrenOnly:true
       // because it's diffing the wrapper's children. For a single-row morph
       // we MUST diff the row element itself too (its attributes — class,
       // style, aria, etc. — are produced by statics+dynamics and may have
       // changed). Reuse the same callbacks for behavioral consistency.
-      return morphdom(row, newRow, {
+      const morphed = morphdom(row, newRow, {
         ...morphdomOptions,
         childrenOnly: false,
       }) as Element;
+      // morphdom clears the choice of a select when it updates an option, and
+      // sets it again only when it updates the select.
+      if (select && !select.multiple) {
+        const pick =
+          !wasSelected && morphed.hasAttribute("selected")
+            ? (morphed as HTMLOptionElement)
+            : chosen;
+        if (pick?.isConnected) pick.selected = true;
+      }
+      return morphed;
     } else {
       // No morphdom options provided — fall back to wholesale replacement.
       // morphdom's onNodeAdded / onBeforeNodeDiscarded callbacks would
@@ -662,7 +671,18 @@ export class RangeDomApplier {
       this.removeRows(range, new Set(dropped));
     }
     const rows = [...ordered];
-    this.place(range, rows, null);
+    // Moving an element drops its focus, so the others move around that row.
+    const focused = rows.findIndex((row) => row.contains(document.activeElement));
+    if (focused < 0) {
+      this.place(range, rows, null);
+    } else {
+      for (let i = focused - 1; i >= 0; i--) {
+        if (rows[i + 1].previousElementSibling !== rows[i]) {
+          range.container.insertBefore(rows[i], rows[i + 1]);
+        }
+      }
+      this.place(range, rows.slice(focused + 1), rows[focused]);
+    }
     this.setRows(range, rows);
     return true;
   }
@@ -732,29 +752,17 @@ export class RangeDomApplier {
       : null;
   }
 
-  private staticsContainKeyAttribute(statics: string[]): boolean {
-    // Reduces false positives vs. plain `s.includes('data-key=')`:
-    //   - requires word boundary before the attr name (excludes longer
-    //     attribute names like `data-keystone=`, `my-data-key=`)
-    //   - requires `=` to follow optional whitespace (excludes
-    //     `data-key-something`)
-    //
-    // Known limitation: cannot distinguish a real attribute from
-    // `data-key=` appearing inside a quoted attribute value (e.g.
-    // `title='see data-key=foo'`). Such cases would still match. False
-    // positives are safe — no live row has the key,
-    // canApplyTargeted falls back to full rebuild — but they cost a
-    // render of wasted work. Real-world templates with `data-key` in
-    // attribute values are vanishingly rare.
-    for (const s of statics) {
-      if (typeof s !== "string") continue;
-      for (const re of KEY_ATTR_REGEXES) {
-        if (re.test(s)) {
-          return true;
-        }
-      }
-    }
-    return false;
+  /**
+   * Whether a row's own element has the key. On an element inside the row it
+   * says nothing about where the row starts. Wrong only if a quoted attribute
+   * value has a ">" or a key attribute's name in it. Then no live row matches,
+   * and the page is rendered in full.
+   */
+  private firstTagHasKey(statics: unknown[]): boolean {
+    const html = statics.filter((s) => typeof s === "string").join("\0");
+    const end = html.indexOf(">");
+    const tag = end < 0 ? html : html.slice(0, end);
+    return KEY_ATTR_REGEXES.some((re) => re.test(tag));
   }
 
   private itemHasNestedRange(item: any): boolean {
