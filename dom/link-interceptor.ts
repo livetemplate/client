@@ -152,6 +152,17 @@ export class LinkInterceptor {
     return false;
   }
 
+  // The address of the page that a fetch returned. When the server redirected,
+  // that is where the redirect ended, not the link's target: the live
+  // connection must open for the page that is shown. A browser carries the
+  // link's #fragment over a redirect, and response.url never has one.
+  private finalHref(response: Response, target: URL): string {
+    if (!response.redirected || !response.url) return target.href;
+    const final = new URL(response.url);
+    final.hash = target.hash;
+    return final.href;
+  }
+
   // prevHref is the URL the client was at *before* this navigation.
   // For link clicks (pushState=true) it defaults to window.location.href,
   // which is correct because pushState hasn't run yet. For popstate
@@ -235,16 +246,21 @@ export class LinkInterceptor {
       }
 
       const html = await response.text();
+      const finalHref = this.finalHref(response, targetURL);
 
       // Push state BEFORE handling response so that cross-handler
       // navigation reconnects the WebSocket to the correct URL.
       // connect() derives the WebSocket path from window.location.
       if (pushState) {
-        window.history.pushState(null, "", href);
+        window.history.pushState(null, "", finalHref);
+      } else if (finalHref !== targetURL.href) {
+        // Back/forward: the browser already shows the history entry's URL,
+        // and the server sent that one elsewhere.
+        window.history.replaceState(null, "", finalHref);
       }
 
-      this.currentHref = href;
-      this.context.handleNavigationResponse(html, href);
+      this.currentHref = finalHref;
+      this.context.handleNavigationResponse(html, finalHref);
     } catch (e: unknown) {
       // AbortError means a new navigation superseded this one — ignore
       if (e instanceof DOMException && e.name === "AbortError") return;
