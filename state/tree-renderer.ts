@@ -1,6 +1,8 @@
 import type { TargetedRangeOp, TreeNode, UpdateResult } from "../types";
 import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
+import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
+import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
 
 /**
  * Optional context for `applyUpdate` that opts into per-op targeted DOM
@@ -9,12 +11,18 @@ import { expandStaticsTable } from "./statics-table";
  * a `TargetedRangeOp` in the result. The caller is then responsible for
  * applying the op directly to the live DOM (typically via RangeDomApplier).
  *
- * The corresponding range subtree is replaced in `result.html` with a
- * `<!--lvt-targeted-skip:${rangePath}-->` placeholder so that morphdom
- * can be told to short-circuit that subtree.
+ * In `result.html` the range's rows are replaced by one placeholder: an empty
+ * row element, so the HTML parser puts it where it puts real rows (in the
+ * <tbody> it adds to a table, for example).
+ *
+ * `alone` is true when the template puts nothing but the range in its parent.
  */
 export interface ApplyUpdateOptions {
-  canApplyTargeted?: (rangeStructure: any, rangePath: string) => boolean;
+  canApplyTargeted?: (
+    rangeStructure: any,
+    rangePath: string,
+    alone: boolean
+  ) => boolean;
 }
 
 interface RangeStateEntry {
@@ -149,6 +157,19 @@ function shouldFullReplace(existing: any, update: any): boolean {
 }
 
 /**
+ * The HTML that stands for a range whose rows are updated in place. It keeps
+ * the whitespace around the rows, so the text beside the range stays the same.
+ */
+function rangePlaceholder(path: string, rowTag: string, range: any): string {
+  const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
+  if (range.d.length === 0) return row;
+  const statics: string[] = range.s;
+  const lead = /^\s*/.exec(statics[0])![0];
+  const trail = /\s*$/.exec(statics[statics.length - 1])![0];
+  return lead + row + trail;
+}
+
+/**
  * Handles tree state management and HTML reconstruction logic for LiveTemplate.
  */
 export class TreeRenderer {
@@ -167,7 +188,7 @@ export class TreeRenderer {
     expandStaticsTable(update);
     let changed = false;
     const targetedOps: TargetedRangeOp[] = [];
-    const skipPaths = new Set<string>();
+    const placeholders = new Map<string, string>();
 
     for (const [key, value] of Object.entries(update)) {
       const isDifferentialOps =
@@ -187,8 +208,15 @@ export class TreeRenderer {
           Array.isArray(existing.s);
 
         if (existingIsRange) {
+          const rowTag = leadingTag(String(existing.s[0]));
           const targetedEligible =
-            opts?.canApplyTargeted?.(existing, key) === true;
+            rowTag !== undefined &&
+            update.s === undefined &&
+            opts?.canApplyTargeted?.(
+              existing,
+              key,
+              slotFillsParent(this.treeState.s ?? [], Number(key))
+            ) === true;
           if (targetedEligible) {
             // Mutate in place — applyDifferentialOpsToRange uses splice/push/unshift
             // on existing.d, so no fresh array is created and treeState[key]
@@ -200,7 +228,11 @@ export class TreeRenderer {
               statics: existing.s,
               idKey: existing.m?.idKey,
             });
-            skipPaths.add(key);
+            // With its last row gone the range shows its {{else}}, if it has
+            // one. Without a placeholder the caller renders the whole page.
+            if (existing.d.length > 0 || !existing["else"]) {
+              placeholders.set(key, rangePlaceholder(key, rowTag, existing));
+            }
           } else {
             // Apply differential operations to a clone (defensive, fallback path)
             this.treeState[key] = deepClone(existing);
@@ -228,7 +260,7 @@ export class TreeRenderer {
     const html = this.reconstructFromTree(
       this.treeState,
       "",
-      skipPaths.size > 0 ? skipPaths : undefined
+      placeholders.size > 0 ? placeholders : undefined
     );
     const result: UpdateResult = { html, changed };
     if (targetedOps.length > 0) {
@@ -442,6 +474,10 @@ export class TreeRenderer {
             rangeStructure.s = operation[2];
           }
           currentItems.push(...itemsToAdd);
+          // A range that began empty learns its key from its first items.
+          if (operation[3]?.idKey && !rangeStructure.m) {
+            rangeStructure.m = operation[3];
+          }
           if (
             operation[3] &&
             typeof operation[3] === "object" &&
@@ -514,7 +550,7 @@ export class TreeRenderer {
   private reconstructFromTree(
     node: TreeNode,
     statePath: string,
-    skipPaths?: Set<string>
+    placeholders?: Map<string, string>
   ): string {
     if (node.s && Array.isArray(node.s)) {
       let html = "";
@@ -530,12 +566,9 @@ export class TreeRenderer {
               ? `${statePath}.${dynamicKey}`
               : dynamicKey;
 
-            // Targeted-apply skip mechanism: emit a comment placeholder that
-            // the client's updateDOM walks for, converting to the live
-            // container's data-lvt-targeted-skip marker so morphdom can
-            // short-circuit the subtree.
-            if (skipPaths && skipPaths.has(newStatePath)) {
-              html += `<!--lvt-targeted-skip:${newStatePath}-->`;
+            const placeholder = placeholders?.get(newStatePath);
+            if (placeholder !== undefined) {
+              html += placeholder;
               continue;
             }
 

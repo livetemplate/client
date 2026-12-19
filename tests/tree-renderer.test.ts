@@ -456,7 +456,9 @@ describe("TreeRenderer", () => {
       expect(op.ops).toEqual([["r", "row-1"]]);
       expect(op.statics).toEqual(ROW_STATICS);
       expect(op.idKey).toBe("0");
-      expect(result.html).toContain("<!--lvt-targeted-skip:0-->");
+      expect(result.html).toContain(
+        '<tbody><tr data-lvt-targeted-skip="0"></tr></tbody>'
+      );
       expect(result.html).not.toContain("row-0");
       expect(result.html).not.toContain("row-1");
     });

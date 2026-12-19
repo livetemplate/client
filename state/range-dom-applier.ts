@@ -2,7 +2,7 @@ import morphdom from "morphdom";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
-import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
+import { KEY_ATTRIBUTES } from "../utils/node-key";
 
 // Pre-compile attribute-presence regexes once at module load — these were
 // previously rebuilt on every staticsContainKeyAttribute call (per static
@@ -10,22 +10,14 @@ import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
 const KEY_ATTR_REGEXES: RegExp[] = KEY_ATTRIBUTES.map(
   (attr) => new RegExp(`(?:^|[\\s<])${attr}\\s*=`)
 );
-export const TARGETED_APPLIED_ATTR = "data-lvt-targeted-applied";
-export const TARGETED_SKIP_ATTR = "data-lvt-targeted-skip";
+/** Marks the empty row that stands for a range in the rebuilt HTML. */
+export const RANGE_PLACEHOLDER_ATTR = "data-lvt-targeted-skip";
 
-/**
- * The morphdom key of a range container in one targeted update: the live
- * container (TARGETED_APPLIED_ATTR) and its placeholder in the rebuilt HTML
- * (TARGETED_SKIP_ATTR) both carry the range path, so morphdom pairs them by
- * key. Without it morphdom pairs unkeyed elements by position: when the same
- * update adds an element before the container, the live container is morphed
- * into that element and an empty one takes its place. The prefix keeps the
- * key apart from any data-key value.
- */
-export function targetedContainerKey(el: Element): string | undefined {
-  const path =
-    el.getAttribute(TARGETED_APPLIED_ATTR) || el.getAttribute(TARGETED_SKIP_ATTR);
-  return path ? "lvt-targeted-range:" + path : undefined;
+const KEYED = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
+
+/** Whether a non-element node shows nothing: a comment, or only whitespace. */
+function isBlank(n: Node): boolean {
+  return n.nodeType !== Node.TEXT_NODE || n.nodeValue!.trim() === "";
 }
 
 type RenderItemFn = (
@@ -65,85 +57,81 @@ export interface CanApplyResult {
   ok: boolean;
   reason?: string;
   container?: Element;
-  containerKey?: string;
+}
+
+/** A range's rows, which the main morph sees as the first row only. */
+interface FoldedRows {
+  first: Element;
+  second: ChildNode;
+  last: Element;
+}
+
+/** Where a range's rows are in the live DOM, kept current while ops run. */
+interface LiveRange {
+  container: Element;
+  /** The range's rows, in DOM order. */
+  rows: Element[];
+  /** Built on the first lookup; the first row wins a shared key. */
+  byKey?: Map<string, Element>;
+  /** The node before the range, known once its last row is gone. */
+  before?: ChildNode | null;
 }
 
 /**
- * Applies range diff ops directly to the live DOM, bypassing full HTML
- * reconstruction + morphdom diff. Designed to handle the common case where
- * a 10k-row range receives a single-row mutation; the targeted path turns
- * what would be a 5+ second morphdom walk into a sub-millisecond DOM op.
+ * Applies range diff ops directly to the live DOM, so that a one-row change in
+ * a 10k-row range costs one row, not a morphdom walk over all of them.
  *
- * The applier is opt-in per range: `canApplyTargeted` checks that the
- * range has data-key emission, no nested-range items, and a resolvable
- * container element. When any check fails, the caller falls back to the
- * existing applyUpdate → reconstructFromTree → morphdom path.
+ * One update runs through these steps:
+ *   1. `canApplyTargeted` finds the range's live rows. When it can't tell them
+ *      apart for certain, the caller renders and morphs the whole range.
+ *   2. `apply` runs the ops on those rows only, so a heading, a footer or a
+ *      second range in the same container keeps its place.
+ *   3. `pairForMorph` pairs the live rows with the rebuilt HTML, which has one
+ *      placeholder for the range. The main morph then leaves the rows alone and
+ *      still updates everything around them.
+ *   4. `endUpdate` ends the pairing.
  */
 export class RangeDomApplier {
-  private containerCache = new Map<string, Element>();
+  private live = new Map<string, LiveRange>();
+  /** The morph key of each paired node; "" hides a node from the morph. */
+  private morphKeys = new Map<Node, string>();
+  /** The placeholders that stand for live rows in this update's morph. */
+  private paired = new Set<Node>();
+  private folded: FoldedRows[] = [];
 
   constructor(private readonly ctx: RangeDomApplierContext) {}
 
-  invalidate(): void {
-    this.containerCache.clear();
-  }
-
-  invalidatePath(rangePath: string): void {
-    this.containerCache.delete(rangePath);
-  }
-
-  /**
-   * Locate the live container element for a range path. The container is
-   * the parent element of items rendered with data-key. Cached per path;
-   * cache invalidated automatically when a cached element becomes detached.
-   *
-   * Resolution order:
-   *   1. Cached container (if still connected to the wrapper).
-   *   2. `wrapper.querySelector('[data-key="anyKnownItemKey"]').parentElement`.
-   *
-   * The original implementation also fell back to an unscoped
-   * `wrapper.querySelector('[data-key]')` walk, but that could return a
-   * container belonging to a *different* keyed range when the wrapper has
-   * more than one — silently mutating the wrong DOM subtree on subsequent
-   * ops. We now prefer to fail closed (return null → caller falls back to
-   * full rebuild) over mutating an unrelated container.
-   */
-  findContainer(
-    wrapper: Element,
-    rangePath: string,
-    anyKnownItemKey?: string
-  ): Element | null {
-    const cached = this.containerCache.get(rangePath);
-    if (cached && cached.isConnected && wrapper.contains(cached)) {
-      return cached;
+  /** Unfold the rows after the main morph, and forget this update. */
+  endUpdate(): void {
+    for (const { first, second, last } of this.folded) {
+      delete (first as { nextSibling?: unknown }).nextSibling;
+      // The morph moved the first row, so the others have to follow it.
+      if (first.nextSibling !== second) {
+        const rest = document.createRange();
+        rest.setStartBefore(second);
+        rest.setEndAfter(last);
+        first.after(rest.extractContents());
+      }
     }
-    if (cached) {
-      this.containerCache.delete(rangePath);
-    }
-
-    if (anyKnownItemKey === undefined) {
-      return null;
-    }
-    const sample = this.findItemByKey(wrapper, anyKnownItemKey);
-    if (!sample || !sample.parentElement) {
-      return null;
-    }
-
-    const container = sample.parentElement;
-    this.containerCache.set(rangePath, container);
-    return container;
+    this.folded = [];
+    this.live.clear();
+    this.morphKeys.clear();
+    this.paired.clear();
   }
 
   /**
-   * Decide whether a range update can take the targeted-apply path.
-   * Returns the resolved container in the success case so the caller
-   * can pass it to `apply` without re-resolving.
+   * Decide whether a range update can take the targeted-apply path, and
+   * remember the range's live rows for `apply`.
+   *
+   * `alone` says that the template puts nothing else in the range's container.
    */
   canApplyTargeted(
     wrapper: Element,
     rangeStructure: any,
-    rangePath: string
+    rangePath: string,
+    alone: boolean
   ): CanApplyResult {
+    this.live.delete(rangePath);
     if (!rangeStructure || typeof rangeStructure !== "object") {
       return { ok: false, reason: "no range structure" };
     }
@@ -168,27 +156,28 @@ export class RangeDomApplier {
     }
 
     const items = rangeStructure.d;
-    if (Array.isArray(items)) {
-      for (const item of items) {
-        if (this.itemHasNestedRange(item)) {
-          return { ok: false, reason: "nested-range item" };
-        }
+    if (!Array.isArray(items) || items.length === 0) {
+      return { ok: false, reason: "no rows in the DOM yet" };
+    }
+    const keys: string[] = [];
+    for (const item of items) {
+      if (this.itemHasNestedRange(item)) {
+        return { ok: false, reason: "nested-range item" };
       }
+      const key = this.extractItemKey(item, rangeStructure);
+      if (key === undefined) return { ok: false, reason: "item without a key" };
+      keys.push(key);
     }
 
-    const sampleKey = this.extractItemKey(items?.[0], rangeStructure);
-    const container = this.findContainer(wrapper, rangePath, sampleKey);
-    if (!container) {
-      return { ok: false, reason: "container not found in DOM" };
+    const found = this.findRows(wrapper, keys, alone);
+    if (found.length !== 1) {
+      return {
+        ok: false,
+        reason: found.length ? "rows match two ranges" : "rows not found in DOM",
+      };
     }
-    if (container === wrapper) {
-      // morphdom updates only the wrapper's children, so it never asks
-      // whether to skip the wrapper itself.
-      return { ok: false, reason: "container is the wrapper" };
-    }
-    if (!this.holdsOnlyRows(container, items, rangeStructure)) {
-      return { ok: false, reason: "container holds more than the range" };
-    }
+    const range = found[0];
+    const { container } = range;
 
     // Walk up from container through wrapper (inclusive) — if any element
     // on the path is lvt-ignore'd, the targeted-apply path would mutate
@@ -203,93 +192,136 @@ export class RangeDomApplier {
       cur = cur.parentElement;
     }
 
-    return { ok: true, container, containerKey: sampleKey };
+    this.live.set(rangePath, range);
+    return { ok: true, container };
   }
 
   /**
-   * Apply a single targeted op to the live DOM. Returns the affected
-   * container element so the caller can mark it for the morphdom skip
-   * mechanism. Returns null if the op could not be applied (caller
-   * should fall back to full-rebuild for the next render).
+   * Every place in the wrapper where the DOM shows exactly these rows. Two
+   * ranges can share keys (tabs and their panels), so a key alone does not say
+   * which range a row belongs to.
+   */
+  private findRows(
+    wrapper: Element,
+    keys: string[],
+    alone: boolean
+  ): LiveRange[] {
+    const first = cssEscape(keys[0]);
+    const selector = KEY_ATTRIBUTES.map((attr) => `[${attr}="${first}"]`).join(",");
+    const found: LiveRange[] = [];
+    for (const el of Array.from(wrapper.querySelectorAll(selector))) {
+      const container = el.parentElement;
+      if (!container || this.keyOf(el) !== keys[0]) continue;
+      const rows = alone
+        ? this.wholeContainer(container, el, keys)
+        : this.rowsFrom(el, keys);
+      if (rows) found.push({ container, rows });
+    }
+    return found;
+  }
+
+  /** The keys' rows, next to each other from `first` on, or undefined. */
+  private rowsFrom(first: Element, keys: string[]): Element[] | undefined {
+    const rows: Element[] = [];
+    for (let n: ChildNode | null = first; n; n = n.nextSibling) {
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        if (this.keyOf(n as Element) !== keys[rows.length]) return undefined;
+        rows.push(n as Element);
+        if (rows.length === keys.length) return rows;
+      } else if (!isBlank(n)) {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * All of the container's children, if they are the keys' rows in order. Other
+   * keyed children are allowed: in a container that the template gives to the
+   * range alone, they are rows the page made before the server confirmed them.
+   */
+  private wholeContainer(
+    container: Element,
+    first: Element,
+    keys: string[]
+  ): Element[] | undefined {
+    const rows: Element[] = [];
+    let matched = 0;
+    let reached = false;
+    for (let n = container.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        const key = this.keyOf(n as Element);
+        if (key === null) return undefined;
+        reached ||= n === first;
+        if (reached && key === keys[matched]) matched++;
+        rows.push(n as Element);
+      } else if (!isBlank(n)) {
+        return undefined;
+      }
+    }
+    return matched === keys.length ? rows : undefined;
+  }
+
+  /**
+   * Apply a single targeted op to the live DOM. Returns the container, or null
+   * if an op could not be applied. The caller then renders the whole page from
+   * treeState, which already holds the final state, and morphs to that, so ops
+   * that did succeed need no rollback.
+   *
+   * `placeholder` is the range's placeholder in the rebuilt HTML.
    */
   apply(
-    wrapper: Element,
     targetedOp: TargetedRangeOp,
+    placeholder?: Element,
     morphdomOptions?: any
   ): Element | null {
     const { rangePath, ops, statics } = targetedOp;
-    const sampleKey = this.firstKnownKey(ops);
-    const container = this.findContainer(wrapper, rangePath, sampleKey);
-    if (!container) {
+    const range = this.live.get(rangePath);
+    if (!range) {
       this.ctx.logger.debug(
-        `[RangeDomApplier] container not found for range ${rangePath}; cannot apply`
+        `[RangeDomApplier] no live rows known for range ${rangePath}; cannot apply`
       );
       return null;
     }
 
-    let allOpsSucceeded = true;
-    for (const op of ops) {
+    for (const [i, op] of ops.entries()) {
       if (!Array.isArray(op) || op.length < 1) continue;
       const opType = op[0];
+      const place = (items: any, after: Element | "first" | "last") =>
+        this.placeItems(range, items, after, targetedOp, placeholder, morphdomOptions);
+      let ok: boolean;
       try {
-        let opOK = true;
         switch (opType) {
           case "r":
-            opOK = this.applyRemove(container, op[1] as string);
+            ok = this.applyRemove(range, op[1]);
             break;
           case "u":
-            opOK = this.applyUpdateRow(
-              container,
-              op[1] as string,
-              statics,
-              rangePath,
-              morphdomOptions
-            );
+            // treeState has no item for a row that a later op removes.
+            ok =
+              this.applyUpdateRow(range, op[1], statics, rangePath, morphdomOptions) ||
+              ops.slice(i + 1).some((o) => o?.[0] === "r" && o[1] === op[1]);
             break;
-          case "i":
-            opOK = this.applyInsertAfter(
-              container,
-              op[1] as string,
-              op[2],
-              statics,
-              rangePath,
-              morphdomOptions
-            );
+          case "i": {
+            const anchor = this.rowByKey(range, op[1]);
+            ok = anchor !== undefined && place(op[2], anchor);
             break;
+          }
           case "a":
-            opOK = this.applyAppend(
-              container,
-              op[1],
-              statics,
-              rangePath,
-              morphdomOptions
-            );
+            ok = place(op[1], "last");
             break;
           case "p":
-            opOK = this.applyPrepend(
-              container,
-              op[1],
-              statics,
-              rangePath,
-              morphdomOptions
-            );
+            ok = place(op[1], "first");
             break;
           case "o":
-            opOK = this.applyReorder(container, op[1] as string[]);
+            ok = this.applyReorder(range, op[1]);
             break;
           default:
-            // Forward-compat: an unrecognised op type means we can't
-            // reason about the DOM mutation. Treat as failure so the
-            // caller falls back to a full morphdom rebuild from
-            // treeState (which the server-emitted unknown op type
-            // presumably already mutated correctly).
+            // An op type from a newer server: treeState may know it, the DOM
+            // code does not.
             this.ctx.logger.warn(
               `[RangeDomApplier] unknown op type ${opType}; falling back`
             );
-            opOK = false;
-        }
-        if (!opOK) {
-          allOpsSucceeded = false;
+            ok = false;
         }
       } catch (err) {
         this.ctx.logger.error(
@@ -298,24 +330,12 @@ export class RangeDomApplier {
         );
         return null;
       }
-    }
-
-    // If any per-op method silently no-op'd because of stale state
-    // (e.g. `u` for a row that's no longer in the DOM, `i` with a
-    // missing anchor), we MUST signal failure so the caller falls back
-    // to a full rebuild — otherwise the live DOM stays out of sync with
-    // treeState and morphdom would skip the subtree (TARGETED_APPLIED
-    // marker tells it to).
-    //
-    // Note: earlier ops in this batch that succeeded are NOT rolled back.
-    // No rollback is needed because `treeState` was already mutated to
-    // its complete post-op state by `applyDifferentialOpsToRange` BEFORE
-    // this method ran. The caller's fallback path re-renders from
-    // `treeState.renderState()` and runs morphdom over the full HTML —
-    // morphdom reconciles whatever partial DOM mutations we made toward
-    // the authoritative end state.
-    if (!allOpsSucceeded) {
-      return null;
+      if (!ok) {
+        this.ctx.logger.debug(
+          `[RangeDomApplier] op ${opType} could not be applied to range ${rangePath}; falling back`
+        );
+        return null;
+      }
     }
 
     // Observability hook: increment a global counter so E2E tests can
@@ -330,93 +350,134 @@ export class RangeDomApplier {
     ) {
       (window as any).__lvtTargetedHits++;
     }
-    return container;
+    return range.container;
   }
 
-  cleanupMarkers(wrapper: Element): void {
-    const applied = wrapper.querySelectorAll(`[${TARGETED_APPLIED_ATTR}]`);
-    applied.forEach((el) => el.removeAttribute(TARGETED_APPLIED_ATTR));
-    if (wrapper.hasAttribute(TARGETED_APPLIED_ATTR)) {
-      wrapper.removeAttribute(TARGETED_APPLIED_ATTR);
+  /**
+   * Pair a range's live rows with its placeholder, so the main morph keeps the
+   * rows as they are and still updates everything around them. Returns false
+   * if the rebuilt HTML has the range in a different kind of element, and
+   * nothing can be paired.
+   *
+   * However long the range is, the morph sees one node on each side: until
+   * `endUpdate`, the first row's `nextSibling` is the node after the last row.
+   */
+  pairForMorph(
+    wrapper: Element,
+    newWrapper: Element,
+    rangePath: string,
+    placeholder: Element
+  ): boolean {
+    const range = this.live.get(rangePath);
+    const parent = placeholder.parentElement;
+    if (!range || !parent) return false;
+    const { container, rows } = range;
+    const inWrapper = container === wrapper;
+    if (
+      inWrapper !== (parent === newWrapper) ||
+      (!inWrapper && container.nodeName !== parent.nodeName)
+    ) {
+      return false;
     }
-    const skip = wrapper.querySelectorAll(`[${TARGETED_SKIP_ATTR}]`);
-    skip.forEach((el) => el.removeAttribute(TARGETED_SKIP_ATTR));
-    if (wrapper.hasAttribute(TARGETED_SKIP_ATTR)) {
-      wrapper.removeAttribute(TARGETED_SKIP_ATTR);
+    // Pairing the containers too keeps the rows where they are when the update
+    // adds an element before the container.
+    if (!inWrapper && !this.morphKeys.has(container)) {
+      const key = `lvt-targeted-range:${rangePath}`;
+      this.morphKeys.set(container, key).set(parent, key);
     }
+    if (rows.length === 0) {
+      placeholder.remove();
+      return true;
+    }
+
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first.nodeName !== placeholder.nodeName) return false;
+    const key = `lvt-targeted-rows:${rangePath}`;
+    this.morphKeys.set(first, key).set(placeholder, key);
+    this.paired.add(placeholder);
+    // The rows are not morphed, so the morph must not take an element out of
+    // the one it sees because an element elsewhere has the same key.
+    first.querySelectorAll(KEYED).forEach((el) => this.morphKeys.set(el, ""));
+    if (first !== last) {
+      this.folded.push({ first, second: first.nextSibling!, last });
+      Object.defineProperty(first, "nextSibling", {
+        configurable: true,
+        get: () => last.nextSibling,
+      });
+    }
+    return true;
+  }
+
+  /** The key the main morph must use for a node, or undefined for its own. */
+  morphKey(node: Node): string | undefined {
+    return this.morphKeys.size > 0 ? this.morphKeys.get(node) : undefined;
+  }
+
+  /** Whether a rebuilt element only stands for live rows. */
+  isPlaceholder(toEl: Node): boolean {
+    return this.paired.has(toEl);
   }
 
   // --- per-op implementations -----------------------------------------------
   //
-  // Each per-op method returns `boolean`:
-  //   true  → the live DOM is now consistent with the new treeState
-  //   false → silent no-op (e.g. row not found, item state unavailable);
-  //           the caller should invalidate the targeted-apply marker and
-  //           fall back to a full rebuild
+  // Each returns whether the live DOM now matches treeState. On false the
+  // caller falls back to a full rebuild.
 
-  private applyRemove(container: Element, key: string): boolean {
-    const row = this.findItemByKey(container, key);
-    if (!row) {
-      // r is idempotent: if the row is already gone, treeState's post-op
-      // view (also without the row) matches the DOM. No fallback needed.
-      this.ctx.logger.debug(
-        `[RangeDomApplier] r: row with key ${key} not found (idempotent no-op)`
-      );
-      return true;
-    }
-    this.fireHookOnSubtree(row, "lvt-destroyed");
-    row.remove();
+  private applyRemove(range: LiveRange, key: string): boolean {
+    const row = this.rowByKey(range, key);
+    // Idempotent: without the row, the DOM already matches treeState.
+    if (row) this.removeRows(range, new Set([row]));
     return true;
   }
 
+  private removeRows(range: LiveRange, gone: Set<Element>): void {
+    if (gone.size === range.rows.length) {
+      range.before = range.rows[0].previousSibling;
+    }
+    for (const row of gone) {
+      this.fireHookOnSubtree(row, "lvt-destroyed");
+      row.remove();
+    }
+    this.setRows(range, range.rows.filter((row) => !gone.has(row)));
+  }
+
   private applyUpdateRow(
-    container: Element,
+    range: LiveRange,
     key: string,
     statics: string[],
     rangePath: string,
     morphdomOptions?: any
   ): boolean {
-    const row = this.findItemByKey(container, key);
-    if (!row) {
-      this.ctx.logger.debug(
-        `[RangeDomApplier] u: row with key ${key} not found in DOM; falling back`
-      );
-      return false;
+    const row = this.rowByKey(range, key);
+    const item = this.ctx.itemLookup(rangePath, key);
+    if (!row || !item) return false;
+    const i = range.rows.indexOf(row);
+    const newRow = this.renderAndParse(item, i, statics, rangePath);
+    if (!newRow) return false;
+    const morphed = this.morphRow(row, newRow, morphdomOptions);
+    if (morphed !== row) {
+      range.rows[i] = morphed;
+      range.byKey = undefined;
     }
-    const itemIdx = this.indexOfChild(container, row);
-    const item = this.lookupCurrentItem(rangePath, key);
-    if (!item) {
-      this.ctx.logger.debug(
-        `[RangeDomApplier] u: item state for key ${key} not available; falling back`
-      );
-      return false;
-    }
-    const newHtml = this.ctx.renderItem(
-      item,
-      itemIdx,
-      statics,
-      rangePath
-    );
-    const newRow = this.parseSingleRow(newHtml);
-    if (!newRow) {
-      this.ctx.logger.warn(
-        `[RangeDomApplier] u: failed to parse rendered row HTML; falling back`
-      );
-      return false;
-    }
-    this.morphRow(row, newRow, morphdomOptions);
     return true;
   }
 
-  /** Bring a live row to the state of a freshly rendered one, in place. */
-  private morphRow(row: Element, newRow: Element, morphdomOptions?: any): void {
+  /**
+   * Bring a live row to the state of a freshly rendered one, in place. Returns
+   * the row that is in the DOM now: a new one if the tag changed.
+   */
+  private morphRow(row: Element, newRow: Element, morphdomOptions?: any): Element {
     if (morphdomOptions) {
       // Override childrenOnly: the main morphdom call uses childrenOnly:true
       // because it's diffing the wrapper's children. For a single-row morph
       // we MUST diff the row element itself too (its attributes — class,
       // style, aria, etc. — are produced by statics+dynamics and may have
       // changed). Reuse the same callbacks for behavioral consistency.
-      morphdom(row, newRow, { ...morphdomOptions, childrenOnly: false });
+      return morphdom(row, newRow, {
+        ...morphdomOptions,
+        childrenOnly: false,
+      }) as Element;
     } else {
       // No morphdom options provided — fall back to wholesale replacement.
       // morphdom's onNodeAdded / onBeforeNodeDiscarded callbacks would
@@ -428,84 +489,16 @@ export class RangeDomApplier {
       row.replaceWith(newRow);
       this.ctx.onNodeAdded?.(newRow);
       this.fireHookOnSubtree(newRow, "lvt-mounted");
+      return newRow;
     }
-  }
-
-  private applyInsertAfter(
-    container: Element,
-    afterKey: string,
-    items: any | any[],
-    statics: string[],
-    rangePath: string,
-    morphdomOptions?: any
-  ): boolean {
-    const anchor = this.findItemByKey(container, afterKey);
-    if (!anchor) {
-      this.ctx.logger.debug(
-        `[RangeDomApplier] i: anchor key ${afterKey} not found; falling back`
-      );
-      return false;
-    }
-    return this.renderItemsAtomic(
-      items,
-      statics,
-      rangePath,
-      this.indexOfChild(container, anchor) + 1,
-      container,
-      () => anchor,
-      morphdomOptions
-    );
-  }
-
-  private applyAppend(
-    container: Element,
-    items: any | any[],
-    statics: string[],
-    rangePath: string,
-    morphdomOptions?: any
-  ): boolean {
-    return this.renderItemsAtomic(
-      items,
-      statics,
-      rangePath,
-      container.children.length,
-      container,
-      // After the last row that this op does not itself name: a row the page
-      // already made for one of these items must not anchor its own insert.
-      (adopted) => {
-        let last = container.lastElementChild;
-        while (last && adopted.has(last)) last = last.previousElementSibling;
-        return last;
-      },
-      morphdomOptions
-    );
-  }
-
-  private applyPrepend(
-    container: Element,
-    items: any | any[],
-    statics: string[],
-    rangePath: string,
-    morphdomOptions?: any
-  ): boolean {
-    return this.renderItemsAtomic(
-      items,
-      statics,
-      rangePath,
-      0,
-      container,
-      () => null,
-      morphdomOptions
-    );
   }
 
   /**
-   * Render N items and place them, in order, after the element `start`
-   * returns (null means the top of the container). Every item is rendered
-   * before the live DOM changes: on a failed render no mutation happens and
-   * the caller falls back to a full rebuild — this avoids `lvt-mounted` firing
-   * on items that morphdom is then about to re-add (which would double-fire
-   * the hook).
+   * Render N items and place them, in order, after a row, or as the range's
+   * first or last rows. Every item is rendered before the live DOM changes: on
+   * a failed render no mutation happens and the caller falls back to a full
+   * rebuild — this avoids `lvt-mounted` firing on items that morphdom is then
+   * about to re-add (which would double-fire the hook).
    *
    * A page may make a row before the server confirms it (an editor adds the
    * line on Enter, a list adds the item on submit). When an item's key already
@@ -513,72 +506,163 @@ export class RangeDomApplier {
    * the server's row and moved only if it is out of place, so focus and the
    * caret inside it survive. Without this the row would show twice.
    */
-  private renderItemsAtomic(
+  private placeItems(
+    range: LiveRange,
     items: any | any[],
-    statics: string[],
-    rangePath: string,
-    baseIdx: number,
-    container: Element,
-    start: (adopted: Set<Element>) => Element | null,
+    after: Element | "first" | "last",
+    { statics, rangePath }: TargetedRangeOp,
+    placeholder: Element | undefined,
     morphdomOptions?: any
   ): boolean {
+    const { rows } = range;
     const list = Array.isArray(items) ? items : [items];
+    const baseIdx =
+      after === "first" ? 0 : after === "last" ? rows.length : rows.indexOf(after) + 1;
     const rendered: Element[] = [];
     for (let i = 0; i < list.length; i++) {
-      const newRow = this.renderAndParse(
-        list[i],
-        baseIdx + i,
-        statics,
-        rangePath
-      );
-      if (!newRow) {
-        return false;
-      }
+      const newRow = this.renderAndParse(list[i], baseIdx + i, statics, rangePath);
+      if (!newRow) return false;
       rendered.push(newRow);
     }
 
-    // One pass over the container's children, not one per item: a bulk append
-    // of N rows into M must stay O(N + M). A live row is adopted once; a second
-    // item with the same key (a server bug) is inserted as a new row.
-    // No map when nothing can match: an empty container, or rows with no key.
-    const byKey =
-      container.children.length && rendered.some((row) => this.keyOf(row) !== null)
-        ? this.childrenByKey(container)
-        : undefined;
+    // A live row is adopted once; a second item with the same key (a server
+    // bug) is inserted as a new row.
     const adopted = new Set<Element>();
-    const existing = rendered.map((row) => {
-      const live = byKey?.get(this.keyOf(row) ?? "");
+    const existing = this.liveRowsFor(range, rendered, placeholder).map((live) => {
       if (!live || adopted.has(live)) return undefined;
       adopted.add(live);
       return live;
     });
 
-    let cursor = start(adopted);
-    for (let i = 0; i < rendered.length; i++) {
-      const node = existing[i] ?? rendered[i];
-      const next = cursor
-        ? cursor.nextElementSibling
-        : container.firstElementChild;
-      // node === cursor: the item is the anchor itself. It is in place, and
-      // re-inserting it would drop focus and the selection inside it.
-      if (next !== node && node !== cursor) {
-        container.insertBefore(
-          node,
-          cursor ? cursor.nextSibling : container.firstChild
-        );
-      }
-      cursor = node;
-    }
+    // After the last row that this op does not itself name: a row the page
+    // already made for one of these items must not anchor its own insert.
+    const others = rows.filter((row) => !adopted.has(row));
+    const anchor =
+      after === "first" ? null : after === "last" ? others[others.length - 1] ?? null : after;
+    const nodes = rendered.map((row, i) => existing[i] ?? row);
+    this.place(range, nodes, anchor);
+    const at = anchor
+      ? rows.slice(0, rows.indexOf(anchor) + 1).filter((row) => !adopted.has(row)).length
+      : 0;
+    this.setRows(range, [...others.slice(0, at), ...nodes, ...others.slice(at)]);
+
     for (let i = 0; i < rendered.length; i++) {
       const live = existing[i];
       if (live) {
-        this.morphRow(live, rendered[i], morphdomOptions);
+        const morphed = this.morphRow(live, rendered[i], morphdomOptions);
+        if (morphed !== live) {
+          range.rows[range.rows.indexOf(live)] = morphed;
+          range.byKey = undefined;
+        }
       } else {
         this.ctx.onNodeAdded?.(rendered[i]);
         this.fireHookOnSubtree(rendered[i], "lvt-mounted");
       }
     }
     return true;
+  }
+
+  /**
+   * Put the nodes in order after `anchor`, or at the range's start. A node that
+   * is already in place is not re-inserted: that would drop focus and the
+   * selection inside it.
+   */
+  private place(range: LiveRange, nodes: Element[], anchor: Element | null): void {
+    const { container, rows, before } = range;
+    const start: ChildNode | null =
+      rows[0] ?? (before ? before.nextSibling : container.firstChild);
+    let cursor = anchor;
+    for (const node of nodes) {
+      const inPlace = cursor
+        ? node === cursor || node === cursor.nextElementSibling
+        : node === start;
+      if (!inPlace) {
+        container.insertBefore(node, cursor ? cursor.nextSibling : start);
+      }
+      cursor = node;
+    }
+  }
+
+  /**
+   * The live row that each rendered row would duplicate: one of the range's
+   * own, or one the page made beside it. A child that another range owns, or
+   * that the server still renders beside this range, is not a duplicate.
+   */
+  private liveRowsFor(
+    range: LiveRange,
+    rendered: Element[],
+    placeholder?: Element
+  ): Array<Element | undefined> {
+    const { container, rows } = range;
+    let beside: Map<string, Element> | undefined;
+    return rendered.map((row) => {
+      const key = this.keyOf(row);
+      if (key === null) return undefined;
+      const own = this.rowByKey(range, key);
+      if (own) return own;
+      if (container.childElementCount === rows.length) return undefined;
+      if (!beside) {
+        const taken = new Set<string | null>(
+          Array.from(placeholder?.parentElement?.children ?? [], (el) => this.keyOf(el))
+        );
+        const owned = new Set<Element>();
+        for (const other of this.live.values()) {
+          if (other.container === container) other.rows.forEach((el) => owned.add(el));
+        }
+        beside = this.firstByKey(
+          Array.from(container.children).filter(
+            (el) => !owned.has(el) && !taken.has(this.keyOf(el))
+          )
+        );
+      }
+      return beside.get(key);
+    });
+  }
+
+  /**
+   * Put the rows in the order of `newKeyOrder`. The server sends every key. A
+   * row whose key is missing is removed, with its `lvt-destroyed` hooks.
+   */
+  private applyReorder(range: LiveRange, newKeyOrder: string[]): boolean {
+    if (!Array.isArray(newKeyOrder)) return false;
+    const ordered = new Set<Element>();
+    for (const key of newKeyOrder) {
+      const row = this.rowByKey(range, key);
+      if (row) ordered.add(row);
+    }
+    const dropped = range.rows.filter((row) => !ordered.has(row));
+    if (dropped.length > 0) {
+      this.ctx.logger.warn(
+        `[RangeDomApplier] o: the new order leaves out ${dropped.length} of ${range.rows.length} rows; they will be dropped`
+      );
+      this.removeRows(range, new Set(dropped));
+    }
+    const rows = [...ordered];
+    this.place(range, rows, null);
+    this.setRows(range, rows);
+    return true;
+  }
+
+  // --- helpers --------------------------------------------------------------
+
+  private setRows(range: LiveRange, rows: Element[]): void {
+    range.rows = rows;
+    range.byKey = undefined;
+  }
+
+  private rowByKey(range: LiveRange, key: string): Element | undefined {
+    range.byKey ??= this.firstByKey(range.rows);
+    return range.byKey.get(key);
+  }
+
+  /** The elements by key; the first wins a tie. */
+  private firstByKey(els: Element[]): Map<string, Element> {
+    const byKey = new Map<string, Element>();
+    for (const el of els) {
+      const key = this.keyOf(el);
+      if (key !== null && !byKey.has(key)) byKey.set(key, el);
+    }
+    return byKey;
   }
 
   /** The key an element carries, under the first key attribute it has. */
@@ -589,68 +673,6 @@ export class RangeDomApplier {
     }
     return null;
   }
-
-  /** The container's direct children by key; the first child wins a tie. */
-  private childrenByKey(container: Element): Map<string, Element> {
-    const byKey = new Map<string, Element>();
-    for (const child of Array.from(container.children)) {
-      const key = this.keyOf(child);
-      if (key !== null && !byKey.has(key)) byKey.set(key, child);
-    }
-    return byKey;
-  }
-
-  /**
-   * Reorder existing children to match `newKeyOrder`. Protocol assumption:
-   * the server emits the *full* new key order (mirrors the assumption in
-   * `applyDifferentialOpsToRange`'s "o" case in tree-renderer). When the
-   * new order is shorter than the current child set, we treat the missing
-   * keys as removals and fire `lvt-destroyed` on each dropped subtree
-   * (so user teardown — timer cancellation, observer disconnect, etc. —
-   * still runs) plus log a warning surfacing the protocol mismatch.
-   */
-  private applyReorder(container: Element, newKeyOrder: string[]): boolean {
-    if (!Array.isArray(newKeyOrder)) return false;
-    const byKey = new Map<string, Element>();
-    Array.from(container.children).forEach((child) => {
-      for (const attr of KEY_ATTRIBUTES) {
-        const k = child.getAttribute(attr);
-        if (k !== null) {
-          byKey.set(k, child);
-          break;
-        }
-      }
-    });
-
-    const fragment = document.createDocumentFragment();
-    const newKeySet = new Set(newKeyOrder);
-    for (const key of newKeyOrder) {
-      const el = byKey.get(key);
-      if (el) {
-        fragment.appendChild(el);
-      }
-    }
-
-    // Fire lvt-destroyed on children that aren't in the new order. The
-    // protocol normally sends the FULL key order, but if a partial reorder
-    // ever lands here, user-defined teardown (timer cancellation, observer
-    // disconnect, etc.) must still run.
-    if (newKeySet.size < byKey.size) {
-      this.ctx.logger.warn(
-        `[RangeDomApplier] o: newKeyOrder (${newKeySet.size}) shorter than existing children (${byKey.size}); ${byKey.size - newKeySet.size} children will be dropped`
-      );
-      for (const [k, el] of byKey) {
-        if (!newKeySet.has(k)) {
-          this.fireHookOnSubtree(el, "lvt-destroyed");
-        }
-      }
-    }
-
-    container.replaceChildren(fragment);
-    return true;
-  }
-
-  // --- helpers --------------------------------------------------------------
 
   private renderAndParse(
     item: any,
@@ -663,62 +685,19 @@ export class RangeDomApplier {
   }
 
   /**
-   * Parse a string of HTML containing a single root element and return it.
-   * Uses <template> so orphan table-cell content (`<tr>`, `<td>`, etc.)
-   * is tolerated by the parser.
+   * Parse the HTML of one row. Null if it is not exactly one element: a row
+   * made of several elements, or with text beside it, can't be placed by its
+   * key alone. Uses <template> so orphan table-cell content (`<tr>`, `<td>`,
+   * etc.) is tolerated by the parser.
    */
   private parseSingleRow(html: string): Element | null {
     const template = document.createElement("template");
-    template.innerHTML = html.trim();
-    const first = template.content.firstElementChild;
-    return first ?? null;
-  }
-
-  private findItemByKey(scope: Element, key: string): Element | null {
-    const escaped = cssEscape(key);
-    for (const attr of KEY_ATTRIBUTES) {
-      const el = scope.querySelector(`[${attr}="${escaped}"]`);
-      if (el) return el;
-    }
-    return null;
-  }
-
-  private indexOfChild(container: Element, child: Element): number {
-    let i = 0;
-    let cur = container.firstElementChild;
-    while (cur) {
-      if (cur === child) return i;
-      i++;
-      cur = cur.nextElementSibling;
-    }
-    return -1;
-  }
-
-  private firstKnownKey(ops: any[]): string | undefined {
-    for (const op of ops) {
-      if (!Array.isArray(op) || op.length < 2) continue;
-      const t = op[0];
-      if (t === "r" || t === "u" || t === "i") {
-        return typeof op[1] === "string" ? op[1] : undefined;
-      }
-      if (t === "o" && Array.isArray(op[1]) && op[1].length > 0) {
-        return typeof op[1][0] === "string" ? op[1][0] : undefined;
-      }
-      // For a/p ops there's no DOM-resident key in op[1], but the new
-      // items themselves carry `_k`. Sample the first to give
-      // findContainer something to walk to (rare cold-cache case;
-      // canApplyTargeted normally warms the cache via existing.d[0]
-      // before apply runs, so in practice the cache hit covers this).
-      if (t === "a" || t === "p") {
-        const items = Array.isArray(op[1]) ? op[1] : [op[1]];
-        for (const it of items) {
-          if (it && typeof it === "object" && it._k !== undefined) {
-            return String(it._k);
-          }
-        }
-      }
-    }
-    return undefined;
+    template.innerHTML = html;
+    const { firstElementChild, childElementCount, childNodes } = template.content;
+    if (childElementCount !== 1) return null;
+    return Array.from(childNodes).every((n) => n === firstElementChild || isBlank(n))
+      ? firstElementChild
+      : null;
   }
 
   private staticsContainKeyAttribute(statics: string[]): boolean {
@@ -731,7 +710,7 @@ export class RangeDomApplier {
     // Known limitation: cannot distinguish a real attribute from
     // `data-key=` appearing inside a quoted attribute value (e.g.
     // `title='see data-key=foo'`). Such cases would still match. False
-    // positives are safe — `findContainer` just fails to locate by key,
+    // positives are safe — no live row has the key,
     // canApplyTargeted falls back to full rebuild — but they cost a
     // render of wasted work. Real-world templates with `data-key` in
     // attribute values are vanishingly rare.
@@ -759,44 +738,12 @@ export class RangeDomApplier {
     return false;
   }
 
-  /**
-   * Whether the container's content is the range's rows and nothing else. The
-   * ops add rows at the container's start or end, and morphdom skips all of its
-   * children, so a heading, a footer or a second range beside the rows would end
-   * up in the wrong place or keep its old content. A range's rows are next to
-   * each other, so their number and the two ends tell.
-   */
-  private holdsOnlyRows(
-    container: Element,
-    items: any[],
-    rangeStructure: any
-  ): boolean {
-    if (container.childElementCount !== items.length) return false;
-    const { firstElementChild: first, lastElementChild: last } = container;
-    if (!first || !last) return false;
-    const isRow = (el: Element, item: any) =>
-      nodeKey(el) === this.extractItemKey(item, rangeStructure);
-    if (!isRow(first, items[0]) || !isRow(last, items[items.length - 1])) {
-      return false;
-    }
-    const isBlank = (n: Node | null) =>
-      !n || n.nodeType !== Node.TEXT_NODE || n.nodeValue!.trim() === "";
-    return isBlank(container.firstChild) && isBlank(container.lastChild);
-  }
-
   private extractItemKey(item: any, rangeStructure: any): string | undefined {
     if (!item || typeof item !== "object") return undefined;
     if (item._k !== undefined) return String(item._k);
     const idKey = rangeStructure?.m?.idKey;
     if (idKey && item[idKey] !== undefined) return String(item[idKey]);
     return undefined;
-  }
-
-  private lookupCurrentItem(rangePath: string, key: string): any {
-    // O(N) over range.d via the context callback (linear scan in
-    // livetemplate-client.ts). Bounded cost per `u` op: one walk per
-    // updated row per render. At N=10k that's ~50µs in JS — acceptable.
-    return this.ctx.itemLookup(rangePath, key);
   }
 
   private fireHookOnSubtree(root: Element, hookName: string): void {
