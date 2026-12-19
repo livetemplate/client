@@ -21,6 +21,8 @@ export interface TargetedRangeOp {
   ops: any[];
   statics: string[];
   idKey?: string;
+  /** The range as it is after the ops. */
+  range?: any;
 }
 
 export interface ResponseMetadata {

@@ -2,6 +2,8 @@ import type { TargetedRangeOp, TreeNode, UpdateResult } from "../types";
 import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
 import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
+import { decodeHtml } from "../utils/decode-html";
+import { rowLead, rowTrail } from "./row-space";
 import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
 
 /**
@@ -84,12 +86,15 @@ function isDiffOps(value: any): value is any[] {
   );
 }
 
-/** The key of a range's item, or undefined if it has none. */
+/**
+ * The key of a range's item, or undefined if it has none. A slot holds HTML
+ * (a&amp;b), and the key in an operation and on the page is the text (a&b).
+ */
 export function rangeItemKey(item: any, range: any): string | undefined {
   if (!item || typeof item !== "object") return undefined;
   if (item._k !== undefined) return String(item._k);
   const idKey = range?.m?.idKey;
-  return idKey && item[idKey] !== undefined ? String(item[idKey]) : undefined;
+  return idKey && item[idKey] !== undefined ? decodeHtml(String(item[idKey])) : undefined;
 }
 
 /**
@@ -186,19 +191,6 @@ function shouldFullReplace(existing: any, update: any): boolean {
 }
 
 /**
- * The HTML that stands for a range whose rows are updated in place. It keeps
- * the whitespace around the rows, so the text beside the range stays the same.
- */
-function rangePlaceholder(path: string, rowTag: string, range: any): string {
-  const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
-  if (range.d.length === 0) return row;
-  const statics: string[] = range.s;
-  const lead = /^\s*/.exec(statics[0])![0];
-  const trail = /\s*$/.exec(statics[statics.length - 1])![0];
-  return lead + row + trail;
-}
-
-/**
  * Handles tree state management and HTML reconstruction logic for LiveTemplate.
  */
 export class TreeRenderer {
@@ -237,11 +229,12 @@ export class TreeRenderer {
               ops: value,
               statics: existing.s,
               idKey: existing.m?.idKey,
+              range: existing,
             });
             // With its last row gone the range shows its {{else}}, if it has
             // one. Without a placeholder the caller renders the whole page.
             if (existing.d.length > 0 || !existing["else"]) {
-              placeholders.set(key, rangePlaceholder(key, rowTag, existing));
+              placeholders.set(key, this.rangePlaceholder(key, rowTag, existing));
             }
           } else {
             // Apply differential operations to a clone (defensive, fallback path)
@@ -294,6 +287,9 @@ export class TreeRenderer {
       if (!isDiffOps(value) || !isRangeNode(range)) continue;
       const rowTag = leadingTag(String(range.s[0]));
       const alone = slotFillsParent(this.treeState.s ?? [], Number(key));
+      // A list that now shows its {{else}} has no rows to update.
+      const removed = range.else ? value.filter((op) => op[0] === "r").length : -1;
+      if (removed === value.length && removed >= range.d.length) continue;
       if (
         rowTag !== undefined &&
         opts.canApplyTargeted(range, key, alone, (k, tag) => this.listsWith(k, tag))
@@ -302,6 +298,18 @@ export class TreeRenderer {
       }
     }
     return found;
+  }
+
+  /**
+   * The HTML that stands for a range whose rows are updated in place. It keeps
+   * the whitespace around the rows, so the text beside the range stays the same.
+   */
+  private rangePlaceholder(path: string, rowTag: string, range: any): string {
+    const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
+    const last = range.d.length - 1;
+    if (last < 0) return row;
+    const render = () => this.renderRangeItem(range.d[last], last, range.s, path);
+    return rowLead(range.s) + row + rowTrail(range.s, render);
   }
 
   private listsWith(key: string, tag: string): KeyedList[] {
@@ -389,6 +397,8 @@ export class TreeRenderer {
     }
 
     const merged: any = { ...existing };
+    // New rows come with the slot of their key, or have none.
+    if (Array.isArray(update.d)) delete merged.m;
 
     for (const [key, value] of Object.entries(update)) {
       const fieldPath = currentPath ? `${currentPath}.${key}` : key;
@@ -529,8 +539,8 @@ export class TreeRenderer {
             rangeStructure.s = operation[2];
           }
           currentItems.push(...itemsToAdd);
-          // A range that began empty learns its key from its first items.
-          if (operation[3]?.idKey && !rangeStructure.m) {
+          // An empty range learns its key from its first items.
+          if (operation[3]?.idKey) {
             rangeStructure.m = operation[3];
           }
           if (
@@ -1021,8 +1031,7 @@ export class TreeRenderer {
       return null;
     }
 
-    const keyPosStr = this.rangeIdKeys[statePath];
-    return item[keyPosStr] || null;
+    return rangeItemKey(item, { m: { idKey: this.rangeIdKeys[statePath] } }) || null;
   }
 
   private findItemIndexByKey(

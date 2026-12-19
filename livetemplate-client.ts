@@ -45,7 +45,7 @@ import {
 } from "./attribute-registry";
 import { registerBuiltinHandlers } from "./dom/builtin-handlers";
 import { reportUnclaimedAttributes } from "./attribute-census";
-import { TreeRenderer } from "./state/tree-renderer";
+import { TreeRenderer, rangeItemKey } from "./state/tree-renderer";
 import {
   RangeDomApplier,
   RANGE_PLACEHOLDER_ATTR,
@@ -329,17 +329,8 @@ export class LiveTemplateClient {
         // Revisit if profiling shows this on the hot path.
         const range = this.treeRenderer.getTreeState()[rangePath];
         if (!range || !Array.isArray(range.d)) return null;
-        const idKey = range.m?.idKey;
         for (const item of range.d) {
-          if (!item || typeof item !== "object") continue;
-          if (item._k === key) return item;
-          if (
-            idKey &&
-            item[idKey] !== undefined &&
-            String(item[idKey]) === key
-          ) {
-            return item;
-          }
+          if (rangeItemKey(item, range) === key) return item;
         }
         return null;
       },

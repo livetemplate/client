@@ -15,8 +15,6 @@ export class FocusManager {
   private lastFocusedElement: HTMLElement | null = null;
   private lastFocusedSelectionStart: number | null = null;
   private lastFocusedSelectionEnd: number | null = null;
-  /** The user left the last focused element. Disabling it fires no blur event. */
-  private leftLastFocused = false;
   /** What had focus right before the morph, and the caret in editable text. */
   private beforeMorph: { el: HTMLElement; caret: CaretPosition | null } | null = null;
 
@@ -39,7 +37,6 @@ export class FocusManager {
     this.lastFocusedElement = null;
     this.lastFocusedSelectionStart = null;
     this.lastFocusedSelectionEnd = null;
-    this.leftLastFocused = false;
     this.beforeMorph = null;
   }
 
@@ -74,7 +71,6 @@ export class FocusManager {
 
       if (this.isTextualInput(target) || target instanceof HTMLSelectElement) {
         this.lastFocusedElement = target;
-        this.leftLastFocused = false;
         this.logger.debug(
           "[Focus] Tracked focus on:",
           target.tagName,
@@ -92,7 +88,6 @@ export class FocusManager {
       const target = event.target as HTMLElement;
       if (!target || !this.wrapperElement?.contains(target)) return;
 
-      if (target === this.lastFocusedElement) this.leftLastFocused = true;
       if (this.isTextualInput(target) && target === this.lastFocusedElement) {
         this.lastFocusedSelectionStart = target.selectionStart;
         this.lastFocusedSelectionEnd = target.selectionEnd;
@@ -124,15 +119,11 @@ export class FocusManager {
   /**
    * Remember the focused element and its caret right before a morph. A morph
    * can move the element to a new position, which blurs it without a blur
-   * event, so the caret saved at focus time would be stale. A field that the
-   * user left does not get focus back.
+   * event, so the caret saved at focus time would be stale.
    */
   rememberFocus(): void {
     this.beforeMorph = null;
     const el = document.activeElement as HTMLElement | null;
-    if (this.leftLastFocused && el !== this.lastFocusedElement) {
-      this.lastFocusedElement = null;
-    }
     if (!el || !this.wrapperElement?.contains(el)) return;
     this.beforeMorph = { el, caret: el.isContentEditable ? this.caret() : null };
     if (this.isTextualInput(el)) {
@@ -155,39 +146,35 @@ export class FocusManager {
   }
 
   /**
-   * Give focus back to the element that had it before the morph, if it is still
-   * on the page. Returns false if there is none. Focus that a hook set during
-   * the morph stays where the hook put it.
+   * Give focus back to the element that had it before the morph, such as a
+   * button, unless a hook set focus during the morph.
    */
-  private refocus(): boolean {
-    const before = this.beforeMorph;
-    this.beforeMorph = null;
-    if (!before || !this.wrapperElement?.contains(before.el)) return false;
-    const { el, caret } = before;
+  private refocus(before: { el: HTMLElement; caret: CaretPosition | null } | null): void {
+    if (!before || !this.wrapperElement?.contains(before.el)) return;
     const active = document.activeElement;
-    if (active && active !== document.body) return true;
-    // The focus listener overwrites these.
-    const start = this.lastFocusedSelectionStart;
-    const end = this.lastFocusedSelectionEnd;
+    if (active && active !== document.body) return;
+    const { el, caret } = before;
     el.focus({ preventScroll: true });
-    if (this.isTextualInput(el) && start !== null && end !== null) {
-      el.setSelectionRange(start, end);
-    } else if (caret && el.contains(caret.anchor) && el.contains(caret.focus)) {
-      const length = (n: Node) => n.nodeValue?.length ?? n.childNodes.length;
-      document
-        .getSelection()
-        ?.setBaseAndExtent(
-          caret.anchor,
-          Math.min(caret.anchorOffset, length(caret.anchor)),
-          caret.focus,
-          Math.min(caret.focusOffset, length(caret.focus))
-        );
-    }
-    return true;
+    if (!caret || !el.contains(caret.anchor) || !el.contains(caret.focus)) return;
+    const length = (n: Node) => n.nodeValue?.length ?? n.childNodes.length;
+    document
+      .getSelection()
+      ?.setBaseAndExtent(
+        caret.anchor,
+        Math.min(caret.anchorOffset, length(caret.anchor)),
+        caret.focus,
+        Math.min(caret.focusOffset, length(caret.focus))
+      );
   }
 
+  /**
+   * Give focus back after a morph. The last text field or select that was used
+   * comes first, also when the user went on to click a button. If there is none,
+   * the element that had focus gets it back.
+   */
   restoreFocusedElement(): void {
-    if (this.refocus()) return;
+    const before = this.beforeMorph;
+    this.beforeMorph = null;
     this.logger.debug(
       "[Focus] restoreFocusedElement - lastFocusedElement:",
       this.lastFocusedElement?.tagName,
@@ -196,33 +183,31 @@ export class FocusManager {
     );
 
     if (!this.lastFocusedElement || !this.wrapperElement) {
-      this.logger.debug("[Focus] No element to restore");
+      this.logger.debug("[Focus] No field to restore");
+      this.refocus(before);
       return;
     }
 
-    // A name or a key can be on the page more than once, so look the element up
-    // only when the one that had focus is gone.
-    let element: HTMLElement | null = this.wrapperElement.contains(
-      this.lastFocusedElement
-    )
-      ? this.lastFocusedElement
-      : null;
-    const selector = element ? null : this.getElementSelector(this.lastFocusedElement);
+    const selector = this.getElementSelector(this.lastFocusedElement);
     this.logger.debug("[Focus] Selector for last focused:", selector);
 
-    if (!element && !selector) {
+    if (!selector && before?.el !== this.lastFocusedElement) {
       this.logger.debug("[Focus] Could not generate selector");
       return;
     }
 
-    if (!selector) {
-      this.logger.debug("[Focus] Last focused element is still on the page");
-    } else if (selector.startsWith("data-focus-index-")) {
+    let element: HTMLElement | null = null;
+
+    // A name or a key can be on the page more than once, so look the field up
+    // only when it is gone itself.
+    if (this.wrapperElement.contains(this.lastFocusedElement)) {
+      element = this.lastFocusedElement;
+    } else if (selector?.startsWith("data-focus-index-")) {
       this.updateFocusableElements();
       const index = parseInt(selector.replace("data-focus-index-", ""), 10);
       element = this.focusableElements[index] || null;
       this.logger.debug("[Focus] Found by index:", index, element?.tagName);
-    } else {
+    } else if (selector) {
       element = this.wrapperElement.querySelector(selector);
       this.logger.debug(
         "[Focus] Found by selector:",

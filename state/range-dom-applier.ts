@@ -5,6 +5,8 @@ import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
 import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
+import { decodeHtml } from "../utils/decode-html";
+import { rowLead, rowTrail } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
 import { rangeItemKey, type ListsWith } from "./tree-renderer";
 
@@ -77,8 +79,6 @@ interface LiveRange {
   alone: boolean;
   /** Built on the first lookup; the first row wins a shared key. */
   byKey?: Map<string, Element>;
-  /** Rows came, went or moved, so the whitespace between them has to be set. */
-  rearranged?: boolean;
   /** The node before the range, known once its last row is gone. */
   before?: ChildNode | null;
 }
@@ -368,6 +368,7 @@ export class RangeDomApplier {
       return null;
     }
 
+    const was = range.rows;
     for (const [i, op] of ops.entries()) {
       if (!Array.isArray(op) || op.length < 1) continue;
       const opType = op[0];
@@ -422,7 +423,7 @@ export class RangeDomApplier {
       }
     }
 
-    if (range.rearranged) this.spaceRows(range, statics);
+    if (range.rows !== was) this.spaceRows(range, was, targetedOp);
 
     // Observability hook: increment a global counter so E2E tests can
     // assert the targeted-apply path was actually taken (vs silently
@@ -722,32 +723,64 @@ export class RangeDomApplier {
   private setRows(range: LiveRange, rows: Element[]): void {
     range.rows = rows;
     range.byKey = undefined;
-    range.rearranged = true;
   }
 
   /**
-   * Put between the rows what the template puts there: the whitespace that ends
-   * one row and the whitespace that starts the next. Inline rows run together
-   * without it. The main morph takes care of both ends of the range.
+   * Put between the rows what the template puts there: the end of one row and
+   * the start of the next. Inline rows run together without it. The main morph
+   * takes care of both ends of the range.
    */
-  private spaceRows({ container, rows }: LiveRange, statics: string[]): void {
-    const gap =
-      /\s*$/.exec(statics[statics.length - 1])![0] + /^\s*/.exec(statics[0])![0];
-    if (gap === "") return;
-    for (let i = 1; i < rows.length; i++) {
+  private spaceRows(
+    { container, rows }: LiveRange,
+    was: Element[],
+    { range, statics, rangePath, ops }: TargetedRangeOp
+  ): void {
+    // A single op leaves the rows at both ends, and what is between them, alone.
+    let start = 0;
+    let end = 0;
+    if (ops.length === 1) {
+      const most = Math.min(rows.length, was.length);
+      while (start < most && rows[start] === was[start]) start++;
+      while (
+        end < most - start &&
+        rows[rows.length - 1 - end] === was[was.length - 1 - end]
+      ) {
+        end++;
+      }
+    }
+
+    const lead = rowLead(statics);
+    let items: Map<string | undefined, number> | undefined;
+    let sameForAll = true;
+    const gapAfter = (row: Element): string => {
+      const trail = rowTrail(statics, () => {
+        sameForAll = false;
+        items ??= new Map(range?.d.map((item: any, i: number) => [rangeItemKey(item, range), i]));
+        const i = items.get(this.keyOf(row) ?? undefined);
+        return i === undefined ? "" : this.ctx.renderItem(range.d[i], i, statics, rangePath);
+      });
+      return decodeHtml(trail + lead);
+    };
+    let gap = "";
+    for (let i = Math.max(start, 1); i < rows.length && i <= rows.length - end; i++) {
       const row = rows[i];
+      if (!gap || !sameForAll) gap = gapAfter(rows[i - 1]);
+      if (!gap && sameForAll) return;
       let space: ChildNode | undefined;
       let n = rows[i - 1].nextSibling;
       while (n && n !== row) {
         const next: ChildNode | null = n.nextSibling;
         if (n.nodeType === Node.TEXT_NODE) {
-          if (space) n.remove();
+          if (space || !gap) n.remove();
           else space = n;
         }
         n = next;
       }
-      if (!space) container.insertBefore(document.createTextNode(gap), row);
-      else if (space.nodeValue !== gap) space.nodeValue = gap;
+      if (!space) {
+        if (gap) container.insertBefore(document.createTextNode(gap), row);
+      } else if (space.nodeValue !== gap) {
+        space.nodeValue = gap;
+      }
     }
   }
 
