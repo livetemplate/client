@@ -10,8 +10,6 @@ export interface Frame {
   live: Element;
   /** The first and last live row of each range here, by placeholder. */
   rows: Map<Node, { first: ChildNode; last: ChildNode }>;
-  /** Its rows are all it has, so there is nothing beside them to update. */
-  rowsOnly: boolean;
 }
 
 export type Frames = Map<Node, Frame>;
@@ -40,7 +38,8 @@ function needsALook(n: ChildNode): boolean {
  *
  * Because each morphdom run sees only its own pair, an element with a key that
  * moves from one to another would be made anew and lose what the user typed.
- * Such an update is compared in full.
+ * Such an update is compared in full, and so is one with the same key twice in
+ * what changes: morphdom needs a key to name one element.
  */
 export function planFrames(
   wrapper: Element,
@@ -51,11 +50,10 @@ export function planFrames(
   const pairs = new Map<Node, ChildNode>();
   const same = new Set<Node>();
   const unpaired = new Map<Frame, ChildNode[]>();
-  const owners = new Map<string, Set<ChildNode>>();
+  const owners = new Map<string, ChildNode>();
   const rebuilt: ChildNode[] = [];
 
   for (const [to, frame] of frames) {
-    if (frame.rowsOnly) continue;
     const live = splitLive(frame, frames);
     const wanted = splitRebuilt(to, frame, frames);
     if (live.fixed.length !== wanted.fixed.length) return undefined;
@@ -90,16 +88,18 @@ export function planFrames(
     unpaired.set(frame, gone);
     for (const n of changed) {
       for (const key of keysIn(n, options)) {
-        let of = owners.get(key);
-        if (!of) owners.set(key, (of = new Set()));
-        of.add(n);
+        if (owners.has(key)) return undefined;
+        owners.set(key, n);
       }
     }
   }
+  const wantedKeys = new Set<string>();
   for (const to of rebuilt) {
     for (const key of keysIn(to, options)) {
-      const of = owners.get(key);
-      if (of && !of.has(pairs.get(to)!)) return undefined;
+      if (wantedKeys.has(key)) return undefined;
+      wantedKeys.add(key);
+      const owner = owners.get(key);
+      if (owner && owner !== pairs.get(to)) return undefined;
     }
   }
 
@@ -215,7 +215,6 @@ function discard(node: ChildNode, options: any): void {
 }
 
 function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
-  if (frame.rowsOnly) return;
   const { frames, pairs, same, unpaired, options } = plan;
   for (const n of unpaired.get(frame) ?? []) discard(n, options);
   let before: ChildNode | null = null;

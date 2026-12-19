@@ -105,13 +105,14 @@ interface Page {
   hits(): number;
 }
 
-const html = (el: Element) => el.innerHTML.replace(/>\s+</g, "><").trim();
+const html = (el: Element) => el.innerHTML; // whitespace counts too
 
 function open(first: any): Page {
   document.body.innerHTML = `<div data-lvt-id="w"></div>`;
   (window as any).__lvtTargetedHits = 0;
   const wrapper = document.body.firstElementChild as HTMLElement;
   const client = new LiveTemplateClient();
+  (client as any).focusManager.attach(wrapper); // connect() does this
   const state = new TreeRenderer(createLogger({ level: "silent" }));
   const want = document.createElement("div");
   const update = (u: any) => {
@@ -238,10 +239,11 @@ describe("a keyed range updated in place", () => {
       "1": range("a", "b"),
     });
     page.update({ "1": append("c") });
+    expect(page.hits()).toBe(1);
     const main = page.wrapper.lastElementChild!;
     main.append(main.firstElementChild!); // the page reorders its own list first
     page.update({ "1": [["o", ["b", "c", "a"]]] });
-    expect(page.hits()).toBe(0);
+    expect(page.hits()).toBe(1);
   });
 
   it("renders the page in full when a row is more than one element", () => {
@@ -710,16 +712,210 @@ describe("rows that need care", () => {
     page.update({ "0": append("d") });
     expect(page.hits()).toBe(1);
   });
+
+  it("does not defer a forced update in a row while a datalist input has focus", () => {
+    const page = open({
+      s: ['<input list="l"><datalist id="l"><option value="q"></datalist><ul>', "</ul>"],
+      "0": { ...range("a", "b"), s: ['<li data-key="', '">', "</li>"] },
+    });
+    page.wrapper.querySelector("input")!.focus();
+    const forced = { s: ["<b data-lvt-force-update>", "</b>"], "0": "new" };
+    expect(() => page.update({ "0": [["u", "a", { "1": forced }]] })).toThrow(); // the mark is taken off
+    expect(page.hits()).toBe(1);
+    expect(row(page, "a").innerHTML).toBe("<b>new</b>");
+  });
+});
+
+describe("the whitespace between rows", () => {
+  const spaced: Record<string, string[]> = {
+    "after each row": ['<b data-key="', '">', "</b> "],
+    "before each row": [' <b data-key="', '">', "</b>"],
+    "on both sides": ['\n  <b data-key="', '">', "</b>\n"],
+  };
+  const ops: Record<string, any[]> = {
+    "adds a row at the end": append("n"),
+    "adds a row at the start": prepend("n"),
+    "adds two rows in the middle": [["i", "a", [item("n"), item("m")]]],
+    "removes the first row": [["r", "a"]],
+    "removes a row in the middle": [["r", "b"]],
+    "removes the last row": [["r", "c"]],
+    "reorders the rows": [["o", ["c", "a", "b"]]],
+    "replaces every row": [["r", "a"], ["r", "b"], ["r", "c"], ["a", [item("n"), item("m")]]],
+    "empties the list": [["r", "a"], ["r", "b"], ["r", "c"]],
+  };
+  const around = { alone: ["<div>\n", "\n</div>"], beside: ["<div>\n<i>x</i> ", " <i>y</i>\n</div>"] };
+  const all = Object.keys(spaced).flatMap((space) =>
+    Object.keys(ops).flatMap((op) => Object.keys(around).map((where) => [space, op, where]))
+  );
+
+  it.each(all)("%s: is right when an update %s, %s", (space, op, where) => {
+    const page = open({
+      s: around[where as keyof typeof around],
+      "0": { ...range("a", "b", "c"), s: spaced[space] },
+    });
+    page.update({ "0": ops[op] });
+    expect(page.hits()).toBe(1);
+    page.update({ "0": append("z") });
+  });
+});
+
+describe("lists with the same keys", () => {
+  const twins = (s: string[]) => ({ s, "0": range("a", "b"), "1": range("a", "b") });
+  const keysOf = (els: ArrayLike<Element>) => Array.from(els, (el) => el.getAttribute("data-key"));
+
+  it.each([
+    ["in two containers", ["<nav>", "</nav><main>", "</main>"]],
+    ["in one container", ["<main>", "<hr>", "</main>"]],
+    ["next to each other", ["<main>", "", "</main>"]],
+  ])("updates only the one the server names, %s", (_name, statics) => {
+    for (const slot of ["0", "1"]) {
+      const page = open(twins(statics));
+      const before = Array.from(page.wrapper.querySelectorAll("p"));
+      page.update({ [slot]: [["u", "b", { "1": "new" }]] });
+      page.update({ [slot]: append("c") });
+      page.update({ [slot]: [["r", "a"]] });
+      expect(page.hits()).toBe(3);
+      const gone = before[slot === "0" ? 0 : 2];
+      expect(before.filter((el) => !el.isConnected)).toEqual([gone]);
+    }
+  });
+
+  it("updates both in one update", () => {
+    const page = open(twins(["<nav>", "</nav><main>", "</main>"]));
+    page.update({ "0": append("c"), "1": [["o", ["b", "a"]]] });
+    expect(page.hits()).toBe(2);
+    expect(keysOf(page.wrapper.lastElementChild!.children)).toEqual(["b", "a"]);
+  });
+
+  it("counts a list inside a row and one that shows in an else", () => {
+    const page = open({
+      s: ["", "", "<main>", "</main>"],
+      "0": { s: ['<div data-key="', '">', "</div>"], d: [{ "0": "r", "1": range("a", "b") }], m: { idKey: "0" } },
+      "1": { ...range(), else: { s: ["<nav>", "</nav>"], "0": range("a", "b") } },
+      "2": range("a", "b"),
+    });
+    page.update({ "2": append("c") });
+    expect(page.hits()).toBe(1);
+  });
+
+  it("leaves no old row behind when something before both lists goes", () => {
+    const page = open({
+      s: ["<main>", "", "<hr>", "</main>"],
+      "0": { s: ["<section><p>s</p></section>"] },
+      "1": range("a", "b"),
+      "2": range("a", "b"),
+    });
+    const before = Array.from(page.wrapper.querySelectorAll("[data-key]"));
+    page.update({ "0": { s: ["<i>x</i>"] } });
+    expect(Array.from(page.wrapper.querySelectorAll("[data-key]"))).toEqual(before);
+  });
+
+  it("keeps a button that has its row's key in its row when another row goes", () => {
+    const page = open({
+      s: ["<i>", "</i><main>", "</main>"],
+      "0": "1",
+      "1": {
+        ...range("a", "b", "c"),
+        s: ['<div data-key="', '"><button data-key="', '">x</button></div>'],
+      },
+    });
+    const button = page.wrapper.querySelectorAll("button")[1];
+    const div = button.parentElement;
+    // Two keyed elements per row, so this one is compared in full.
+    page.update({ s: ["<i>", "</i><main>", "</main>"], "0": "2", "1": {
+      ...range("b", "c"),
+      s: ['<div data-key="', '"><button data-key="', '">x</button></div>'],
+    } });
+    expect(button.parentElement).toBe(div);
+    expect(button.isConnected).toBe(true);
+  });
+
+  it("compares in full when an element that is in no list has the key", () => {
+    const page = open(twins(['<p data-key="a">other</p><nav>', "</nav><main>", "</main>"]));
+    page.update({ "1": append("c") });
+    expect(page.hits()).toBe(0);
+  });
+});
+
+describe("focus after an update", () => {
+  const fields = (...keys: string[]) => ({
+    ...range(...keys),
+    s: ['<p data-key="', '"><input name="qty"><button>', "</button><em contenteditable>text</em></p>"],
+  });
+  // A keyed element that changes parents needs the full comparison, which can
+  // move the rows.
+  const moves = {
+    first: { s: ['<section><b data-key="K">1</b></section>'] },
+    then: { s: ['<b data-key="K">1</b>'] },
+  };
+
+  it.each(["input", "button"])("stays on the same %s when its row moves", (tag) => {
+    const page = open({
+      s: ["<main>", "", "</main>"],
+      "0": moves.first,
+      "1": fields("a", "b", "c"),
+    });
+    const el = row(page, "b").querySelector(tag) as HTMLElement;
+    el.focus();
+    page.update({ "0": moves.then, "1": [["r", "a"]] });
+    page.update({ "0": moves.first, "1": [["o", ["c", "b"]]] });
+    expect(el.isConnected).toBe(true);
+    expect(document.activeElement).toBe(el);
+  });
+
+  it("stays in the row where it was when every row has a field with the same name", () => {
+    const page = open({ s: ["<i>", "</i><main>", "</main>"], "0": "1", "1": fields("a", "b") });
+    const input = row(page, "b").querySelector("input")!;
+    input.value = "typed";
+    input.focus();
+    input.setSelectionRange(2, 3);
+    page.update({ "0": "2" });
+    page.update({ "1": append("c") });
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 3]);
+  });
+
+  it("stays on a button that was used after a field", () => {
+    const page = open({ s: ["<i>", "</i><main>", "</main>"], "0": "1", "1": fields("a") });
+    row(page, "a").querySelector("input")!.focus();
+    const button = row(page, "a").querySelector("button")!;
+    button.focus();
+    page.update({ "0": "2" });
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("does not go back to a field that the user left", () => {
+    const page = open({ s: ["<i>", "</i><main>", "</main>"], "0": "1", "1": fields("a") });
+    const input = row(page, "a").querySelector("input")!;
+    input.focus();
+    input.blur();
+    page.update({ "0": "2" });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("stays where a hook put it during the update", () => {
+    const page = open({ s: ["<main>", "", "</main>"], "0": fields("a"), "1": "" });
+    row(page, "a").querySelector("button")!.focus();
+    page.update({ "1": { s: ['<button id="new" lvt-mounted="this.focus()">n</button>'] } });
+    expect(document.activeElement!.id).toBe("new");
+  });
 });
 
 describe("random updates", () => {
-  // A small generator with a fixed seed, so a failure repeats.
+  // A generator with a fixed seed (mulberry32), so a failure repeats.
   function random(seed: number) {
     return (n: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return Math.floor((seed / 2147483648) * n);
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
     };
   }
+  const rows = [
+    ['<p tabindex="-1" data-key="', '">', "</p>"],
+    ['\n  <p tabindex="-1" data-key="', '">', "</p>\n"],
+    ['<p tabindex="-1" data-key="', '">', "</p> "],
+  ];
   const layouts: string[][] = [
     ["<ul>", "</ul><ul>", "</ul><i>", "</i>", ""],
     ["<main>", "", "<i>", "</i>", "</main>"],
@@ -752,15 +948,19 @@ describe("random updates", () => {
     const pick = random(seed + 1);
     let next = 0;
     const fresh = () => `k${next++}`;
+    // In some pages both lists have the same keys, so far as they stay the same.
+    const twins = pick(4) === 0;
     const keys = [[fresh(), fresh()], [fresh()]];
+    if (twins) keys[1] = [...keys[0]];
+    const list = (r: number) => ({ ...range(...keys[r]), s: rows[pick(rows.length)] });
     const order = orders[pick(orders.length)];
     // Each slot has its own keys: a key is on the page once.
     const other = (name: string) => ({
       s: [beside[pick(beside.length)].replace(/"x/g, `"x${name}`)],
     });
     const parts: any = {
-      "0": range(...keys[0]),
-      "1": range(...keys[1]),
+      "0": list(0),
+      "1": list(1),
       "2": other("2"),
       "3": other("3"),
     };
@@ -785,7 +985,7 @@ describe("random updates", () => {
             case 0:
               if (now.length === 1) break; // an empty range gets no more ops here
               ops.push(["r", k]);
-              lost[r].push(k);
+              if (!twins) lost[r].push(k);
               now.splice(at, 1);
               break;
             case 1:
@@ -813,7 +1013,11 @@ describe("random updates", () => {
       for (const name of ["2", "3"]) {
         if (pick(3) === 0) u[slot(name)] = other(name);
       }
+      const focusable = page.wrapper.querySelectorAll<HTMLElement>("[tabindex]");
+      const focused = focusable[pick(focusable.length)];
+      focused?.focus();
       if (Object.keys(u).length) page.update(u);
+      if (focused?.isConnected) expect(document.activeElement).toBe(focused);
       hits = page.hits();
     }
     expect(hits).toBeGreaterThan(0);

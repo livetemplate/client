@@ -16,14 +16,25 @@ import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
  * <tbody> it adds to a table, for example).
  *
  * `alone` is true when the template puts nothing but the range in its parent.
+ * `listsWith` gives the page's lists, as it shows them now, that have a row with
+ * this key and tag, in page order.
  */
 export interface ApplyUpdateOptions {
   canApplyTargeted?: (
     rangeStructure: any,
     rangePath: string,
-    alone: boolean
+    alone: boolean,
+    listsWith: ListsWith
   ) => boolean;
 }
+
+/** A list in the tree, with the keys of its rows. */
+export interface KeyedList {
+  range: any;
+  keys: Array<string | undefined>;
+}
+
+export type ListsWith = (key: string, tag: string) => KeyedList[];
 
 interface RangeStateEntry {
   items: any[];
@@ -61,6 +72,24 @@ function isRangeNode(node: any): boolean {
     Array.isArray(node.d) &&
     Array.isArray(node.s)
   );
+}
+
+/** Whether an update value is a list of range operations. */
+function isDiffOps(value: any): value is any[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    Array.isArray(value[0]) &&
+    typeof value[0][0] === "string"
+  );
+}
+
+/** The key of a range's item, or undefined if it has none. */
+export function rangeItemKey(item: any, range: any): string | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  if (item._k !== undefined) return String(item._k);
+  const idKey = range?.m?.idKey;
+  return idKey && item[idKey] !== undefined ? String(item[idKey]) : undefined;
 }
 
 /**
@@ -189,35 +218,16 @@ export class TreeRenderer {
     let changed = false;
     const targetedOps: TargetedRangeOp[] = [];
     const placeholders = new Map<string, string>();
+    const inPlace = this.rangesToUpdateInPlace(update, opts);
 
     for (const [key, value] of Object.entries(update)) {
-      const isDifferentialOps =
-        Array.isArray(value) &&
-        value.length > 0 &&
-        Array.isArray(value[0]) &&
-        typeof value[0][0] === "string";
-
-      if (isDifferentialOps) {
+      if (isDiffOps(value)) {
         // Check if there's an existing range structure to apply operations to
         const existing = this.treeState[key];
-        const existingIsRange =
-          existing &&
-          typeof existing === "object" &&
-          !Array.isArray(existing) &&
-          Array.isArray(existing.d) &&
-          Array.isArray(existing.s);
 
-        if (existingIsRange) {
-          const rowTag = leadingTag(String(existing.s[0]));
-          const targetedEligible =
-            rowTag !== undefined &&
-            update.s === undefined &&
-            opts?.canApplyTargeted?.(
-              existing,
-              key,
-              slotFillsParent(this.treeState.s ?? [], Number(key))
-            ) === true;
-          if (targetedEligible) {
+        if (isRangeNode(existing)) {
+          const rowTag = inPlace.get(key);
+          if (rowTag !== undefined) {
             // Mutate in place — applyDifferentialOpsToRange uses splice/push/unshift
             // on existing.d, so no fresh array is created and treeState[key]
             // remains the same object reference (now with updated contents).
@@ -267,6 +277,55 @@ export class TreeRenderer {
       result.targetedOps = targetedOps;
     }
     return result;
+  }
+
+  /**
+   * The ranges whose live rows are known, with their row tag. Decided for all of
+   * them before the first one changes, while the tree matches the page.
+   */
+  private rangesToUpdateInPlace(
+    update: TreeNode,
+    opts?: ApplyUpdateOptions
+  ): Map<string, string> {
+    const found = new Map<string, string>();
+    if (!opts?.canApplyTargeted || update.s !== undefined) return found;
+    for (const [key, value] of Object.entries(update)) {
+      const range = this.treeState[key];
+      if (!isDiffOps(value) || !isRangeNode(range)) continue;
+      const rowTag = leadingTag(String(range.s[0]));
+      const alone = slotFillsParent(this.treeState.s ?? [], Number(key));
+      if (
+        rowTag !== undefined &&
+        opts.canApplyTargeted(range, key, alone, (k, tag) => this.listsWith(k, tag))
+      ) {
+        found.set(key, rowTag);
+      }
+    }
+    return found;
+  }
+
+  private listsWith(key: string, tag: string): KeyedList[] {
+    const lists: KeyedList[] = [];
+    const visit = (node: any): void => {
+      if (!node || typeof node !== "object" || Array.isArray(node)) return;
+      if (!isRangeNode(node)) {
+        // Integer keys come in ascending order, which is the page's order.
+        for (const slot of Object.keys(node)) {
+          if (/^\d+$/.test(slot)) visit(node[slot]);
+        }
+        return;
+      }
+      if (node.d.length === 0) visit(node.else);
+      const isTag = leadingTag(String(node.s[0]))?.toLowerCase() === tag;
+      for (const item of node.d) {
+        if (isTag && rangeItemKey(item, node) === key) {
+          lists.push({ range: node, keys: node.d.map((i: any) => rangeItemKey(i, node)) });
+        }
+        visit(item);
+      }
+    };
+    visit(this.treeState);
+    return lists;
   }
 
   reset(): void {
@@ -335,11 +394,7 @@ export class TreeRenderer {
       const fieldPath = currentPath ? `${currentPath}.${key}` : key;
 
       // Check if value is a differential operations array
-      const isDifferentialOps =
-        Array.isArray(value) &&
-        value.length > 0 &&
-        Array.isArray(value[0]) &&
-        typeof value[0][0] === "string";
+      const isDifferentialOps = isDiffOps(value);
 
       // Check if existing value is a range structure
       const existingIsRange =

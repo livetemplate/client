@@ -7,9 +7,9 @@ export const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(", 
  * Warns for each key that two or more descendants of `root` share: one warning
  * per key per call, so a duplicate that stays on the page warns on every patch.
  *
- * morphdom indexes the keyed elements of the whole patch root by key, so a
- * later element overwrites an earlier one and the earlier one can be left on
- * the page. The cost grows with the number of keyed elements, so callers run
+ * The page stays right, because a repeated key is scoped by its place (see
+ * scopeRepeatedKeys), but an element that moves to another parent is then made
+ * anew, and focus and typed text in it are lost. The cost grows with the number of keyed elements, so callers run
  * this only in debug mode.
  */
 export function warnDuplicateKeys(root: Element, logger: Logger): void {
@@ -27,7 +27,7 @@ export function warnDuplicateKeys(root: Element, logger: Logger): void {
     if (tags.length < 2) return;
     logger.warn(
       `Duplicate key "${key}" on ${tags.length} elements (${tags.join(", ")}). ` +
-        `Each data-key / data-lvt-key must be unique, or a patch can leave a stale element on the page.`
+        `Each data-key / data-lvt-key should be unique, or an element that moves can lose its state.`
     );
   });
 }

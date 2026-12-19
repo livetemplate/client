@@ -9,6 +9,7 @@ import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { nodeKey } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
+import { scopeRepeatedKeys } from "./utils/repeated-keys";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -1931,7 +1932,7 @@ export class LiveTemplateClient {
     // mutation (skipping the full HTML rebuild + morphdom diff for that
     // subtree).
     const result = this.treeRenderer.applyUpdate(update, {
-      canApplyTargeted: (rangeStructure, rangePath, alone) => {
+      canApplyTargeted: (rangeStructure, rangePath, alone, listsWith) => {
         // An in-place update touches only the rows it names, so it can't show
         // what an earlier, deferred update changed.
         if (domBehindState) return false;
@@ -1939,7 +1940,8 @@ export class LiveTemplateClient {
           element,
           rangeStructure,
           rangePath,
-          alone
+          alone,
+          listsWith
         );
         return r.ok;
       },
@@ -2076,7 +2078,7 @@ export class LiveTemplateClient {
     if (
       activeEl instanceof HTMLInputElement &&
       activeEl.list instanceof HTMLDataListElement &&
-      !tempWrapper.querySelector("[data-lvt-force-update]")
+      !this.forcesUpdate(tempWrapper, result)
     ) {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
       this.domBehindState = true;
@@ -2097,12 +2099,17 @@ export class LiveTemplateClient {
     // the row's data-key, so a row's controls rarely share one. The main
     // morph counts again after them.
     let controlCounts = countControlKeys(element, tempWrapper);
+    let scopedKeys = new Map<Node, string>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
+      // Not for morphdom: called before it compares these two trees.
+      scopeKeys: (from: Element, to: Element) => {
+        scopedKeys = scopeRepeatedKeys(from, to);
+      },
       getNodeKey: (node: any) => {
         // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          const key = nodeKey(node);
+          const key = scopedKeys.get(node) ?? nodeKey(node);
           if (key) return key;
           const control = controlKey(node);
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
@@ -2505,6 +2512,7 @@ export class LiveTemplateClient {
     try {
       const morphAll = () => {
         controlCounts = countControlKeys(element, tempWrapper);
+        morphdomOptions.scopeKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
         morphdom(element, tempWrapper, morphdomOptions);
       };
@@ -2596,6 +2604,16 @@ export class LiveTemplateClient {
    * @param element - Element with lifecycle hook attribute
    * @param hookName - Name of the lifecycle hook attribute (e.g., 'lvt-mounted')
    */
+  private forcesUpdate(tempWrapper: Element, result: UpdateResult): boolean {
+    const selector = "[data-lvt-force-update]";
+    if (tempWrapper.querySelector(selector)) return true;
+    // The rows that are updated in place are not in tempWrapper.
+    if (!result.targetedOps?.length) return false;
+    const page = document.createElement("template");
+    page.innerHTML = this.treeRenderer.renderState();
+    return page.content.querySelector(selector) !== null;
+  }
+
   private executeLifecycleHook(element: Element, hookName: string): void {
     const hookValue = element.getAttribute(hookName);
     if (!hookValue) {
