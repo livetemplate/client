@@ -25,7 +25,7 @@ const NEEDS_A_LOOK = "[data-lvt-force-update],[lvt-guard],input,textarea,select"
 function needsALook(n: ChildNode): boolean {
   if (n.nodeType !== Node.ELEMENT_NODE) return false;
   const el = n as Element;
-  return el.matches(NEEDS_A_LOOK) || el.querySelector(NEEDS_A_LOOK) !== null;
+  return el.matches(NEEDS_A_LOOK) || within(n, NEEDS_A_LOOK).length > 0;
 }
 
 /**
@@ -188,20 +188,28 @@ function pairInOrder(
   return used;
 }
 
+/** The descendants that match. Most rows are leaves, which need no query. */
+function within(node: ChildNode, selector: string): Element[] {
+  const el = node as Element;
+  return el.firstElementChild ? Array.from(el.querySelectorAll(selector)) : [];
+}
+
 function keysIn(node: ChildNode, options: any): string[] {
-  if (node.nodeType !== Node.ELEMENT_NODE) return [];
-  return [node, ...Array.from((node as Element).querySelectorAll(KEYED))]
-    .map((el) => options.getNodeKey(el))
-    .filter(Boolean);
+  const keys: string[] = [];
+  const own = options.getNodeKey(node);
+  if (own) keys.push(own);
+  for (const el of within(node, KEYED)) {
+    const key = options.getNodeKey(el);
+    if (key) keys.push(key);
+  }
+  return keys;
 }
 
 /** Remove a node, with the hooks that morphdom runs: its own and its keyed ones. */
 function discard(node: ChildNode, options: any): void {
   options.onBeforeNodeDiscarded(node);
-  if (node.nodeType === Node.ELEMENT_NODE) {
-    (node as Element).querySelectorAll(KEYED).forEach((el) => {
-      if (options.getNodeKey(el)) options.onBeforeNodeDiscarded(el);
-    });
+  for (const el of within(node, KEYED)) {
+    if (options.getNodeKey(el)) options.onBeforeNodeDiscarded(el);
   }
   node.remove();
 }
@@ -232,9 +240,7 @@ function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
     } else {
       frame.live.insertBefore(to, before ? before.nextSibling : frame.live.firstChild);
       options.onNodeAdded(to);
-      if (to.nodeType === Node.ELEMENT_NODE) {
-        (to as Element).querySelectorAll("*").forEach((el) => options.onNodeAdded(el));
-      }
+      for (const el of within(to, "*")) options.onNodeAdded(el);
       before = to;
     }
   }

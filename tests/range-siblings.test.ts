@@ -439,6 +439,22 @@ describe("keyed elements and fields that move", () => {
     });
   });
 
+  it("finishes the update when morphdom loses its place", () => {
+    const page = open({
+      s: ["<main><h1>t</h1>", "<section>", "", "</section>", "</main>"],
+      "0": range("a", "b"),
+      "1": { s: [""] },
+      "2": range("x"),
+      "3": bold,
+    });
+    page.update({
+      "0": [["o", ["b", "a"]]],
+      "1": { s: ['<i>x</i><b data-key="K">k</b><div></div>'] },
+      "2": append("y"),
+      "3": { s: ['<b data-key="K2">2</b>'] },
+    });
+  });
+
   it("keeps focus in a row when a keyed sibling goes past the rows", () => {
     const page = open({
       s: ["<main>", "", "", "</main>"],

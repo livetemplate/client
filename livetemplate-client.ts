@@ -2503,12 +2503,20 @@ export class LiveTemplateClient {
 
     this.domBehindState = false;
     try {
-      if (morphAroundRows) {
-        morphAroundRows();
-      } else {
+      const morphAll = () => {
         controlCounts = countControlKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
         morphdom(element, tempWrapper, morphdomOptions);
+      };
+      try {
+        (morphAroundRows ?? morphAll)();
+      } catch (err) {
+        // morphdom can lose its place when a keyed element moves into a
+        // neighbour that it is about to visit, and then it throws. The element
+        // is in its new place by now, so a second pass finishes the work.
+        this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
+        tempWrapper.innerHTML = this.treeRenderer.renderState();
+        morphAll();
       }
       this.rangeDomApplier.pruneEmptied();
     } finally {
