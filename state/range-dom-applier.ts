@@ -45,6 +45,8 @@ type ItemLookupFn = (rangePath: string, key: string) => any;
 export interface RangeDomApplierContext {
   logger: Logger;
   renderItem: RenderItemFn;
+  /** The HTML of one slot of an item, for rows that end with a slot. */
+  renderSlot?: (item: any, slot: number) => string;
   executeLifecycleHook: LifecycleHookFn;
   /**
    * Look up the current item state for the given range path + key. Used by
@@ -79,6 +81,8 @@ interface LiveRange {
   alone: boolean;
   /** Built on the first lookup; the first row wins a shared key. */
   byKey?: Map<string, Element>;
+  /** The elements with a changed gap before them, from the ops so far. */
+  gapBefore: Set<Element | null>;
   /** The node before the range, known once its last row is gone. */
   before?: ChildNode | null;
 }
@@ -215,7 +219,7 @@ export class RangeDomApplier {
       const rows = whole
         ? this.wholeContainer(container, el, keys)
         : this.rowsFrom(el, keys);
-      return rows && { container, rows, alone: whole };
+      return rows && { container, rows, alone: whole, gapBefore: new Set() };
     };
     const found = sameKey.map(rowsAt).filter((r) => r !== undefined);
     if (found.length === 0) return undefined;
@@ -300,7 +304,7 @@ export class RangeDomApplier {
     return Array.from(container.childNodes).every(
       (n) => n.nodeType === Node.ELEMENT_NODE || isBlank(n)
     )
-      ? { container, rows: Array.from(container.children), alone: true }
+      ? { container, rows: Array.from(container.children), alone: true, gapBefore: new Set() }
       : undefined;
   }
 
@@ -368,7 +372,6 @@ export class RangeDomApplier {
       return null;
     }
 
-    const was = range.rows;
     for (const [i, op] of ops.entries()) {
       if (!Array.isArray(op) || op.length < 1) continue;
       const opType = op[0];
@@ -423,7 +426,7 @@ export class RangeDomApplier {
       }
     }
 
-    if (range.rows !== was) this.spaceRows(range, was, targetedOp);
+    if (range.gapBefore.size > 0) this.spaceRows(range, targetedOp);
 
     // Observability hook: increment a global counter so E2E tests can
     // assert the targeted-apply path was actually taken (vs silently
@@ -501,6 +504,7 @@ export class RangeDomApplier {
     }
     for (const row of gone) {
       this.fireHookOnSubtree(row, "lvt-destroyed");
+      range.gapBefore.add(row.nextElementSibling);
       row.remove();
     }
     this.setRows(range, range.rows.filter((row) => !gone.has(row)));
@@ -641,7 +645,7 @@ export class RangeDomApplier {
         ? node === cursor || node === cursor.nextElementSibling
         : node === start;
       if (!inPlace) {
-        container.insertBefore(node, cursor ? cursor.nextSibling : start);
+        this.insertRow(range, node, cursor ? cursor.nextSibling : start);
       }
       cursor = node;
     }
@@ -709,7 +713,7 @@ export class RangeDomApplier {
     } else {
       for (let i = focused - 1; i >= 0; i--) {
         if (rows[i + 1].previousElementSibling !== rows[i]) {
-          range.container.insertBefore(rows[i], rows[i + 1]);
+          this.insertRow(range, rows[i], rows[i + 1]);
         }
       }
       this.place(range, rows.slice(focused + 1), rows[focused]);
@@ -725,49 +729,39 @@ export class RangeDomApplier {
     range.byKey = undefined;
   }
 
+  /** Insert or move a row, and note the gaps that changes. */
+  private insertRow(range: LiveRange, row: Element, before: ChildNode | null): void {
+    range.gapBefore.add(row.nextElementSibling);
+    range.container.insertBefore(row, before);
+    range.gapBefore.add(row).add(row.nextElementSibling);
+  }
+
   /**
    * Put between the rows what the template puts there: the end of one row and
-   * the start of the next. Inline rows run together without it. The main morph
-   * takes care of both ends of the range.
+   * the start of the next. Inline rows run together without it. Only the gaps
+   * that the ops changed can be wrong. The main morph takes care of both ends
+   * of the range.
    */
   private spaceRows(
-    { container, rows }: LiveRange,
-    was: Element[],
-    { range, statics, rangePath, ops }: TargetedRangeOp
+    { container, rows, gapBefore }: LiveRange,
+    { range, statics }: TargetedRangeOp
   ): void {
-    // A single op leaves the rows at both ends, and what is between them, alone.
-    let start = 0;
-    let end = 0;
-    if (ops.length === 1) {
-      const most = Math.min(rows.length, was.length);
-      while (start < most && rows[start] === was[start]) start++;
-      while (
-        end < most - start &&
-        rows[rows.length - 1 - end] === was[was.length - 1 - end]
-      ) {
-        end++;
-      }
-    }
-
+    if (rows.length < 2) return;
+    const first = rows[0];
+    const afterLast = rows[rows.length - 1].nextElementSibling;
     const lead = rowLead(statics);
-    let items: Map<string | undefined, number> | undefined;
-    let sameForAll = true;
-    const gapAfter = (row: Element): string => {
-      const trail = rowTrail(statics, () => {
-        sameForAll = false;
-        items ??= new Map(range?.d.map((item: any, i: number) => [rangeItemKey(item, range), i]));
-        const i = items.get(this.keyOf(row) ?? undefined);
-        return i === undefined ? "" : this.ctx.renderItem(range.d[i], i, statics, rangePath);
+    let items: Map<string | undefined, any> | undefined;
+    for (const row of gapBefore) {
+      if (!row || row === first || row === afterLast || row.parentNode !== container) continue;
+      const above = row.previousElementSibling!;
+      const trail = rowTrail(statics, (slot) => {
+        items ??= new Map(range?.d.map((item: any) => [rangeItemKey(item, range), item]));
+        const item = items.get(this.keyOf(above) ?? undefined);
+        return item ? this.ctx.renderSlot?.(item, slot) ?? "" : "";
       });
-      return decodeHtml(trail + lead);
-    };
-    let gap = "";
-    for (let i = Math.max(start, 1); i < rows.length && i <= rows.length - end; i++) {
-      const row = rows[i];
-      if (!gap || !sameForAll) gap = gapAfter(rows[i - 1]);
-      if (!gap && sameForAll) return;
+      const gap = decodeHtml(trail + lead);
       let space: ChildNode | undefined;
-      let n = rows[i - 1].nextSibling;
+      let n = above.nextSibling;
       while (n && n !== row) {
         const next: ChildNode | null = n.nextSibling;
         if (n.nodeType === Node.TEXT_NODE) {

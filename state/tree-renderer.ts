@@ -308,8 +308,8 @@ export class TreeRenderer {
     const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
     const last = range.d.length - 1;
     if (last < 0) return row;
-    const render = () => this.renderRangeItem(range.d[last], last, range.s, path);
-    return rowLead(range.s) + row + rowTrail(range.s, render);
+    const slot = (i: number) => this.renderSlot(range.d[last], i);
+    return rowLead(range.s) + row + rowTrail(range.s, slot);
   }
 
   private listsWith(key: string, tag: string): KeyedList[] {
@@ -810,6 +810,11 @@ export class TreeRenderer {
     }
 
     return html;
+  }
+
+  /** The HTML of one slot of a range item. */
+  renderSlot(item: any, slot: number): string {
+    return this.renderRangeItem({ "0": item[slot] }, 0, ["", ""]);
   }
 
   private applyDifferentialOperations(

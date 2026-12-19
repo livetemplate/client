@@ -319,6 +319,7 @@ export class LiveTemplateClient {
       logger: this.logger.child("RangeDomApplier"),
       renderItem: (item, idx, statics, sp) =>
         this.treeRenderer.renderRangeItem(item, idx, statics, sp),
+      renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
       executeLifecycleHook: (el, hook) => this.executeLifecycleHook(el, hook),
       itemLookup: (rangePath, key) => {
         // O(N) linear scan over range.d. For one `u` op per render this is

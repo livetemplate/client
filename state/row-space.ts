@@ -5,11 +5,15 @@ export function rowLead(statics: string[]): string {
 
 /**
  * The HTML that a row ends with, after its last element. A row can end with a
- * slot that is empty (`</b> {{if .New}}<i>new</i>{{end}}`). Only the rendered
- * row shows what comes last then.
+ * slot that is empty (`</b> {{if .New}}<i>new</i>{{end}}`), so this goes back
+ * over the slots until there is a tag. `slot` gives the HTML of one.
  */
-export function rowTrail(statics: string[], render: () => string): string {
-  const last = statics[statics.length - 1];
-  const html = last.includes(">") ? last : render();
+export function rowTrail(statics: string[], slot: (i: number) => string): string {
+  let html = "";
+  for (let i = statics.length - 1; i >= 0; i--) {
+    html = statics[i] + html;
+    if (i > 0 && !html.includes(">")) html = slot(i - 1) + html;
+    if (html.includes(">")) break;
+  }
   return html.slice(html.lastIndexOf(">") + 1);
 }
