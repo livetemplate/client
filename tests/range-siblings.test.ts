@@ -515,6 +515,62 @@ describe("rows that need care", () => {
     expect(page.wrapper.querySelector("select")!.selectedIndex).toBe(at);
   });
 
+  it.each([
+    ["the server chose", " selected", "b"],
+    ["the user chose", "", "b"],
+  ])("keeps the option %s when the prompt beside the rows changes", (_name, mark, value) => {
+    const page = open({
+      s: ['<select><option value="">', "</option>", "</select>"],
+      "0": "pick 2",
+      "1": { d: [option("a"), option("b", mark)], s: O, m: { idKey: "0" } },
+    });
+    const select = page.wrapper.querySelector("select")!;
+    select.value = value;
+    page.update({ "0": "pick 3", "1": [["a", [option("c")]]] });
+    expect(select.value).toBe(value);
+    expect(page.hits()).toBe(1);
+  });
+
+  it("leaves what is beside the rows alone in an open popover", () => {
+    const page = open({
+      s: ["<div popover>", "", "</div>"],
+      "0": { s: ["<em>one</em>"] },
+      "1": range("a"),
+    });
+    const pop = page.wrapper.firstElementChild!;
+    const matches = pop.matches.bind(pop);
+    (pop as any).matches = (s: string) => s.includes("popover-open") || matches(s);
+    expect(() =>
+      page.update({ "0": { s: ["<b>two</b>"] }, "1": append("b") })
+    ).toThrow(); // shown when the popover closes
+    expect(pop.textContent).toBe("oneab");
+  });
+
+  it("does not put a row in a list that now shows something else", () => {
+    const ul = (...keys: string[]) => ({
+      ...range(...keys),
+      s: ['<li data-key="', '">', "</li>"],
+    });
+    const page = open({
+      s: ["", "<ul>", "</ul><main>", "</main>"],
+      "0": "",
+      "1": ul("a"),
+      "2": range("x"),
+    });
+    page.update({ "1": [["r", "a"]] });
+    page.update({ "0": { s: ["<ul><li>note</li></ul>"] }, "2": append("y") });
+    page.update({ "1": append("b") });
+  });
+
+  it("looks at each element beside the rows once, however many there are", () => {
+    const many = (p: string) => range(...Array.from({ length: 1000 }, (_, i) => p + i));
+    const page = open({ s: ["<main>", "<hr>", "</main>"], "0": range("a"), "1": many("o") });
+    const read = jest.spyOn(Element.prototype, "getAttribute");
+    page.update({ "0": append("b"), "1": many("n") });
+    expect(read.mock.calls.length < 100_000).toBe(true);
+    expect(page.hits()).toBe(1);
+  });
+
   it("asks lvt-guard before it changes a row", () => {
     const page = open({
       s: ["<main lvt-guard><h1>", "</h1>", "</main>"],

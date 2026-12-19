@@ -1,5 +1,6 @@
 import morphdom from "morphdom";
 import { KEY_ATTRIBUTES } from "../utils/node-key";
+import { keepChoice, unpickDefault } from "../utils/select-choice";
 
 /**
  * An element that holds live rows, or holds an element that does: the live one
@@ -17,6 +18,15 @@ export type Frames = Map<Node, Frame>;
 
 /** Everything that can have a morph key: see getNodeKey in updateDOM. */
 const KEYED = [...KEY_ATTRIBUTES.map((attr) => `[${attr}]`), "input", "textarea"].join(",");
+
+/** What can change or ask in an element that looks the same: see updateDOM. */
+const NEEDS_A_LOOK = "[data-lvt-force-update],[lvt-guard],input,textarea,select";
+
+function needsALook(n: ChildNode): boolean {
+  if (n.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = n as Element;
+  return el.matches(NEEDS_A_LOOK) || el.querySelector(NEEDS_A_LOOK) !== null;
+}
 
 /**
  * Plan how to bring the live page to the state of the rebuilt HTML without
@@ -39,7 +49,8 @@ export function planFrames(
   options: any
 ): (() => void) | undefined {
   const pairs = new Map<Node, ChildNode>();
-  const unpaired: ChildNode[] = [];
+  const same = new Set<Node>();
+  const unpaired = new Map<Frame, ChildNode[]>();
   const owners = new Map<string, Set<ChildNode>>();
   const rebuilt: ChildNode[] = [];
 
@@ -50,13 +61,34 @@ export function planFrames(
     if (live.fixed.length !== wanted.fixed.length) return undefined;
     if (!wanted.fixed.every((n, i) => n === live.fixed[i])) return undefined;
 
+    const changed: ChildNode[] = [];
+    const gone: ChildNode[] = [];
+    const simple = (to as Element).querySelector(NEEDS_A_LOOK) === null;
     wanted.gaps.forEach((gap, i) => {
-      pairInOrder(live.gaps[i], gap, pairs, options);
-      rebuilt.push(...gap);
+      // Most children look the same as before: pair those from both ends first.
+      const isSame = (a: ChildNode | undefined, b: ChildNode | undefined): boolean => {
+        if (!a || !b || !a.isEqualNode(b) || (!simple && needsALook(b))) return false;
+        pairs.set(b, a);
+        same.add(b);
+        return true;
+      };
+      const from = live.gaps[i];
+      let start = 0;
+      while (isSame(from[start], gap[start])) start++;
+      let end = 0;
+      const most = Math.min(from.length, gap.length) - start;
+      while (end < most && isSame(from[from.length - 1 - end], gap[gap.length - 1 - end])) end++;
+      const liveRest = from.slice(start, from.length - end);
+      const wantedRest = gap.slice(start, gap.length - end);
+      const used = pairInOrder(liveRest, wantedRest, pairs, options);
+      for (const n of liveRest) {
+        changed.push(n);
+        if (!used.has(n)) gone.push(n);
+      }
+      for (const n of wantedRest) rebuilt.push(n);
     });
-    const used = new Set(pairs.values());
-    for (const n of live.gaps.flat()) {
-      if (!used.has(n)) unpaired.push(n);
+    unpaired.set(frame, gone);
+    for (const n of changed) {
       for (const key of keysIn(n, options)) {
         let of = owners.get(key);
         if (!of) owners.set(key, (of = new Set()));
@@ -71,10 +103,19 @@ export function planFrames(
     }
   }
 
-  return () => {
-    for (const n of unpaired) discard(n, options);
-    updateChildren(frames.get(newWrapper)!, newWrapper, frames, pairs, options);
-  };
+  const plan = { frames, pairs, same, unpaired, options: { ...options, childrenOnly: false } };
+  return () => updateChildren(frames.get(newWrapper)!, newWrapper, plan);
+}
+
+interface Plan {
+  frames: Frames;
+  /** The live node for each rebuilt node beside the rows, if it has one. */
+  pairs: Map<Node, ChildNode>;
+  /** The rebuilt nodes whose live node needs no update. */
+  same: Set<Node>;
+  /** The live nodes that go. */
+  unpaired: Map<Frame, ChildNode[]>;
+  options: any;
 }
 
 /**
@@ -117,25 +158,34 @@ function splitRebuilt(to: Node, frame: Frame, frames: Frames) {
 
 /**
  * Pair each rebuilt node with the next live one of the same kind and key.
- * Pairs never cross, so no live node has to move.
+ * Pairs never cross, so no live node has to move. Returns the live nodes used.
  */
 function pairInOrder(
   live: ChildNode[],
   wanted: ChildNode[],
   pairs: Map<Node, ChildNode>,
   options: any
-): void {
+): Set<ChildNode> {
+  const used = new Set<ChildNode>();
+  const kind = (n: ChildNode) => `${n.nodeName} ${options.getNodeKey(n) ?? ""}`;
+  const places = new Map<string, number[]>();
+  for (let i = live.length - 1; i >= 0; i--) {
+    const k = kind(live[i]);
+    const at = places.get(k);
+    if (at) at.push(i);
+    else places.set(k, [i]);
+  }
   let next = 0;
   for (const to of wanted) {
-    const key = options.getNodeKey(to);
-    for (let i = next; i < live.length; i++) {
-      if (live[i].nodeName === to.nodeName && options.getNodeKey(live[i]) === key) {
-        pairs.set(to, live[i]);
-        next = i + 1;
-        break;
-      }
-    }
+    const at = places.get(kind(to)); // the first place is last
+    while (at && at.length > 0 && at[at.length - 1] < next) at.pop();
+    const i = at?.pop();
+    if (i === undefined) continue;
+    pairs.set(to, live[i]);
+    used.add(live[i]);
+    next = i + 1;
   }
+  return used;
 }
 
 function keysIn(node: ChildNode, options: any): string[] {
@@ -156,14 +206,10 @@ function discard(node: ChildNode, options: any): void {
   node.remove();
 }
 
-function updateChildren(
-  frame: Frame,
-  toParent: Node,
-  frames: Frames,
-  pairs: Map<Node, ChildNode>,
-  options: any
-): void {
+function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
   if (frame.rowsOnly) return;
+  const { frames, pairs, same, unpaired, options } = plan;
+  for (const n of unpaired.get(frame) ?? []) discard(n, options);
   let before: ChildNode | null = null;
   for (const to of Array.from(toParent.childNodes)) {
     const rows = frame.rows.get(to);
@@ -172,11 +218,13 @@ function updateChildren(
     if (rows) {
       before = rows.last;
     } else if (inner) {
-      updateFrame(inner, to as Element, frames, pairs, options);
+      updateFrame(inner, to as Element, plan);
       before = inner.live;
+    } else if (from && same.has(to)) {
+      before = from;
     } else if (from) {
       if (from.nodeType === Node.ELEMENT_NODE) {
-        morphdom(from, to, { ...options, childrenOnly: false });
+        morphdom(from, to, options);
       } else if (from.nodeValue !== to.nodeValue) {
         from.nodeValue = to.nodeValue;
       }
@@ -193,14 +241,9 @@ function updateChildren(
 }
 
 /** What morphdom does for an element, without a walk over the rows in it. */
-function updateFrame(
-  frame: Frame,
-  to: Element,
-  frames: Frames,
-  pairs: Map<Node, ChildNode>,
-  options: any
-): void {
+function updateFrame(frame: Frame, to: Element, plan: Plan): void {
   const { live } = frame;
+  const { options } = plan;
   if (options.onBeforeElUpdated(live, to) === false) return;
   for (const { namespaceURI: ns, localName, name, value } of Array.from(to.attributes)) {
     if (live.getAttributeNS(ns, localName) === value) continue;
@@ -211,5 +254,7 @@ function updateFrame(
     if (!to.hasAttributeNS(ns, localName)) live.removeAttributeNS(ns, localName);
   }
   options.onElUpdated(live);
-  updateChildren(frame, to, frames, pairs, options);
+  const select = live.closest("select");
+  if (to instanceof HTMLSelectElement && !to.multiple) unpickDefault(to);
+  keepChoice(select, () => updateChildren(frame, to, plan));
 }

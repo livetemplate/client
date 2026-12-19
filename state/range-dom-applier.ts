@@ -3,6 +3,7 @@ import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
 import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
+import { keepChoice } from "../utils/select-choice";
 import { planFrames, type Frames } from "./frame-morph";
 
 // Pre-compile attribute-presence regexes once at module load — these were
@@ -405,6 +406,8 @@ export class RangeDomApplier {
     morphdomOptions: any
   ): (() => void) | undefined {
     const frames: Frames = new Map();
+    // This morph can make an empty container show something else.
+    this.emptied.clear();
     for (const [rangePath, placeholder] of placeholders) {
       const range = this.live.get(rangePath);
       if (!range) return undefined;
@@ -434,7 +437,6 @@ export class RangeDomApplier {
         placeholder.remove();
       }
       if (alone && rows.length === 0) this.emptied.set(rangePath, container);
-      else this.emptied.delete(rangePath);
     }
     return planFrames(wrapper, newWrapper, frames, morphdomOptions);
   }
@@ -489,28 +491,15 @@ export class RangeDomApplier {
    */
   private morphRow(row: Element, newRow: Element, morphdomOptions?: any): Element {
     if (morphdomOptions) {
-      const select = row.closest("select");
-      const chosen = select?.options[select.selectedIndex];
-      const wasSelected = row.hasAttribute("selected");
       // Override childrenOnly: the main morphdom call uses childrenOnly:true
       // because it's diffing the wrapper's children. For a single-row morph
       // we MUST diff the row element itself too (its attributes — class,
       // style, aria, etc. — are produced by statics+dynamics and may have
       // changed). Reuse the same callbacks for behavioral consistency.
-      const morphed = morphdom(row, newRow, {
-        ...morphdomOptions,
-        childrenOnly: false,
-      }) as Element;
-      // morphdom clears the choice of a select when it updates an option, and
-      // sets it again only when it updates the select.
-      if (select && !select.multiple) {
-        const pick =
-          !wasSelected && morphed.hasAttribute("selected")
-            ? (morphed as HTMLOptionElement)
-            : chosen;
-        if (pick?.isConnected) pick.selected = true;
-      }
-      return morphed;
+      return keepChoice(
+        row.closest("select"),
+        () => morphdom(row, newRow, { ...morphdomOptions, childrenOnly: false }) as Element
+      );
     } else {
       // No morphdom options provided — fall back to wholesale replacement.
       // morphdom's onNodeAdded / onBeforeNodeDiscarded callbacks would
