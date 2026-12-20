@@ -422,6 +422,66 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(afterUpdate[1].checked).toBe(true);
   });
 
+  // Plain controls, with no handler: the server's own change (another tab or
+  // person saved) shows until the user has picked something else.
+  const plain = (type: "checkbox" | "radio", on: string[], n: number) => ({
+    s: [`<form>`, ``, `</form>`],
+    0: ["a", "b", "c"]
+      .map((v) => `<input type="${type}" name="${type === "radio" ? "opt" : v}" data-key="${v}" value="${v}"${on.includes(v) ? " checked" : ""}>`)
+      .join(""),
+    1: `<span>v${n}</span>`,
+  });
+  const inputs = () => Array.from(wrapper.querySelectorAll<HTMLInputElement>("input"));
+  const ticked = () => inputs().filter((el) => el.checked).map((el) => el.value).join("");
+
+  it("shows the server's change of a plain checkbox the user has not touched", () => {
+    client.updateDOM(wrapper, plain("checkbox", ["a"], 1));
+    client.updateDOM(wrapper, plain("checkbox", ["b"], 2));
+    expect(ticked()).toBe("b");
+
+    // The user's own pick stays, beside a box that the server changes.
+    inputs()[0].checked = true;
+    client.updateDOM(wrapper, plain("checkbox", ["b", "c"], 3));
+    expect(ticked()).toBe("abc");
+    inputs()[1].checked = false;
+    client.updateDOM(wrapper, plain("checkbox", ["b"], 4));
+    expect(ticked()).toBe("a");
+
+    // Once the server has the user's pick, its later changes show again.
+    client.updateDOM(wrapper, plain("checkbox", ["a"], 5));
+    client.updateDOM(wrapper, plain("checkbox", [], 6));
+    expect(ticked()).toBe("");
+  });
+
+  it.each([
+    ["a", "b"],
+    ["b", "a"],
+    ["a", "c"],
+    ["c", "a"],
+  ])("shows the server's change of a plain radio group from %s to %s", (from, to) => {
+    client.updateDOM(wrapper, plain("radio", [from], 1));
+    client.updateDOM(wrapper, plain("radio", [to], 2));
+    expect(ticked()).toBe(to);
+    client.updateDOM(wrapper, plain("radio", [], 3));
+    expect(ticked()).toBe("");
+  });
+
+  it.each([
+    ["a", "b", "c"],
+    ["a", "c", "b"],
+    ["b", "a", "c"],
+    ["b", "c", "a"],
+    ["c", "a", "b"],
+    ["c", "b", "a"],
+  ])("keeps the user's radio when the server goes from %s to %s and the user picked %s", (from, to, picked) => {
+    client.updateDOM(wrapper, plain("radio", [from], 1));
+    inputs().find((el) => el.value === picked)!.checked = true;
+    client.updateDOM(wrapper, plain("radio", [to], 2));
+    expect(ticked()).toBe(picked);
+    client.updateDOM(wrapper, plain("radio", [from], 3));
+    expect(ticked()).toBe(picked);
+  });
+
   it("preserves checkbox indeterminate state across morphdom updates", () => {
     const initialTree = {
       s: [`<form>`, `</form>`],

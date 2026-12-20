@@ -5,6 +5,12 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A checkbox or radio shows the server's change.** When the server changed whether a box was ticked, for example because another tab saved, the open page kept the old state. The next submit could then send the old state back. A box that the user has changed still keeps the user's choice.
+
 ## [v0.39.5] - 2026-12-20
 
 ### Fixed
