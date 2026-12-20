@@ -6,7 +6,7 @@ import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
 import { decodeHtml } from "../utils/decode-html";
-import { rowLead, rowTrail } from "./row-space";
+import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
 import { rangeItemKey, type ListsWith } from "./tree-renderer";
 
@@ -158,16 +158,10 @@ export class RangeDomApplier {
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
     const keys: string[] = [];
-    // With no slot after the row's element, one look does for all rows.
-    let endsWithSlot = true;
-    for (const item of items) {
-      if (endsWithSlot) {
-        endsWithSlot = false;
-        const trail = rowTrail(rangeStructure.s, (slot) => {
-          endsWithSlot = true;
-          return this.ctx.renderSlot?.(item, slot) ?? "";
-        });
-        if (trail?.includes("<")) return { ok: false, reason: "row of several elements" };
+    const end = rowEnd(rangeStructure.s);
+    for (const [i, item] of items.entries()) {
+      if (end && (i === 0 || !end.fixed) && end(this.slotOf(item)).includes("<")) {
+        return { ok: false, reason: "row of several elements" };
       }
       if (this.itemHasNestedRange(item)) {
         return { ok: false, reason: "nested-range item" };
@@ -759,20 +753,25 @@ export class RangeDomApplier {
     { container, rows, gapBefore }: LiveRange,
     { range, statics }: TargetedRangeOp
   ): void {
-    if (rows.length < 2) return;
+    const end = rowEnd(statics);
+    if (!end || rows.length < 2) return;
     const first = rows[0];
     const afterLast = rows[rows.length - 1].nextElementSibling;
     const lead = rowLead(statics);
-    let items: Map<string | undefined, any> | undefined;
+    const items: any[] = range?.d ?? [];
+    let byKey: Map<string | undefined, any> | undefined;
+    const itemOf = (row: Element): any => {
+      const key = this.keyOf(row) ?? undefined;
+      // The item is at the row's place, but not beside rows that the page made.
+      const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
+      if (item && rangeItemKey(item, range) === key) return item;
+      byKey ??= new Map(items.map((item) => [rangeItemKey(item, range), item]));
+      return byKey.get(key) ?? {};
+    };
     for (const row of gapBefore) {
       if (!row || row === first || row === afterLast || row.parentNode !== container) continue;
       const above = row.previousElementSibling!;
-      const trail = rowTrail(statics, (slot) => {
-        items ??= new Map(range?.d.map((item: any) => [rangeItemKey(item, range), item]));
-        const item = items.get(this.keyOf(above) ?? undefined);
-        return item ? this.ctx.renderSlot?.(item, slot) ?? "" : "";
-      });
-      if (trail === undefined) return;
+      const trail = end(this.slotOf(end.fixed ? {} : itemOf(above)));
       const gap = decodeHtml(trail + lead);
       let space: ChildNode | undefined;
       let n = above.nextSibling;
@@ -790,6 +789,10 @@ export class RangeDomApplier {
         space.nodeValue = gap;
       }
     }
+  }
+
+  private slotOf(item: any): (slot: number) => string {
+    return (slot) => this.ctx.renderSlot?.(item, slot) ?? "";
   }
 
   private rowByKey(range: LiveRange, key: string): Element | undefined {

@@ -3,7 +3,7 @@ import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
 import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
 import { decodeHtml } from "../utils/decode-html";
-import { rowLead, rowTrail } from "./row-space";
+import { rowEnd, rowLead } from "./row-space";
 import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
 
 /**
@@ -309,7 +309,7 @@ export class TreeRenderer {
     const last = range.d.length - 1;
     if (last < 0) return row;
     const slot = (i: number) => this.renderSlot(range.d[last], i);
-    return rowLead(range.s) + row + (rowTrail(range.s, slot) ?? "");
+    return rowLead(range.s) + row + (rowEnd(range.s)?.(slot) ?? "");
   }
 
   private listsWith(key: string, tag: string): KeyedList[] {
@@ -814,7 +814,7 @@ export class TreeRenderer {
 
   /** The HTML of one slot of a range item. */
   renderSlot(item: any, slot: number): string {
-    return this.renderRangeItem({ "0": item[slot] }, 0, ["", ""]);
+    return this.renderValue(item[slot]);
   }
 
   private applyDifferentialOperations(
