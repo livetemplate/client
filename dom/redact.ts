@@ -13,9 +13,11 @@
  *   1. Outgoing: before an action payload is sent, the raw value is written to
  *      localStorage and replaced with a redact sentinel `{ redacted: true, field }`.
  *      The server learns the field was provided (so it can keep structural state /
- *      validate presence) but never sees the value. Two sinks cover the two send
- *      transports: `redactActionData` for the JSON payload (WebSocket / HTTP-JSON)
- *      and `redactFormData` for the multipart file-upload path.
+ *      validate presence) but never sees the value. The client's senders apply
+ *      it, so no caller has to: `redactOutgoingMessage` in `send()` for every
+ *      JSON message (WebSocket / HTTP-JSON, queued or not) and `redactFormData`
+ *      in both multipart senders. `redactActionData` runs earlier, on the action
+ *      element, so `lvt:pending` already carries the sentinel.
  *
  *   2. Incoming (hydrateRedactedTokens): after each DOM patch, real values are
  *      filled back into `[data-lvt-redact]` elements from localStorage — `.value`
@@ -27,7 +29,10 @@
  * pages in the same origin don't collide.
  */
 
+import { formElements } from "./form-methods";
+
 const STORAGE_PREFIX = "lvt-redact";
+const NAVIGATE_ACTION = "__navigate__";
 
 export interface RedactOptions {
   /** Storage backend; defaults to window.localStorage. Injectable for tests. */
@@ -46,14 +51,17 @@ function storageKey(scope: string, field: string): string {
   return `${STORAGE_PREFIX}:${scope}:${field}`;
 }
 
+function resolveDocument(ownerDocument: Document | null | undefined): Document | null {
+  return ownerDocument ?? (typeof document !== "undefined" ? document : null);
+}
+
 /**
  * Resolve the redaction namespace from the live DOM. Uses the wrapper's
  * `data-lvt-id` so values are scoped per page. Falls back to "lvt-unknown"
  * before the wrapper is wired (no value collides with a real scope).
  */
 function resolveScope(ownerDocument: Document | null | undefined): string {
-  const doc = ownerDocument ?? (typeof document !== "undefined" ? document : null);
-  const wrapper = doc?.querySelector?.("[data-lvt-id]");
+  const wrapper = resolveDocument(ownerDocument)?.querySelector?.("[data-lvt-id]");
   return wrapper?.getAttribute("data-lvt-id") || "lvt-unknown";
 }
 
@@ -79,24 +87,43 @@ function hasValue(el: Element): el is HTMLInputElement | HTMLTextAreaElement | H
 
 /**
  * Collect every redact-tagged element at or under `root` — `root` itself when it
- * carries the attribute, plus all descendants. Used by both the outgoing path
- * (the action element may be the tagged input) and the incoming path (so a
- * tagged root is hydrated, not just its children).
+ * carries the attribute, plus all descendants, plus the controls a form owns
+ * through a `form=` attribute. Used by both the outgoing path (the action
+ * element may be the tagged input) and the incoming path (so a tagged root is
+ * hydrated, not just its children).
  */
 function collectRedactElements(root: Element): Element[] {
-  const found: Element[] = [];
+  const found = new Set<Element>();
   if (root.hasAttribute("data-lvt-redact")) {
-    found.push(root);
+    found.add(root);
   }
-  root.querySelectorAll?.("[data-lvt-redact]").forEach((el) => found.push(el));
-  return found;
+  root.querySelectorAll?.("[data-lvt-redact]").forEach((el) => found.add(el));
+  if (root instanceof HTMLFormElement) {
+    for (const el of Array.from(formElements(root))) {
+      if (el.hasAttribute("data-lvt-redact")) found.add(el);
+    }
+  }
+  return Array.from(found);
+}
+
+type KeyState = "absent" | "raw" | "redacted";
+
+function dataKeyState(data: Record<string, unknown>, key: string): KeyState {
+  if (!Object.prototype.hasOwnProperty.call(data, key)) return "absent";
+  const value = data[key];
+  return typeof value === "object" && value !== null && (value as RedactSentinel).redacted === true
+    ? "redacted"
+    : "raw";
 }
 
 /**
- * Shared outgoing-redaction core. For every redact-tagged element at/under
- * `actionElement`: persist its value to localStorage and hand the sink the
- * payload key + sentinel to write. The sink differs per transport (a JSON
- * payload object vs. a multipart FormData).
+ * Shared outgoing-redaction core. Every redact-tagged value element in the
+ * document is matched against the payload by its `name` and by its redact field
+ * name; a key that holds a raw value is replaced with the sentinel. Elements at
+ * or under `scoped` (the action element) also write the sentinel when their key
+ * is absent, so the server learns the field was provided. A key that already
+ * holds a sentinel is left alone and its value is not stored again. The sink
+ * differs per transport (a JSON payload object vs. a multipart FormData).
  *
  * Redaction is fail-closed: the sentinel is ALWAYS written, regardless of
  * whether persistence is possible. Persistence is the best-effort part — if
@@ -106,70 +133,131 @@ function collectRedactElements(root: Element): Element[] {
  * the UX (being able to restore the value later).
  */
 function applyOutgoingRedaction(
-  actionElement: Element,
+  scoped: Element | null,
   opts: RedactOptions | undefined,
+  keyState: (key: string, field: string) => KeyState,
   sink: (key: string, sentinel: RedactSentinel) => void,
 ): void {
-  const storage = getStorage(opts);
-  const scope = storage
-    ? (opts?.scope ?? resolveScope(actionElement.ownerDocument))
-    : null;
+  const doc = resolveDocument(scoped?.ownerDocument);
+  const own = new Set(scoped ? collectRedactElements(scoped) : []);
+  const candidates = new Set(own);
+  doc?.querySelectorAll("[data-lvt-redact]").forEach((el) => candidates.add(el));
+  if (candidates.size === 0) return;
 
-  for (const el of collectRedactElements(actionElement)) {
+  const storage = getStorage(opts);
+  const scope = storage ? (opts?.scope ?? resolveScope(doc)) : null;
+
+  for (const el of candidates) {
     const field = el.getAttribute("data-lvt-redact");
     if (!field || !hasValue(el)) continue;
 
-    // Persist best-effort; both branches (no storage, setItem throws) fall
-    // through to the sentinel write below — never to leaking the raw value.
-    if (storage && scope) {
-      try {
-        storage.setItem(storageKey(scope, field), el.value);
-      } catch {
-        // Quota exceeded — value not persisted, but still redacted below.
-      }
-    }
     // The payload key the server sees is the element's `name` (falling back to
-    // the redact field name, mirroring the event-delegation "name || value"
-    // convention).
-    const key = el.getAttribute("name") || field;
-    sink(key, { redacted: true, field });
+    // the redact field name, which is also the key event delegation uses for a
+    // nameless redacted input). The field name is matched too.
+    const name = el.getAttribute("name") || field;
+    const keys = name === field ? [name] : [name, field];
+    let persisted = false;
+    for (const key of keys) {
+      const state = keyState(key, field);
+      if (state === "redacted") continue;
+      if (state === "absent" && !(key === name && own.has(el))) continue;
+
+      // Persist best-effort; both branches (no storage, setItem throws) fall
+      // through to the sentinel write below — never to leaking the raw value.
+      if (!persisted && storage && scope) {
+        try {
+          storage.setItem(storageKey(scope, field), el.value);
+        } catch {
+          // Quota exceeded — value not persisted, but still redacted below.
+        }
+      }
+      persisted = true;
+      sink(key, { redacted: true, field });
+    }
   }
 }
 
 /**
  * Persist redacted values to localStorage and replace them in the outgoing
- * JSON action payload with a sentinel. Mutates `data` in place. Used by the
- * WebSocket / HTTP-JSON send path.
+ * JSON action payload with a sentinel. Mutates `data` in place. Used by event
+ * delegation on the payload it builds, before `lvt:pending` fires.
  */
 export function redactActionData(
   actionElement: Element,
   data: Record<string, unknown>,
   opts?: RedactOptions,
 ): void {
-  applyOutgoingRedaction(actionElement, opts, (key, sentinel) => {
-    data[key] = sentinel;
-  });
+  applyOutgoingRedaction(
+    actionElement,
+    opts,
+    (key) => dataKeyState(data, key),
+    (key, sentinel) => {
+      data[key] = sentinel;
+    },
+  );
 }
 
 /**
- * Persist redacted values to localStorage and replace them in an outgoing
- * multipart `FormData` with a JSON-encoded sentinel. Mutates `formData` in
- * place. Used by the Tier-1 file-upload send path (sendHTTPMultipart), which
- * bypasses the JSON payload — without this, a redacted field in a form that
- * also has a file input would POST its raw value as a multipart field.
+ * Redact an outgoing JSON message: every `data` key that names a redacted
+ * field, by `name` or by field name, gets the sentinel. Returns a copy when
+ * anything changes and never changes `message`, so a caller that sends the
+ * same object again is not affected. `__navigate__` carries URL query params,
+ * not field values, and passes through unchanged.
+ */
+export function redactOutgoingMessage<T>(message: T, opts?: RedactOptions): T {
+  const msg = message as { action?: unknown; data?: unknown } | null;
+  if (!msg || typeof msg !== "object" || msg.action === NAVIGATE_ACTION) return message;
+  const data = msg.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return message;
+
+  const source = data as Record<string, unknown>;
+  let copy: Record<string, unknown> | null = null;
+  applyOutgoingRedaction(
+    null,
+    opts,
+    (key) => dataKeyState(copy ?? source, key),
+    (key, sentinel) => {
+      copy ??= { ...source };
+      copy[key] = sentinel;
+    },
+  );
+  return copy ? ({ ...msg, data: copy } as T) : message;
+}
+
+/**
+ * Redact an outgoing multipart `FormData`: every entry whose key names a
+ * redacted field, by `name` or by field name, becomes a JSON-encoded sentinel.
+ * Returns a new FormData when anything changes and never changes `formData`.
+ * Used inside both multipart senders (the Tier-1 file-upload submit and the
+ * proxied upload), which bypass the JSON payload.
  *
  * FormData values are strings, so the sentinel is JSON-encoded; the server
  * recognises a redacted multipart field by parsing the value and finding
  * `redacted:true` (mirroring the object sentinel on the JSON path).
  */
-export function redactFormData(
-  form: Element,
-  formData: FormData,
-  opts?: RedactOptions,
-): void {
-  applyOutgoingRedaction(form, opts, (key, sentinel) => {
-    formData.set(key, JSON.stringify(sentinel));
-  });
+export function redactFormData(formData: FormData, opts?: RedactOptions): FormData {
+  let copy: FormData | null = null;
+  applyOutgoingRedaction(
+    null,
+    opts,
+    (key, field) => {
+      const values = (copy ?? formData).getAll(key);
+      if (values.length === 0) return "absent";
+      const sentinel = JSON.stringify({ redacted: true, field });
+      return values.every((v) => v === sentinel) ? "redacted" : "raw";
+    },
+    (key, sentinel) => {
+      if (!copy) {
+        copy = new FormData();
+        formData.forEach((value, k) => {
+          if (typeof value === "string") copy!.append(k, value);
+          else copy!.append(k, value, value.name);
+        });
+      }
+      copy.set(key, JSON.stringify(sentinel));
+    },
+  );
+  return copy ?? formData;
 }
 
 /**

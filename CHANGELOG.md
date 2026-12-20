@@ -5,6 +5,25 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A field marked `data-lvt-redact` keeps its value in the browser in every message.** The client now sends the placeholder instead of the value in all of these:
+  - a form submit, also with a file;
+  - an `lvt-on:input` on a field with no `name`;
+  - a field tied to its form with `form=`;
+  - a field sent with an upload by `lvt-upload-with`;
+  - a message sent before the socket opens;
+  - `client.send`.
+
+  The `lvt:pending` event also gets the placeholder.
+
+### Changed
+
+- **Redaction matches a field by its name across the page.** When a message holds a key that is the `name` or the `data-lvt-redact` field of a marked field, the client sends the placeholder. A field with the same `name` in another form is then also sent as the placeholder.
+- **The automatic `change` action skips a marked field.** Typing in a field marked `data-lvt-redact` no longer sends `change`.
+
 ## [v0.39.6] - 2026-12-20
 
 ### Fixed

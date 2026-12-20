@@ -655,6 +655,46 @@ describe("ChangeAutoWirer", () => {
       expect(sendSpy).not.toHaveBeenCalled();
     });
 
+    it("attaches no listener to a bound input with data-lvt-redact", () => {
+      const input = document.createElement("input");
+      input.setAttribute("name", "ssn");
+      input.setAttribute("data-lvt-redact", "ssn");
+      wrapper.appendChild(input);
+      const addSpy = jest.spyOn(input, "addEventListener");
+
+      setupWirer({
+        s: ['<input name="ssn" data-lvt-redact="ssn" value="', '">'],
+        "0": "",
+      });
+      wirer.wireElements();
+
+      input.value = "111-22";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      jest.advanceTimersByTime(300);
+
+      expect(addSpy).not.toHaveBeenCalled();
+      expect(sendSpy).not.toHaveBeenCalled();
+    });
+
+    it("attaches no listener to a named select with data-lvt-redact", () => {
+      const select = document.createElement("select");
+      select.setAttribute("name", "country");
+      select.setAttribute("data-lvt-redact", "country");
+      select.innerHTML = '<option value="a">A</option><option value="b">B</option>';
+      wrapper.appendChild(select);
+      const addSpy = jest.spyOn(select, "addEventListener");
+
+      wirer.setCapabilities(["change"]);
+      wirer.wireElements();
+
+      select.value = "b";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      jest.advanceTimersByTime(300);
+
+      expect(addSpy).not.toHaveBeenCalled();
+      expect(sendSpy).not.toHaveBeenCalled();
+    });
+
     it("skips select inside form with lvt-form:no-intercept", () => {
       const form = document.createElement("form");
       form.setAttribute("lvt-form:no-intercept", "");

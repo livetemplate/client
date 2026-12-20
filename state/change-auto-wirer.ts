@@ -74,6 +74,7 @@ export class ChangeAutoWirer {
         if (this.wiredElements.has(el)) continue;
         if (el.hasAttribute("lvt-input") || el.hasAttribute("lvt-change"))
           continue;
+        if (el.hasAttribute("data-lvt-redact")) continue;
 
         const parentForm = el.closest("form");
         if (parentForm) {
@@ -104,6 +105,7 @@ export class ChangeAutoWirer {
       if (this.wiredElements.has(el)) continue;
       if (el.hasAttribute("lvt-input") || el.hasAttribute("lvt-change"))
         continue;
+      if (el.hasAttribute("data-lvt-redact")) continue;
 
       const parentForm = el.closest("form");
       if (parentForm) {

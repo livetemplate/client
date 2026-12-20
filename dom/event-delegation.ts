@@ -1,5 +1,5 @@
 import { debounce, throttle } from "../utils/rate-limit";
-import { redactActionData, redactFormData } from "./redact";
+import { redactActionData } from "./redact";
 import { holdAttr } from "./client-owned-state";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
@@ -225,7 +225,7 @@ export class EventDelegator {
       data.value = this.context.parseValue(button.value);
     }
     Array.from(button.attributes).forEach((attr) => {
-      if (attr.name.startsWith("data-") && attr.name !== "data-key") {
+      if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-redact") {
         const key = attr.name.slice(5);
         data[key] = this.context.parseValue(attr.value);
       }
@@ -555,18 +555,17 @@ export class EventDelegator {
 
                 this.logger.debug("Form data collected:", message.data);
               } else if (eventType === "change" || eventType === "input" || eventType === "search") {
-                if (targetElement instanceof HTMLInputElement) {
-                  const key = targetElement.name || "value";
-                  message.data[key] = this.context.parseValue(
-                    targetElement.value
-                  );
-                } else if (targetElement instanceof HTMLSelectElement) {
-                  const key = targetElement.name || "value";
-                  message.data[key] = this.context.parseValue(
-                    targetElement.value
-                  );
-                } else if (targetElement instanceof HTMLTextAreaElement) {
-                  const key = targetElement.name || "value";
+                if (
+                  targetElement instanceof HTMLInputElement ||
+                  targetElement instanceof HTMLSelectElement ||
+                  targetElement instanceof HTMLTextAreaElement
+                ) {
+                  // A nameless redacted field is keyed by its redact field, the
+                  // key its sentinel is written under, so no raw copy is left.
+                  const key =
+                    targetElement.name ||
+                    targetElement.getAttribute("data-lvt-redact") ||
+                    "value";
                   message.data[key] = this.context.parseValue(
                     targetElement.value
                   );
@@ -582,7 +581,7 @@ export class EventDelegator {
               // since these are LiveTemplate internals, not user-provided action data.
               if (!(targetElement instanceof HTMLFormElement) && !isOrphanButton) {
                 Array.from(actionElement.attributes).forEach((attr) => {
-                  if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-id") {
+                  if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-id" && attr.name !== "data-lvt-redact") {
                     const key = attr.name.slice(5);
                     message.data[key] = this.context.parseValue(attr.value);
                   }
@@ -608,6 +607,12 @@ export class EventDelegator {
                   message.data.dragTargetKey = tgtKey;
                 }
               }
+
+              // Preview-mode redaction: persist any data-lvt-redact values to
+              // localStorage and replace them in the payload with a sentinel so
+              // the raw value never reaches the server. No-op when no element is
+              // tagged. Runs before lvt:pending so listeners see the sentinel.
+              redactActionData(targetElement, message.data);
 
               // Tier 1 file upload detection — must happen BEFORE setActiveSubmission
               // which disables the fieldset. Once the fieldset is disabled, FormData
@@ -708,11 +713,6 @@ export class EventDelegator {
               // tier1FormData is only set when targetElement is a form.
               if (tier1FormData !== null) {
                 this.logger.debug("Tier 1 file upload detected, using HTTP fetch");
-                // Preview-mode redaction on the multipart path: a redacted field
-                // in a form that also has a file input would otherwise POST its
-                // raw value as a multipart field, bypassing the JSON redaction
-                // below. Redact the FormData before it leaves the browser.
-                redactFormData(targetElement, tier1FormData);
                 this.context.sendHTTPMultipart(
                   targetElement as HTMLFormElement,
                   action,
@@ -720,12 +720,6 @@ export class EventDelegator {
                 );
                 return;
               }
-
-              // Preview-mode redaction: persist any data-lvt-redact values to
-              // localStorage and replace them in the payload with a sentinel so
-              // the raw value never reaches the server. No-op when no element is
-              // tagged. Runs last so it sees the fully-built message.data.
-              redactActionData(targetElement, message.data);
 
               this.context.send(message);
               this.logger.debug("send() called");
@@ -871,7 +865,7 @@ export class EventDelegator {
 
           // Extract standard data-* attributes from element
           Array.from(element.attributes).forEach((attr) => {
-            if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-id") {
+            if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-id" && attr.name !== "data-lvt-redact") {
               const key = attr.name.slice(5);
               message.data[key] = this.context.parseValue(attr.value);
             }

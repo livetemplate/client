@@ -26,7 +26,7 @@ import { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 import { preserveOneShotGuards, reapplyClientOwnedState } from "./dom/client-owned-state";
 import { setupInvokerPolyfill } from "./dom/invoker-polyfill";
 import { setupHashLink, teardownHashLink, openFromHash, safeMatchesPopoverOpen } from "./dom/hash-link";
-import { hydrateRedactedTokens } from "./dom/redact";
+import { hydrateRedactedTokens, redactFormData, redactOutgoingMessage } from "./dom/redact";
 import {
   attachRegistryRoot,
   detachRegistryRoot,
@@ -1279,6 +1279,7 @@ export class LiveTemplateClient {
    * @param message - Message to send (will be JSON stringified)
    */
   send(message: any): void {
+    message = redactOutgoingMessage(message);
     if (this.pendingSends) {
       this.pendingSends.push(message);
       return;
@@ -1441,7 +1442,7 @@ export class LiveTemplateClient {
    * form's fieldset — otherwise FormData would be empty because
    * disabled fieldsets exclude all child fields. The caller is also
    * responsible for setting the "lvt-action" entry; this method will
-   * not mutate the passed FormData.
+   * not mutate the passed FormData. Redacted fields are replaced in a copy.
    */
   sendHTTPMultipart(form: HTMLFormElement, action: string, formData: FormData): void {
     this.doSendHTTPMultipart(form, action, formData);
@@ -1462,7 +1463,7 @@ export class LiveTemplateClient {
           Accept: "application/json",
           // Do NOT set Content-Type — browser sets multipart boundary automatically
         },
-        body: formData,
+        body: redactFormData(formData),
       });
 
       if (!response.ok) {
@@ -1499,7 +1500,7 @@ export class LiveTemplateClient {
         "X-Lvt-Upload": "proxied",
         // Do NOT set Content-Type — the browser sets the multipart boundary.
       },
-      body: formData,
+      body: redactFormData(formData),
       signal,
     });
 

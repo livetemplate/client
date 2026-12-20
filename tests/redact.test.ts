@@ -3,6 +3,7 @@ import { describe, expect, it, beforeEach } from "@jest/globals";
 import {
   redactActionData,
   redactFormData,
+  redactOutgoingMessage,
   hydrateRedactedTokens,
   type RedactSentinel,
 } from "../dom/redact";
@@ -158,62 +159,181 @@ describe("redactFormData", () => {
     document.body.innerHTML = "";
   });
 
-  it("replaces the tagged field in FormData with a JSON sentinel and stores the raw value", () => {
+  function attachForm(html: string): HTMLFormElement {
     const form = document.createElement("form");
-    form.innerHTML = `
+    form.innerHTML = html;
+    document.body.appendChild(form);
+    return form;
+  }
+
+  it("replaces the tagged field with a JSON sentinel in a copy and stores the raw value", () => {
+    attachForm(`
       <input name="note" value="trip" />
       <input name="passport" data-lvt-redact="passport" value="X1234567" />
       <input type="file" name="doc" />
-    `;
+    `);
     const fd = new FormData();
     fd.set("note", "trip");
     fd.set("passport", "X1234567");
 
-    redactFormData(form, fd, { storage, scope: "s1" });
+    const out = redactFormData(fd, { storage, scope: "s1" });
 
-    // The raw value is gone from the multipart payload.
-    expect(fd.get("passport")).toBe(JSON.stringify({ redacted: true, field: "passport" }));
-    // The non-redacted field is untouched.
-    expect(fd.get("note")).toBe("trip");
-    // The raw value is preserved in localStorage.
+    expect(out.get("passport")).toBe(JSON.stringify({ redacted: true, field: "passport" }));
+    expect(out.get("note")).toBe("trip");
     expect(storage.getItem("lvt-redact:s1:passport")).toBe("X1234567");
+    // The caller's FormData is not changed.
+    expect(fd.get("passport")).toBe("X1234567");
   });
 
   it("never leaves the raw value anywhere in the serialized multipart body", () => {
-    const form = document.createElement("form");
-    form.innerHTML = `<input name="passport" data-lvt-redact="passport" value="SECRET-999" />`;
+    attachForm(`<input name="passport" data-lvt-redact="passport" value="SECRET-999" />`);
     const fd = new FormData();
     fd.set("passport", "SECRET-999");
+    fd.append("passport", "SECRET-999");
 
-    redactFormData(form, fd, { storage, scope: "s1" });
+    const out = redactFormData(fd, { storage, scope: "s1" });
 
-    // Walk every entry — the raw value must appear in none of them.
-    for (const [, value] of fd.entries()) {
+    for (const [, value] of out.entries()) {
       expect(String(value)).not.toContain("SECRET-999");
     }
   });
 
+  it("keeps file entries and their names in the copy", () => {
+    attachForm(`<input name="passport" data-lvt-redact="passport" value="secret" />`);
+    const fd = new FormData();
+    fd.set("passport", "secret");
+    fd.set("doc", new File(["bytes"], "scan.pdf"));
+
+    const out = redactFormData(fd, { storage, scope: "s1" });
+
+    expect((out.get("doc") as File).name).toBe("scan.pdf");
+  });
+
+  it("matches the redact field name when the entry key is the field", () => {
+    attachForm(`<input data-lvt-redact="tax_id" value="42" />`);
+    const fd = new FormData();
+    fd.set("tax_id", "42");
+
+    const out = redactFormData(fd, { storage, scope: "s1" });
+
+    expect(out.get("tax_id")).toBe(JSON.stringify({ redacted: true, field: "tax_id" }));
+  });
+
   it("drops the raw value even when storage.setItem throws", () => {
-    const form = document.createElement("form");
-    form.innerHTML = `<input name="passport" data-lvt-redact="passport" value="secret" />`;
+    attachForm(`<input name="passport" data-lvt-redact="passport" value="secret" />`);
     const fd = new FormData();
     fd.set("passport", "secret");
 
-    redactFormData(form, fd, { storage: new ThrowingStorage(), scope: "s1" });
+    const out = redactFormData(fd, { storage: new ThrowingStorage(), scope: "s1" });
 
-    expect(fd.get("passport")).toBe(JSON.stringify({ redacted: true, field: "passport" }));
+    expect(out.get("passport")).toBe(JSON.stringify({ redacted: true, field: "passport" }));
   });
 
-  it("is a no-op when no field is tagged", () => {
-    const form = document.createElement("form");
-    form.innerHTML = `<input name="plain" value="visible" />`;
+  it("returns the same FormData when no field is tagged", () => {
+    attachForm(`<input name="plain" value="visible" />`);
     const fd = new FormData();
     fd.set("plain", "visible");
 
-    redactFormData(form, fd, { storage, scope: "s1" });
-
-    expect(fd.get("plain")).toBe("visible");
+    expect(redactFormData(fd, { storage, scope: "s1" })).toBe(fd);
     expect(storage.length).toBe(0);
+  });
+
+  it("leaves an existing sentinel unchanged and does not store again", () => {
+    attachForm(`<input name="passport" data-lvt-redact="passport" value="typed-later" />`);
+    const fd = new FormData();
+    fd.set("passport", JSON.stringify({ redacted: true, field: "passport" }));
+
+    expect(redactFormData(fd, { storage, scope: "s1" })).toBe(fd);
+    expect(storage.length).toBe(0);
+  });
+});
+
+describe("redactActionData on a form", () => {
+  let storage: FakeStorage;
+  beforeEach(() => {
+    storage = new FakeStorage();
+    document.body.innerHTML = "";
+  });
+
+  it("redacts a control tied to the form with form=", () => {
+    document.body.innerHTML = `<form id="f"></form><input form="f" name="ssn" data-lvt-redact="ssn" value="111-22">`;
+    const form = document.querySelector("form")!;
+
+    const data: Record<string, unknown> = { ssn: "111-22" };
+    redactActionData(form, data, { storage, scope: "s1" });
+
+    expect(data.ssn).toEqual({ redacted: true, field: "ssn" });
+    expect(storage.getItem("lvt-redact:s1:ssn")).toBe("111-22");
+  });
+});
+
+describe("redactOutgoingMessage", () => {
+  let storage: FakeStorage;
+  beforeEach(() => {
+    storage = new FakeStorage();
+    document.body.innerHTML = "";
+  });
+
+  it("returns a redacted copy and leaves the message unchanged", () => {
+    document.body.innerHTML = `<input name="passport" data-lvt-redact="passport" value="X1">`;
+    const message = { action: "save", data: { passport: "X1", note: "trip" } };
+
+    const out = redactOutgoingMessage(message, { storage, scope: "s1" });
+
+    expect(out).not.toBe(message);
+    expect(out).toEqual({
+      action: "save",
+      data: { passport: { redacted: true, field: "passport" }, note: "trip" },
+    });
+    expect(message.data.passport).toBe("X1");
+    expect(storage.getItem("lvt-redact:s1:passport")).toBe("X1");
+  });
+
+  it("matches by name and by redact field anywhere in the document", () => {
+    document.body.innerHTML = `
+      <form><input name="passport" data-lvt-redact="pp" value="X1"></form>
+      <form><input name="passport" value="other"></form>`;
+    const out = redactOutgoingMessage(
+      { action: "save", data: { passport: "other", pp: "X1" } },
+      { storage, scope: "s1" },
+    );
+
+    expect(out.data).toEqual({
+      passport: { redacted: true, field: "pp" },
+      pp: { redacted: true, field: "pp" },
+    });
+  });
+
+  it("leaves an existing sentinel unchanged and does not store again", () => {
+    document.body.innerHTML = `<input name="passport" data-lvt-redact="passport" value="typed-later">`;
+    const message = { action: "save", data: { passport: { redacted: true, field: "passport" } } };
+
+    expect(redactOutgoingMessage(message, { storage, scope: "s1" })).toBe(message);
+    expect(storage.length).toBe(0);
+  });
+
+  it("does not add keys the message does not carry", () => {
+    document.body.innerHTML = `<input name="passport" data-lvt-redact="passport" value="X1">`;
+    const message = { action: "other", data: { note: "trip" } };
+
+    expect(redactOutgoingMessage(message, { storage, scope: "s1" })).toBe(message);
+    expect(storage.length).toBe(0);
+  });
+
+  it("ignores a redacted element that holds no value (the lvt.Redact span)", () => {
+    document.body.innerHTML = `<span data-lvt-redact="passport">X1</span>`;
+    const message = { action: "save", data: { passport: "X1" } };
+
+    expect(redactOutgoingMessage(message, { storage, scope: "s1" })).toBe(message);
+  });
+
+  it("passes __navigate__ and messages without data through unchanged", () => {
+    document.body.innerHTML = `<input name="q" data-lvt-redact="q" value="X1">`;
+    const navigate = { action: "__navigate__", data: { q: "X1" } };
+    const handshake = { action: "upload_start", upload_name: "q", files: [] };
+
+    expect(redactOutgoingMessage(navigate, { storage, scope: "s1" })).toBe(navigate);
+    expect(redactOutgoingMessage(handshake, { storage, scope: "s1" })).toBe(handshake);
   });
 });
 
