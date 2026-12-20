@@ -863,6 +863,24 @@ describe("rows with a second element whose name starts like the row's", () => {
   });
 });
 
+describe("a reorder of one of two lists with the same keys", () => {
+  // The heading makes the second case compare the whole page.
+  it.each([["in place", {}], ["with a full comparison", { "0": { s: ["<h1>t</h1>"] } }]])(
+    "keeps the field the user types in, %s",
+    (_name, beside) => {
+      const s = ['<p data-key="', '">', '<input name="t"></p>'];
+      const list = () => ({ ...range("a", "b", "c"), s });
+      const page = open({ s: ["<main>", "<nav>", "</nav><div>", "</div></main>"], "0": "", "1": list(), "2": list() });
+      const field = page.wrapper.querySelector<HTMLInputElement>('div [data-key="b"] input')!;
+      field.focus();
+      field.value = "typed";
+      page.update({ ...beside, "2": [["o", ["c", "b", "a"]]] });
+      expect(document.activeElement).toBe(field);
+      expect(page.wrapper.querySelector<HTMLInputElement>('div [data-key="b"] input')!.value).toBe("typed");
+    }
+  );
+});
+
 describe("keys with a character that HTML escapes", () => {
   it("are told apart in two lists with the same keys", () => {
     const list = () => ({ ...range(), d: ["a&amp;b", "c&amp;d"].map(item) });

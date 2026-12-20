@@ -2584,9 +2584,8 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Execute lifecycle hook on an element
-   * @param element - Element with lifecycle hook attribute
-   * @param hookName - Name of the lifecycle hook attribute (e.g., 'lvt-mounted')
+   * Whether the update has an element that must change now. Parses the whole
+   * page, but only while a field with a datalist has focus.
    */
   private forcesUpdate(tempWrapper: Element, result: UpdateResult): boolean {
     const selector = "[data-lvt-force-update]";
@@ -2598,6 +2597,11 @@ export class LiveTemplateClient {
     return page.content.querySelector(selector) !== null;
   }
 
+  /**
+   * Execute lifecycle hook on an element
+   * @param element - Element with lifecycle hook attribute
+   * @param hookName - Name of the lifecycle hook attribute (e.g., 'lvt-mounted')
+   */
   private executeLifecycleHook(element: Element, hookName: string): void {
     const hookValue = element.getAttribute(hookName);
     if (!hookValue) {
