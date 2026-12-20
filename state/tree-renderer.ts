@@ -2,6 +2,8 @@ import type { TargetedRangeOp, TreeNode, UpdateResult } from "../types";
 import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
 import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
+import { decodeHtml, ENCODED } from "../utils/decode-html";
+import { rowEnd, rowLead } from "./row-space";
 import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
 
 /**
@@ -16,14 +18,25 @@ import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
  * <tbody> it adds to a table, for example).
  *
  * `alone` is true when the template puts nothing but the range in its parent.
+ * `listsWith` gives the page's lists, as it shows them now, that have a row with
+ * this key and tag, in page order.
  */
 export interface ApplyUpdateOptions {
   canApplyTargeted?: (
     rangeStructure: any,
     rangePath: string,
-    alone: boolean
+    alone: boolean,
+    listsWith: ListsWith
   ) => boolean;
 }
+
+/** A list in the tree, with the keys of its rows. */
+export interface KeyedList {
+  range: any;
+  keys: Array<string | undefined>;
+}
+
+export type ListsWith = (key: string, tag: string) => KeyedList[];
 
 interface RangeStateEntry {
   items: any[];
@@ -61,6 +74,46 @@ function isRangeNode(node: any): boolean {
     Array.isArray(node.d) &&
     Array.isArray(node.s)
   );
+}
+
+/** Whether an update value is a list of range operations. */
+function isDiffOps(value: any): value is any[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    Array.isArray(value[0]) &&
+    typeof value[0][0] === "string"
+  );
+}
+
+/**
+ * The key of a range's item, or undefined if it has none. A slot holds HTML
+ * (a&amp;b), and the key in an operation and on the page is the text (a&b).
+ */
+export function rangeItemKey(item: any, idKey?: string): string | undefined {
+  const key = keyAsSent(item, idKey);
+  return key === undefined || item._k !== undefined ? key : decodeHtml(key);
+}
+
+function keyAsSent(item: any, idKey?: string): string | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  if (item._k !== undefined) return String(item._k);
+  return idKey && item[idKey] !== undefined ? String(item[idKey]) : undefined;
+}
+
+/** The keys of all items. One look at all of them is cheaper than one at each. */
+export function rangeItemKeys(items: any[], idKey?: string): Array<string | undefined> {
+  const keys = items.map((item) => keyAsSent(item, idKey));
+  return ENCODED.test(keys.join("")) ? items.map((item) => rangeItemKey(item, idKey)) : keys;
+}
+
+/** The index of the item with this key, or -1. */
+export function indexOfItemKey(items: any[], key: string, idKey?: string): number {
+  if (!ENCODED.test(key)) {
+    const i = items.findIndex((item) => keyAsSent(item, idKey) === key);
+    if (i >= 0) return i;
+  }
+  return items.findIndex((item) => rangeItemKey(item, idKey) === key);
 }
 
 /**
@@ -157,19 +210,6 @@ function shouldFullReplace(existing: any, update: any): boolean {
 }
 
 /**
- * The HTML that stands for a range whose rows are updated in place. It keeps
- * the whitespace around the rows, so the text beside the range stays the same.
- */
-function rangePlaceholder(path: string, rowTag: string, range: any): string {
-  const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
-  if (range.d.length === 0) return row;
-  const statics: string[] = range.s;
-  const lead = /^\s*/.exec(statics[0])![0];
-  const trail = /\s*$/.exec(statics[statics.length - 1])![0];
-  return lead + row + trail;
-}
-
-/**
  * Handles tree state management and HTML reconstruction logic for LiveTemplate.
  */
 export class TreeRenderer {
@@ -189,35 +229,16 @@ export class TreeRenderer {
     let changed = false;
     const targetedOps: TargetedRangeOp[] = [];
     const placeholders = new Map<string, string>();
+    const inPlace = this.rangesToUpdateInPlace(update, opts);
 
     for (const [key, value] of Object.entries(update)) {
-      const isDifferentialOps =
-        Array.isArray(value) &&
-        value.length > 0 &&
-        Array.isArray(value[0]) &&
-        typeof value[0][0] === "string";
-
-      if (isDifferentialOps) {
+      if (isDiffOps(value)) {
         // Check if there's an existing range structure to apply operations to
         const existing = this.treeState[key];
-        const existingIsRange =
-          existing &&
-          typeof existing === "object" &&
-          !Array.isArray(existing) &&
-          Array.isArray(existing.d) &&
-          Array.isArray(existing.s);
 
-        if (existingIsRange) {
-          const rowTag = leadingTag(String(existing.s[0]));
-          const targetedEligible =
-            rowTag !== undefined &&
-            update.s === undefined &&
-            opts?.canApplyTargeted?.(
-              existing,
-              key,
-              slotFillsParent(this.treeState.s ?? [], Number(key))
-            ) === true;
-          if (targetedEligible) {
+        if (isRangeNode(existing)) {
+          const rowTag = inPlace.get(key);
+          if (rowTag !== undefined) {
             // Mutate in place — applyDifferentialOpsToRange uses splice/push/unshift
             // on existing.d, so no fresh array is created and treeState[key]
             // remains the same object reference (now with updated contents).
@@ -227,11 +248,12 @@ export class TreeRenderer {
               ops: value,
               statics: existing.s,
               idKey: existing.m?.idKey,
+              range: existing,
             });
             // With its last row gone the range shows its {{else}}, if it has
             // one. Without a placeholder the caller renders the whole page.
             if (existing.d.length > 0 || !existing["else"]) {
-              placeholders.set(key, rangePlaceholder(key, rowTag, existing));
+              placeholders.set(key, this.rangePlaceholder(key, rowTag, existing));
             }
           } else {
             // Apply differential operations to a clone (defensive, fallback path)
@@ -267,6 +289,70 @@ export class TreeRenderer {
       result.targetedOps = targetedOps;
     }
     return result;
+  }
+
+  /**
+   * The ranges whose live rows are known, with their row tag. Decided for all of
+   * them before the first one changes, while the tree matches the page.
+   */
+  private rangesToUpdateInPlace(
+    update: TreeNode,
+    opts?: ApplyUpdateOptions
+  ): Map<string, string> {
+    const found = new Map<string, string>();
+    if (!opts?.canApplyTargeted || update.s !== undefined) return found;
+    for (const [key, value] of Object.entries(update)) {
+      const range = this.treeState[key];
+      if (!isDiffOps(value) || !isRangeNode(range)) continue;
+      const rowTag = leadingTag(String(range.s[0]));
+      const alone = slotFillsParent(this.treeState.s ?? [], Number(key));
+      // A list that now shows its {{else}} has no rows to update.
+      const removed = range.else ? value.filter((op) => op[0] === "r").length : -1;
+      if (removed === value.length && removed >= range.d.length) continue;
+      if (
+        rowTag !== undefined &&
+        opts.canApplyTargeted(range, key, alone, (k, tag) => this.listsWith(k, tag))
+      ) {
+        found.set(key, rowTag);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * The HTML that stands for a range whose rows are updated in place. It keeps
+   * the whitespace around the rows, so the text beside the range stays the same.
+   */
+  private rangePlaceholder(path: string, rowTag: string, range: any): string {
+    const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
+    const last = range.d.length - 1;
+    if (last < 0) return row;
+    const slot = (i: number) => this.renderSlot(range.d[last], i);
+    return rowLead(range.s) + row + (rowEnd(range.s)?.(slot) ?? "");
+  }
+
+  private listsWith(key: string, tag: string): KeyedList[] {
+    const lists: KeyedList[] = [];
+    const visit = (node: any): void => {
+      if (!node || typeof node !== "object" || Array.isArray(node)) return;
+      if (!isRangeNode(node)) {
+        // Integer keys come in ascending order, which is the page's order.
+        for (const slot of Object.keys(node)) {
+          if (/^\d+$/.test(slot)) visit(node[slot]);
+        }
+        return;
+      }
+      if (node.d.length === 0) visit(node.else);
+      const isTag = leadingTag(String(node.s[0]))?.toLowerCase() === tag;
+      for (const item of node.d) {
+        if (isTag && rangeItemKey(item, node.m?.idKey) === key) {
+          lists.push({ range: node, keys: rangeItemKeys(node.d, node.m?.idKey) });
+        }
+        visit(item);
+      }
+    };
+    visit(this.treeState);
+    return lists;
   }
 
   reset(): void {
@@ -330,16 +416,14 @@ export class TreeRenderer {
     }
 
     const merged: any = { ...existing };
+    // New rows come with the slot of their key, or have none.
+    if (Array.isArray(update.d)) delete merged.m;
 
     for (const [key, value] of Object.entries(update)) {
       const fieldPath = currentPath ? `${currentPath}.${key}` : key;
 
       // Check if value is a differential operations array
-      const isDifferentialOps =
-        Array.isArray(value) &&
-        value.length > 0 &&
-        Array.isArray(value[0]) &&
-        typeof value[0][0] === "string";
+      const isDifferentialOps = isDiffOps(value);
 
       // Check if existing value is a range structure
       const existingIsRange =
@@ -432,12 +516,7 @@ export class TreeRenderer {
       switch (opType) {
         case "r": {
           const key = operation[1];
-          const removeIndex = this.findItemIndexByKey(
-            currentItems,
-            key,
-            rangeStructure.s,
-            statePath
-          );
+          const removeIndex = indexOfItemKey(currentItems, key, this.rangeIdKeys[statePath]);
           this.logger.debug(
             `[applyDiffOpsToRange] Remove: key=${key}, index=${removeIndex}, total=${currentItems.length}`
           );
@@ -450,12 +529,7 @@ export class TreeRenderer {
           break;
         }
         case "u": {
-          const updateIndex = this.findItemIndexByKey(
-            currentItems,
-            operation[1],
-            rangeStructure.s,
-            statePath
-          );
+          const updateIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
           const changes = operation[2];
           if (updateIndex >= 0 && changes) {
             currentItems[updateIndex] = this.mergeRangeItem(
@@ -474,8 +548,8 @@ export class TreeRenderer {
             rangeStructure.s = operation[2];
           }
           currentItems.push(...itemsToAdd);
-          // A range that began empty learns its key from its first items.
-          if (operation[3]?.idKey && !rangeStructure.m) {
+          // An empty range learns its key from its first items.
+          if (operation[3]?.idKey) {
             rangeStructure.m = operation[3];
           }
           if (
@@ -498,12 +572,7 @@ export class TreeRenderer {
           break;
         }
         case "i": {
-          const targetIndex = this.findItemIndexByKey(
-            currentItems,
-            operation[1],
-            rangeStructure.s,
-            statePath
-          );
+          const targetIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
           if (targetIndex >= 0) {
             const itemsToInsert = Array.isArray(operation[2])
               ? operation[2]
@@ -517,12 +586,9 @@ export class TreeRenderer {
           const reorderedItems: any[] = [];
           const itemsByKey = new Map<string, any>();
 
-          for (const item of currentItems) {
-            const itemKey = this.getItemKey(item, rangeStructure.s, statePath);
-            if (itemKey) {
-              itemsByKey.set(itemKey, item);
-            }
-          }
+          rangeItemKeys(currentItems, this.rangeIdKeys[statePath]).forEach((itemKey, i) => {
+            if (itemKey) itemsByKey.set(itemKey, currentItems[i]);
+          });
 
           for (const orderedKey of newOrder) {
             const item = itemsByKey.get(orderedKey);
@@ -726,25 +792,26 @@ export class TreeRenderer {
     statics: string[],
     statePath?: string
   ): string {
-    const itemStatics = statics;
+    let html = statics[0] ?? "";
 
-    let html = "";
-
-    for (let i = 0; i < itemStatics.length; i++) {
-      html += itemStatics[i];
-
-      if (i < itemStatics.length - 1) {
-        const fieldKey = i.toString();
-        if (item[fieldKey] !== undefined) {
-          const itemStatePath = statePath
-            ? `${statePath}.${itemIdx}.${fieldKey}`
-            : `${itemIdx}.${fieldKey}`;
-          html += this.renderValue(item[fieldKey], fieldKey, itemStatePath);
-        }
+    for (let i = 0; i < statics.length - 1; i++) {
+      const value = item[i];
+      if (value !== null && typeof value === "object") {
+        // Only a nested node needs its path, and building one costs time.
+        const path = statePath ? `${statePath}.${itemIdx}.${i}` : `${itemIdx}.${i}`;
+        html += this.renderValue(value, String(i), path);
+      } else {
+        html += this.renderValue(value);
       }
+      html += statics[i + 1];
     }
 
     return html;
+  }
+
+  /** The HTML of one slot of a range item. */
+  renderSlot(item: any, slot: number): string {
+    return this.renderValue(item[slot]);
   }
 
   private applyDifferentialOperations(
@@ -768,24 +835,14 @@ export class TreeRenderer {
 
       switch (opType) {
         case "r": {
-          const removeIndex = this.findItemIndexByKey(
-            currentItems,
-            operation[1],
-            statics,
-            statePath
-          );
+          const removeIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
           if (removeIndex >= 0) {
             currentItems.splice(removeIndex, 1);
           }
           break;
         }
         case "u": {
-          const updateIndex = this.findItemIndexByKey(
-            currentItems,
-            operation[1],
-            statics,
-            statePath
-          );
+          const updateIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
           const changes = operation[2];
           if (updateIndex >= 0 && changes) {
             currentItems[updateIndex] = this.mergeRangeItem(
@@ -809,7 +866,7 @@ export class TreeRenderer {
             typeof operation[3] === "object" &&
             operation[3].idKey
           ) {
-            this.rangeIdKeys[statePath || ""] = operation[3].idKey;
+            this.rangeIdKeys[statePath] = operation[3].idKey;
           }
           break;
         }
@@ -824,12 +881,7 @@ export class TreeRenderer {
           break;
         }
         case "i": {
-          const targetIndex = this.findItemIndexByKey(
-            currentItems,
-            operation[1],
-            statics,
-            statePath
-          );
+          const targetIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
           if (targetIndex >= 0) {
             const itemsToInsert = Array.isArray(operation[2])
               ? operation[2]
@@ -843,12 +895,9 @@ export class TreeRenderer {
           const reorderedItems: any[] = [];
           const itemsByKey = new Map<string, any>();
 
-          for (const item of currentItems) {
-            const itemKey = this.getItemKey(item, statics, statePath);
-            if (itemKey) {
-              itemsByKey.set(itemKey, item);
-            }
-          }
+          rangeItemKeys(currentItems, this.rangeIdKeys[statePath]).forEach((itemKey, i) => {
+            if (itemKey) itemsByKey.set(itemKey, currentItems[i]);
+          });
 
           for (const orderedKey of newOrder) {
             const item = itemsByKey.get(orderedKey);
@@ -950,35 +999,6 @@ export class TreeRenderer {
     } else {
       currentItems.push(...itemsArray);
     }
-  }
-
-  private getItemKey(
-    item: any,
-    statics: any[],
-    statePath?: string
-  ): string | null {
-    // First check for auto-generated _k field (always takes priority)
-    if (item._k && typeof item._k === "string") {
-      return item._k;
-    }
-
-    if (!statePath || !this.rangeIdKeys[statePath]) {
-      return null;
-    }
-
-    const keyPosStr = this.rangeIdKeys[statePath];
-    return item[keyPosStr] || null;
-  }
-
-  private findItemIndexByKey(
-    items: any[],
-    key: string,
-    statics: any[],
-    statePath?: string
-  ): number {
-    return items.findIndex(
-      (item: any) => this.getItemKey(item, statics, statePath) === key
-    );
   }
 
   /**

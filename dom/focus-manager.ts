@@ -2,12 +2,21 @@ import { FOCUSABLE_INPUTS } from "../constants";
 import type { Logger } from "../utils/logger";
 import { cssEscape } from "../utils/css-escape";
 
+interface CaretPosition {
+  anchor: Node;
+  anchorOffset: number;
+  focus: Node;
+  focusOffset: number;
+}
+
 export class FocusManager {
   private wrapperElement: Element | null = null;
   private focusableElements: HTMLElement[] = [];
   private lastFocusedElement: HTMLElement | null = null;
   private lastFocusedSelectionStart: number | null = null;
   private lastFocusedSelectionEnd: number | null = null;
+  /** What had focus right before the morph, and the caret in editable text. */
+  private beforeMorph: { el: HTMLElement; caret: CaretPosition | null } | null = null;
 
   constructor(private readonly logger: Logger) {}
 
@@ -28,6 +37,7 @@ export class FocusManager {
     this.lastFocusedElement = null;
     this.lastFocusedSelectionStart = null;
     this.lastFocusedSelectionEnd = null;
+    this.beforeMorph = null;
   }
 
   updateFocusableElements(): void {
@@ -107,13 +117,15 @@ export class FocusManager {
   }
 
   /**
-   * Remember the focused text field and its caret right before a morph. A morph
-   * can move the focused field to a new position, which blurs it without a
-   * blur event, so the caret saved at focus time would be stale.
+   * Remember the focused element and its caret right before a morph. A morph
+   * can move the element to a new position, which blurs it without a blur
+   * event, so the caret saved at focus time would be stale.
    */
   rememberFocus(): void {
+    this.beforeMorph = null;
     const el = document.activeElement as HTMLElement | null;
     if (!el || !this.wrapperElement?.contains(el)) return;
+    this.beforeMorph = { el, caret: el.isContentEditable ? this.caret() : null };
     if (this.isTextualInput(el)) {
       this.lastFocusedElement = el;
       this.lastFocusedSelectionStart = el.selectionStart;
@@ -121,7 +133,48 @@ export class FocusManager {
     }
   }
 
+  private caret(): CaretPosition | null {
+    const sel = document.getSelection();
+    return sel?.anchorNode && sel.focusNode
+      ? {
+          anchor: sel.anchorNode,
+          anchorOffset: sel.anchorOffset,
+          focus: sel.focusNode,
+          focusOffset: sel.focusOffset,
+        }
+      : null;
+  }
+
+  /**
+   * Give focus back to the element that had it before the morph, such as a
+   * button, unless a hook set focus during the morph.
+   */
+  private refocus(before: { el: HTMLElement; caret: CaretPosition | null } | null): void {
+    if (!before || !this.wrapperElement?.contains(before.el)) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const { el, caret } = before;
+    el.focus({ preventScroll: true });
+    if (!caret || !el.contains(caret.anchor) || !el.contains(caret.focus)) return;
+    const length = (n: Node) => n.nodeValue?.length ?? n.childNodes.length;
+    document
+      .getSelection()
+      ?.setBaseAndExtent(
+        caret.anchor,
+        Math.min(caret.anchorOffset, length(caret.anchor)),
+        caret.focus,
+        Math.min(caret.focusOffset, length(caret.focus))
+      );
+  }
+
+  /**
+   * Give focus back after a morph. The last text field or select that was used
+   * comes first, also when the user went on to click a button. If there is none
+   * on the page, the element that had focus gets it back.
+   */
   restoreFocusedElement(): void {
+    const before = this.beforeMorph;
+    this.beforeMorph = null;
     this.logger.debug(
       "[Focus] restoreFocusedElement - lastFocusedElement:",
       this.lastFocusedElement?.tagName,
@@ -130,26 +183,32 @@ export class FocusManager {
     );
 
     if (!this.lastFocusedElement || !this.wrapperElement) {
-      this.logger.debug("[Focus] No element to restore");
+      this.logger.debug("[Focus] No field to restore");
+      this.refocus(before);
       return;
     }
 
     const selector = this.getElementSelector(this.lastFocusedElement);
     this.logger.debug("[Focus] Selector for last focused:", selector);
 
-    if (!selector) {
+    if (!selector && before?.el !== this.lastFocusedElement) {
       this.logger.debug("[Focus] Could not generate selector");
+      this.refocus(before);
       return;
     }
 
     let element: HTMLElement | null = null;
 
-    if (selector.startsWith("data-focus-index-")) {
+    // A name or a key can be on the page more than once, so look the field up
+    // only when it is gone itself.
+    if (this.wrapperElement.contains(this.lastFocusedElement)) {
+      element = this.lastFocusedElement;
+    } else if (selector?.startsWith("data-focus-index-")) {
       this.updateFocusableElements();
       const index = parseInt(selector.replace("data-focus-index-", ""), 10);
       element = this.focusableElements[index] || null;
       this.logger.debug("[Focus] Found by index:", index, element?.tagName);
-    } else {
+    } else if (selector) {
       element = this.wrapperElement.querySelector(selector);
       this.logger.debug(
         "[Focus] Found by selector:",
@@ -160,6 +219,7 @@ export class FocusManager {
 
     if (!element) {
       this.logger.debug("[Focus] Element not found in updated DOM");
+      this.refocus(before);
       return;
     }
 

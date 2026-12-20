@@ -1,10 +1,14 @@
-import morphdom from "morphdom";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
 import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
+import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
+import { leadingTag } from "../utils/html-tags";
+import { decodeHtml } from "../utils/decode-html";
+import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
+import { rangeItemKey, rangeItemKeys, type ListsWith } from "./tree-renderer";
 
 // Pre-compile attribute-presence regexes once at module load — these were
 // previously rebuilt on every call (per static
@@ -41,6 +45,8 @@ type ItemLookupFn = (rangePath: string, key: string) => any;
 export interface RangeDomApplierContext {
   logger: Logger;
   renderItem: RenderItemFn;
+  /** The HTML of one slot of an item, for rows that end with a slot. */
+  renderSlot?: (item: any, slot: number) => string;
   executeLifecycleHook: LifecycleHookFn;
   /**
    * Look up the current item state for the given range path + key. Used by
@@ -75,6 +81,8 @@ interface LiveRange {
   alone: boolean;
   /** Built on the first lookup; the first row wins a shared key. */
   byKey?: Map<string, Element>;
+  /** The elements with a changed gap before them, from the ops so far. */
+  gapBefore: Set<Element | null>;
   /** The node before the range, known once its last row is gone. */
   before?: ChildNode | null;
 }
@@ -122,7 +130,8 @@ export class RangeDomApplier {
     wrapper: Element,
     rangeStructure: any,
     rangePath: string,
-    alone: boolean
+    alone: boolean,
+    listsWith?: ListsWith
   ): CanApplyResult {
     this.live.delete(rangePath);
     if (!rangeStructure || typeof rangeStructure !== "object") {
@@ -148,19 +157,24 @@ export class RangeDomApplier {
 
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
-    const keys: string[] = [];
-    for (const item of items) {
-      if (this.itemHasNestedRange(item)) {
+    const keys = rangeItemKeys(items, rangeStructure.m?.idKey);
+    if (!keys.every((key): key is string => key !== undefined)) {
+      return { ok: false, reason: "item without a key" };
+    }
+    const slots = Math.max(...allStatics.map((s) => s.length)) - 1;
+    const end = rowEnd(rangeStructure.s);
+    for (const [i, item] of items.entries()) {
+      if (end && (i === 0 || !end.fixed) && end(this.slotOf(item)).includes("<")) {
+        return { ok: false, reason: "row of several elements" };
+      }
+      if (this.itemHasNestedRange(item, slots)) {
         return { ok: false, reason: "nested-range item" };
       }
-      const key = this.extractItemKey(item, rangeStructure);
-      if (key === undefined) return { ok: false, reason: "item without a key" };
-      keys.push(key);
     }
 
     const range =
       keys.length > 0
-        ? this.findRows(wrapper, keys, alone) ??
+        ? this.findRows(wrapper, keys, alone, rangeStructure, listsWith) ??
           (alone
             ? this.changedByPage(wrapper, keys, rangeStructure, rangePath)
             : undefined)
@@ -194,29 +208,62 @@ export class RangeDomApplier {
   private findRows(
     wrapper: Element,
     keys: string[],
-    alone: boolean
+    alone: boolean,
+    range: any,
+    listsWith?: ListsWith
   ): LiveRange | undefined {
     const first = cssEscape(keys[0]);
     const selector = KEY_ATTRIBUTES.map((attr) => `[${attr}="${first}"]`).join(",");
-    const sameKey = Array.from(wrapper.querySelectorAll(selector));
-    const found: LiveRange[] = [];
-    for (const el of sameKey) {
-      const container = el.parentElement;
-      if (!container || this.keyOf(el) !== keys[0]) continue;
+    const sameKey = Array.from(wrapper.querySelectorAll(selector)).filter(
+      (el) => this.keyOf(el) === keys[0]
+    );
+    const rowsAt = (el: Element): LiveRange | undefined => {
+      const container = el.parentElement!;
       // Directly in the wrapper there is no container element to skip.
       const whole = alone && container !== wrapper;
       const rows = whole
         ? this.wholeContainer(container, el, keys)
         : this.rowsFrom(el, keys);
-      if (rows) found.push({ container, rows, alone: whole });
-    }
+      return rows && { container, rows, alone: whole, gapBefore: new Set() };
+    };
+    const found = sameKey.map(rowsAt).filter((r) => r !== undefined);
+    if (found.length === 0) return undefined;
     // Another element of the same kind with the key may be this range's row, in
     // a list that the page itself changed, and the match another range's.
-    const rowTag = found[0]?.rows[0].nodeName;
-    return found.length === 1 &&
-      sameKey.filter((el) => el.nodeName === rowTag).length === 1
-      ? found[0]
-      : undefined;
+    const rowTag = found[0].rows[0].nodeName;
+    if (found.length === 1 && sameKey.filter((el) => el.nodeName === rowTag).length === 1) {
+      return found[0];
+    }
+    const mine = listsWith && this.byPageOrder(sameKey, keys[0], range, listsWith);
+    return mine && rowsAt(mine);
+  }
+
+  /**
+   * Which of the elements with this key is the range's row, when several lists
+   * have it. The page and the tree are in the same order, so the nth element
+   * belongs to the nth list. Undefined unless there are as many elements as
+   * lists, and each list's rows are on the page at its element.
+   */
+  private byPageOrder(
+    sameKey: Element[],
+    key: string,
+    range: any,
+    listsWith: ListsWith
+  ): Element | undefined {
+    const tag = leadingTag(String(range.s[0]))?.toLowerCase();
+    if (!tag) return undefined;
+    const els = sameKey.filter((el) => el.localName.toLowerCase() === tag);
+    const lists = listsWith(key, tag);
+    if (els.length !== lists.length) return undefined;
+    const allThere = lists.every(({ keys }, i) => {
+      if (!keys.every((k) => k !== undefined)) return false;
+      let start: Element | null = els[i];
+      for (let at = keys.indexOf(key); at > 0 && start; at--) {
+        start = start.previousElementSibling;
+      }
+      return start !== null && this.rowsFrom(start, keys) !== undefined;
+    });
+    return allThere ? els[lists.findIndex((list) => list.range === range)] : undefined;
   }
 
   /**
@@ -262,7 +309,7 @@ export class RangeDomApplier {
     return Array.from(container.childNodes).every(
       (n) => n.nodeType === Node.ELEMENT_NODE || isBlank(n)
     )
-      ? { container, rows: Array.from(container.children), alone: true }
+      ? { container, rows: Array.from(container.children), alone: true, gapBefore: new Set() }
       : undefined;
   }
 
@@ -384,6 +431,8 @@ export class RangeDomApplier {
       }
     }
 
+    if (range.gapBefore.size > 0) this.spaceRows(range, targetedOp);
+
     // Observability hook: increment a global counter so E2E tests can
     // assert the targeted-apply path was actually taken (vs silently
     // hitting the fallback). Opt-in: tests must initialize the property
@@ -426,19 +475,18 @@ export class RangeDomApplier {
         }
         const frame = frames.get(to);
         if (frame && frame.live !== live) return undefined;
-        if (!frame) frames.set(to, { live, rows: new Map(), rowsOnly: false });
+        if (!frame) frames.set(to, { live, rows: new Map() });
         if (atTop) break;
         live = live.parentElement;
         to = to.parentElement;
       }
       const frame = frames.get(placeholder.parentElement!)!;
-      frame.rowsOnly = alone;
       if (rows.length > 0) {
         frame.rows.set(placeholder, { first: rows[0], last: rows[rows.length - 1] });
-      } else if (!alone) {
+      } else {
         placeholder.remove();
+        if (alone) this.emptied.set(rangePath, container);
       }
-      if (alone && rows.length === 0) this.emptied.set(rangePath, container);
     }
     return planFrames(wrapper, newWrapper, frames, morphdomOptions);
   }
@@ -461,6 +509,7 @@ export class RangeDomApplier {
     }
     for (const row of gone) {
       this.fireHookOnSubtree(row, "lvt-destroyed");
+      range.gapBefore.add(row.nextElementSibling);
       row.remove();
     }
     this.setRows(range, range.rows.filter((row) => !gone.has(row)));
@@ -479,6 +528,7 @@ export class RangeDomApplier {
     const i = range.rows.indexOf(row);
     const newRow = this.renderAndParse(range, item, i, statics, rangePath);
     if (!newRow) return false;
+    range.gapBefore.add(row.nextElementSibling); // the slot at its end can change
     const morphed = this.morphRow(row, newRow, morphdomOptions);
     if (morphed !== row) {
       range.rows[i] = morphed;
@@ -500,7 +550,7 @@ export class RangeDomApplier {
       // changed). Reuse the same callbacks for behavioral consistency.
       return keepChoice(
         row.closest("select"),
-        () => morphdom(row, newRow, { ...morphdomOptions, childrenOnly: false }) as Element
+        () => morphByKey(row, newRow, { ...morphdomOptions, childrenOnly: false }) as Element
       );
     } else {
       // No morphdom options provided — fall back to wholesale replacement.
@@ -564,6 +614,8 @@ export class RangeDomApplier {
     const anchor =
       after === "first" ? null : after === "last" ? others[others.length - 1] ?? null : after;
     const nodes = rendered.map((row, i) => existing[i] ?? row);
+    // A row that the page made can stay where it is.
+    for (const row of adopted) range.gapBefore.add(row).add(row.nextElementSibling);
     this.place(range, nodes, anchor);
     const at = anchor
       ? rows.slice(0, rows.indexOf(anchor) + 1).filter((row) => !adopted.has(row)).length
@@ -601,7 +653,7 @@ export class RangeDomApplier {
         ? node === cursor || node === cursor.nextElementSibling
         : node === start;
       if (!inPlace) {
-        container.insertBefore(node, cursor ? cursor.nextSibling : start);
+        this.insertRow(range, node, cursor ? cursor.nextSibling : start);
       }
       cursor = node;
     }
@@ -669,7 +721,7 @@ export class RangeDomApplier {
     } else {
       for (let i = focused - 1; i >= 0; i--) {
         if (rows[i + 1].previousElementSibling !== rows[i]) {
-          range.container.insertBefore(rows[i], rows[i + 1]);
+          this.insertRow(range, rows[i], rows[i + 1]);
         }
       }
       this.place(range, rows.slice(focused + 1), rows[focused]);
@@ -683,6 +735,65 @@ export class RangeDomApplier {
   private setRows(range: LiveRange, rows: Element[]): void {
     range.rows = rows;
     range.byKey = undefined;
+  }
+
+  /** Insert or move a row, and note the gaps that changes. */
+  private insertRow(range: LiveRange, row: Element, before: ChildNode | null): void {
+    range.gapBefore.add(row.nextElementSibling);
+    range.container.insertBefore(row, before);
+    range.gapBefore.add(row).add(row.nextElementSibling);
+  }
+
+  /**
+   * Put between the rows what the template puts there: the end of one row and
+   * the start of the next. Inline rows run together without it. Only the gaps
+   * that the ops changed can be wrong. The main morph takes care of both ends
+   * of the range.
+   */
+  private spaceRows(
+    { container, rows, gapBefore }: LiveRange,
+    { range, statics }: TargetedRangeOp
+  ): void {
+    const end = rowEnd(statics);
+    if (!end || rows.length < 2) return;
+    const first = rows[0];
+    const afterLast = rows[rows.length - 1].nextElementSibling;
+    const lead = rowLead(statics);
+    const items: any[] = range?.d ?? [];
+    let byKey: Map<string | undefined, any> | undefined;
+    const itemOf = (row: Element): any => {
+      const key = this.keyOf(row) ?? undefined;
+      // The item is at the row's place, but not beside rows that the page made.
+      const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
+      if (item && rangeItemKey(item, range.m?.idKey) === key) return item;
+      byKey ??= new Map(rangeItemKeys(items, range.m?.idKey).map((k, i) => [k, items[i]]));
+      return byKey.get(key) ?? {};
+    };
+    for (const row of gapBefore) {
+      if (!row || row === first || row === afterLast || row.parentNode !== container) continue;
+      const above = row.previousElementSibling!;
+      const trail = end(this.slotOf(end.fixed ? {} : itemOf(above)));
+      const gap = decodeHtml(trail + lead);
+      let space: ChildNode | undefined;
+      let n = above.nextSibling;
+      while (n && n !== row) {
+        const next: ChildNode | null = n.nextSibling;
+        if (n.nodeType === Node.TEXT_NODE) {
+          if (space || !gap) n.remove();
+          else space = n;
+        }
+        n = next;
+      }
+      if (!space) {
+        if (gap) container.insertBefore(document.createTextNode(gap), row);
+      } else if (space.nodeValue !== gap) {
+        space.nodeValue = gap;
+      }
+    }
+  }
+
+  private slotOf(item: any): (slot: number) => string {
+    return (slot) => this.ctx.renderSlot?.(item, slot) ?? "";
   }
 
   private rowByKey(range: LiveRange, key: string): Element | undefined {
@@ -756,25 +867,19 @@ export class RangeDomApplier {
     return KEY_ATTR_REGEXES.some((re) => re.test(tag));
   }
 
-  private itemHasNestedRange(item: any): boolean {
-    if (!item || typeof item !== "object") return false;
-    for (const [key, val] of Object.entries(item)) {
-      if (key.startsWith("_")) continue;
-      if (val && typeof val === "object" && !Array.isArray(val)) {
-        const v = val as any;
-        if (Array.isArray(v.d) && Array.isArray(v.s)) return true;
-        if (this.itemHasNestedRange(v)) return true;
-      }
+  /** `slots` is how many slots a row can have. Reading them by number is fast. */
+  private itemHasNestedRange(item: any, slots: number): boolean {
+    for (let i = 0; i < slots; i++) {
+      const value = item[i];
+      if (value && typeof value === "object" && this.hasRange(value)) return true;
     }
     return false;
   }
 
-  private extractItemKey(item: any, rangeStructure: any): string | undefined {
-    if (!item || typeof item !== "object") return undefined;
-    if (item._k !== undefined) return String(item._k);
-    const idKey = rangeStructure?.m?.idKey;
-    if (idKey && item[idKey] !== undefined) return String(item[idKey]);
-    return undefined;
+  private hasRange(node: any): boolean {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return false;
+    if (Array.isArray(node.d) && Array.isArray(node.s)) return true;
+    return Object.entries(node).some(([key, v]) => !key.startsWith("_") && this.hasRange(v));
   }
 
   private fireHookOnSubtree(root: Element, hookName: string): void {

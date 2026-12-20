@@ -9,6 +9,7 @@ import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { nodeKey } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
+import { morphByKey } from "./utils/repeated-keys";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -44,7 +45,7 @@ import {
 } from "./attribute-registry";
 import { registerBuiltinHandlers } from "./dom/builtin-handlers";
 import { reportUnclaimedAttributes } from "./attribute-census";
-import { TreeRenderer } from "./state/tree-renderer";
+import { TreeRenderer, indexOfItemKey } from "./state/tree-renderer";
 import {
   RangeDomApplier,
   RANGE_PLACEHOLDER_ATTR,
@@ -318,6 +319,7 @@ export class LiveTemplateClient {
       logger: this.logger.child("RangeDomApplier"),
       renderItem: (item, idx, statics, sp) =>
         this.treeRenderer.renderRangeItem(item, idx, statics, sp),
+      renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
       executeLifecycleHook: (el, hook) => this.executeLifecycleHook(el, hook),
       itemLookup: (rangePath, key) => {
         // O(N) linear scan over range.d. For one `u` op per render this is
@@ -328,19 +330,7 @@ export class LiveTemplateClient {
         // Revisit if profiling shows this on the hot path.
         const range = this.treeRenderer.getTreeState()[rangePath];
         if (!range || !Array.isArray(range.d)) return null;
-        const idKey = range.m?.idKey;
-        for (const item of range.d) {
-          if (!item || typeof item !== "object") continue;
-          if (item._k === key) return item;
-          if (
-            idKey &&
-            item[idKey] !== undefined &&
-            String(item[idKey]) === key
-          ) {
-            return item;
-          }
-        }
-        return null;
+        return range.d[indexOfItemKey(range.d, key, range.m?.idKey)] ?? null;
       },
       onNodeAdded: () => {
         this.nodesAddedThisRender++;
@@ -1931,7 +1921,7 @@ export class LiveTemplateClient {
     // mutation (skipping the full HTML rebuild + morphdom diff for that
     // subtree).
     const result = this.treeRenderer.applyUpdate(update, {
-      canApplyTargeted: (rangeStructure, rangePath, alone) => {
+      canApplyTargeted: (rangeStructure, rangePath, alone, listsWith) => {
         // An in-place update touches only the rows it names, so it can't show
         // what an earlier, deferred update changed.
         if (domBehindState) return false;
@@ -1939,7 +1929,8 @@ export class LiveTemplateClient {
           element,
           rangeStructure,
           rangePath,
-          alone
+          alone,
+          listsWith
         );
         return r.ok;
       },
@@ -2076,7 +2067,7 @@ export class LiveTemplateClient {
     if (
       activeEl instanceof HTMLInputElement &&
       activeEl.list instanceof HTMLDataListElement &&
-      !tempWrapper.querySelector("[data-lvt-force-update]")
+      !this.forcesUpdate(tempWrapper, result)
     ) {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
       this.domBehindState = true;
@@ -2493,6 +2484,7 @@ export class LiveTemplateClient {
         }
         applier.endUpdate();
         tempWrapper.innerHTML = this.treeRenderer.renderState();
+        controlCounts = countControlKeys(element, tempWrapper);
       }
     }
 
@@ -2504,9 +2496,8 @@ export class LiveTemplateClient {
     this.domBehindState = false;
     try {
       const morphAll = () => {
-        controlCounts = countControlKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
-        morphdom(element, tempWrapper, morphdomOptions);
+        morphByKey(element, tempWrapper, morphdomOptions);
       };
       try {
         (morphAroundRows ?? morphAll)();
@@ -2516,6 +2507,7 @@ export class LiveTemplateClient {
         // is in its new place by now, so a second pass finishes the work.
         this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
         tempWrapper.innerHTML = this.treeRenderer.renderState();
+        controlCounts = countControlKeys(element, tempWrapper);
         morphAll();
       }
       this.rangeDomApplier.pruneEmptied();
@@ -2589,6 +2581,20 @@ export class LiveTemplateClient {
    */
   private handleUploadStartResponse(response: UploadStartResponse): void {
     this.uploadHandler.handleUploadStartResponse(response);
+  }
+
+  /**
+   * Whether the update has an element that must change now. Parses the whole
+   * page, but only while a field with a datalist has focus.
+   */
+  private forcesUpdate(tempWrapper: Element, result: UpdateResult): boolean {
+    const selector = "[data-lvt-force-update]";
+    if (tempWrapper.querySelector(selector)) return true;
+    // The rows that are updated in place are not in tempWrapper.
+    if (!result.targetedOps?.length) return false;
+    const page = document.createElement("template");
+    page.innerHTML = this.treeRenderer.renderState();
+    return page.content.querySelector(selector) !== null;
   }
 
   /**

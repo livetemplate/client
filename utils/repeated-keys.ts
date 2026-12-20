@@ -1,0 +1,144 @@
+import morphdom from "morphdom";
+import { KEY_ATTRIBUTES, nodeKey } from "./node-key";
+
+const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
+
+/**
+ * Keys for the elements whose own key is under a root more than once: two lists
+ * of the same items, or a row and a button in it. morphdom knows one element per
+ * key and leaves the others on the page, so each gets a key that says where it
+ * is: in which keyed element, on which way from there, and which one of them.
+ * Elements with a key of their own are not in the map.
+ */
+function scopeRepeatedKeys(...roots: Element[]): Map<Node, string> {
+  const scoped = new Map<Node, string>();
+  const trees = roots.map((root) => Array.from(root.querySelectorAll(KEYED_SELECTOR)));
+  const repeated = new Set<string>();
+  trees.forEach((els, i) => {
+    const own = nodeKey(roots[i]);
+    const seen = new Set<string>(own ? [own] : []);
+    for (const el of els) {
+      const key = nodeKey(el);
+      if (!key) continue;
+      if (seen.has(key)) repeated.add(key);
+      else seen.add(key);
+    }
+  });
+  if (repeated.size === 0) return scoped;
+
+  // The parents of these elements, and the key that each one is in. When both
+  // trees have the same ones, the nth belongs to the nth, also if something
+  // came before them.
+  const parents = trees.map(
+    (els) => [...new Set(els.filter((el) => repeated.has(nodeKey(el)!)).map((el) => el.parentNode!))]
+  );
+  const keysAbove = parents.map((list) =>
+    list.map((p) => (p as Element).closest?.(KEYED_SELECTOR)).map((el) => (el ? nodeKey(el) : ""))
+  );
+  const samePlaces = JSON.stringify(keysAbove[0]) === JSON.stringify(keysAbove[1]);
+
+  trees.forEach((els, i) => {
+    const root = roots[i];
+    const scopes = new Map<Node, string>(
+      samePlaces ? parents[i].map((parent, n) => [parent, `#${n}`]) : []
+    );
+    const used = new Map<string, number>();
+    // The scope of a parent: its keyed ancestor, and the way from there. An
+    // ancestor comes before what is in it, so its own key is already scoped.
+    const scopeOf = (parent: Node): string => {
+      let scope = scopes.get(parent);
+      if (scope === undefined) {
+        const el = parent as Element;
+        const key = parent === root ? "" : nodeKey(el);
+        if (key !== undefined) {
+          scope = JSON.stringify([scoped.get(parent) ?? key]);
+        } else {
+          let n = 0;
+          for (let e = el.previousElementSibling; e; e = e.previousElementSibling) {
+            if (e.nodeName === el.nodeName) n++;
+          }
+          scope = `${scopeOf(parent.parentNode!)}/${el.nodeName}${n}`;
+        }
+        scopes.set(parent, scope);
+      }
+      return scope;
+    };
+    for (const el of els) {
+      const key = nodeKey(el);
+      if (!key || !repeated.has(key)) continue;
+      const place = JSON.stringify([scopeOf(el.parentNode!), key]);
+      const n = used.get(place) ?? 0;
+      used.set(place, n + 1);
+      scoped.set(el, `${place}#${n}`);
+    }
+  });
+  return scoped;
+}
+
+const REPEATED = new Error("a key is in the live tree twice");
+
+/**
+ * morphdom, for trees that can hold a key more than once.
+ *
+ * Before it changes anything, morphdom asks for the key of each element in the
+ * live tree. If one comes twice, the run stops there and starts again with
+ * scoped keys. So only a tree with a repeated key pays for the search.
+ */
+export function morphByKey(from: Element, to: Element, options: any): Node {
+  const keyOf: (node: Node) => string | undefined = options.getNodeKey ?? (() => undefined);
+  try {
+    return morphOnce(from, to, options, keyOf, true);
+  } catch (err) {
+    if (err !== REPEATED) throw err;
+  }
+  const scoped = scopeRepeatedKeys(from, to);
+  return morphOnce(from, to, options, (node) => scoped.get(node) ?? keyOf(node), false);
+}
+
+/**
+ * One morphdom run. morphdom leaves an element that needs no update as it is,
+ * but still hands out the keyed elements in it to new elements with the same
+ * keys, for example to the rows of a second list that now shows. Such a new
+ * element gets no key here, so the one on the page stays where it is.
+ */
+function morphOnce(
+  from: Element,
+  to: Element,
+  options: any,
+  keyOf: (node: Node) => string | undefined,
+  stopAtRepeat: boolean
+): Node {
+  const own = keyOf(from);
+  const live = new Map<string, Node>(own ? [[own, from]] : []);
+  const kept = new Set<Node>();
+  const isKept = (node: Node): boolean => {
+    for (let n: Node | null = node; n && n !== from; n = n.parentNode) {
+      if (kept.has(n)) return true;
+    }
+    return false;
+  };
+  let indexing = true;
+  return morphdom(from, to, {
+    ...options,
+    getNodeKey: (node: Node) => {
+      const key = keyOf(node);
+      if (indexing) {
+        if (node === to) {
+          indexing = false;
+        } else if (key) {
+          const before = live.size;
+          if (live.set(key, node).size === before && stopAtRepeat) throw REPEATED;
+        }
+        return key;
+      }
+      if (!key || kept.size === 0) return key;
+      const owner = live.get(key);
+      return owner && owner !== node && isKept(owner) ? undefined : key;
+    },
+    onBeforeElUpdated: (fromEl: HTMLElement, toEl: HTMLElement) => {
+      const update = options.onBeforeElUpdated?.(fromEl, toEl) ?? true;
+      if (update === false && fromEl.firstElementChild) kept.add(fromEl);
+      return update;
+    },
+  });
+}
