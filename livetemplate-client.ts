@@ -1463,7 +1463,7 @@ export class LiveTemplateClient {
           Accept: "application/json",
           // Do NOT set Content-Type — browser sets multipart boundary automatically
         },
-        body: redactFormData(formData),
+        body: redactFormData(formData, form),
       });
 
       if (!response.ok) {

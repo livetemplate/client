@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A field marked `data-lvt-redact` keeps its value in the browser in every message.** The client now sends the placeholder instead of the value in all of these:
+- **A field marked `data-lvt-redact` keeps its value in the browser in every message the client sends.** The client now sends the placeholder instead of the value in all of these:
   - a form submit, also with a file;
   - an `lvt-on:input` on a field with no `name`;
   - a field tied to its form with `form=`;

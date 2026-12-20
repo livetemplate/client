@@ -226,19 +226,24 @@ export function redactOutgoingMessage<T>(message: T, opts?: RedactOptions): T {
 
 /**
  * Redact an outgoing multipart `FormData`: every entry whose key names a
- * redacted field, by `name` or by field name, becomes a JSON-encoded sentinel.
- * Returns a new FormData when anything changes and never changes `formData`.
- * Used inside both multipart senders (the Tier-1 file-upload submit and the
- * proxied upload), which bypass the JSON payload.
+ * redacted field, by `name` or by field name, becomes a JSON-encoded sentinel,
+ * and a redacted field that `root` (the submitted form) owns gets one even
+ * when FormData left it out. Returns a new FormData when anything changes and
+ * never changes `formData`. Used inside both multipart senders (the Tier-1
+ * file-upload submit and the proxied upload), which bypass the JSON payload.
  *
  * FormData values are strings, so the sentinel is JSON-encoded; the server
  * recognises a redacted multipart field by parsing the value and finding
  * `redacted:true` (mirroring the object sentinel on the JSON path).
  */
-export function redactFormData(formData: FormData, opts?: RedactOptions): FormData {
+export function redactFormData(
+  formData: FormData,
+  root: Element | null = null,
+  opts?: RedactOptions,
+): FormData {
   let copy: FormData | null = null;
   applyOutgoingRedaction(
-    null,
+    root,
     opts,
     (key, field) => {
       const values = (copy ?? formData).getAll(key);

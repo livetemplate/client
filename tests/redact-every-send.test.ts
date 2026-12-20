@@ -136,12 +136,13 @@ describe("a data-lvt-redact value is never sent", () => {
 
   it("multipart upload of a form with a file", async () => {
     const w = wire(
-      `<form name="save"><input type="file" name="doc"><input name="ssn" data-lvt-redact="ssn"><button>go</button></form>`
+      `<form name="save"><input type="file" name="doc"><input name="ssn" data-lvt-redact="ssn"><input data-lvt-redact="pin"><button>go</button></form>`
     );
     await connect();
     const file = new File(["bytes"], "scan.pdf");
     Object.defineProperty(w.querySelector('input[type="file"]'), "files", { value: [file] });
     (w.querySelector('input[name="ssn"]') as HTMLInputElement).value = SECRET;
+    (w.querySelector('input[data-lvt-redact="pin"]') as HTMLInputElement).value = SECRET;
 
     submit(w.querySelector("form")!);
     await jest.advanceTimersByTimeAsync(10);
@@ -149,6 +150,7 @@ describe("a data-lvt-redact value is never sent", () => {
     const entries = fetchBodies();
     expect(entries).toContain("lvt-action=save");
     expect(entries).toContain(`ssn=${JSON.stringify(SENTINEL)}`);
+    expect(entries).toContain(`pin=${JSON.stringify({ redacted: true, field: "pin" })}`);
     expect(pendingDetails).toHaveLength(1);
     expectNoSecret();
   });

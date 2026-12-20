@@ -176,7 +176,7 @@ describe("redactFormData", () => {
     fd.set("note", "trip");
     fd.set("passport", "X1234567");
 
-    const out = redactFormData(fd, { storage, scope: "s1" });
+    const out = redactFormData(fd, null, { storage, scope: "s1" });
 
     expect(out.get("passport")).toBe(JSON.stringify({ redacted: true, field: "passport" }));
     expect(out.get("note")).toBe("trip");
@@ -191,7 +191,7 @@ describe("redactFormData", () => {
     fd.set("passport", "SECRET-999");
     fd.append("passport", "SECRET-999");
 
-    const out = redactFormData(fd, { storage, scope: "s1" });
+    const out = redactFormData(fd, null, { storage, scope: "s1" });
 
     for (const [, value] of out.entries()) {
       expect(String(value)).not.toContain("SECRET-999");
@@ -204,7 +204,7 @@ describe("redactFormData", () => {
     fd.set("passport", "secret");
     fd.set("doc", new File(["bytes"], "scan.pdf"));
 
-    const out = redactFormData(fd, { storage, scope: "s1" });
+    const out = redactFormData(fd, null, { storage, scope: "s1" });
 
     expect((out.get("doc") as File).name).toBe("scan.pdf");
   });
@@ -214,7 +214,7 @@ describe("redactFormData", () => {
     const fd = new FormData();
     fd.set("tax_id", "42");
 
-    const out = redactFormData(fd, { storage, scope: "s1" });
+    const out = redactFormData(fd, null, { storage, scope: "s1" });
 
     expect(out.get("tax_id")).toBe(JSON.stringify({ redacted: true, field: "tax_id" }));
   });
@@ -224,7 +224,7 @@ describe("redactFormData", () => {
     const fd = new FormData();
     fd.set("passport", "secret");
 
-    const out = redactFormData(fd, { storage: new ThrowingStorage(), scope: "s1" });
+    const out = redactFormData(fd, null, { storage: new ThrowingStorage(), scope: "s1" });
 
     expect(out.get("passport")).toBe(JSON.stringify({ redacted: true, field: "passport" }));
   });
@@ -234,8 +234,18 @@ describe("redactFormData", () => {
     const fd = new FormData();
     fd.set("plain", "visible");
 
-    expect(redactFormData(fd, { storage, scope: "s1" })).toBe(fd);
+    expect(redactFormData(fd, null, { storage, scope: "s1" })).toBe(fd);
     expect(storage.length).toBe(0);
+  });
+
+  it("adds the sentinel for a redacted field of the form that FormData left out", () => {
+    const form = attachForm(`<input data-lvt-redact="tax_id" value="42" />`);
+    const fd = new FormData(form);
+
+    const out = redactFormData(fd, form, { storage, scope: "s1" });
+
+    expect(out.get("tax_id")).toBe(JSON.stringify({ redacted: true, field: "tax_id" }));
+    expect(storage.getItem("lvt-redact:s1:tax_id")).toBe("42");
   });
 
   it("leaves an existing sentinel unchanged and does not store again", () => {
@@ -243,7 +253,7 @@ describe("redactFormData", () => {
     const fd = new FormData();
     fd.set("passport", JSON.stringify({ redacted: true, field: "passport" }));
 
-    expect(redactFormData(fd, { storage, scope: "s1" })).toBe(fd);
+    expect(redactFormData(fd, null, { storage, scope: "s1" })).toBe(fd);
     expect(storage.length).toBe(0);
   });
 });
