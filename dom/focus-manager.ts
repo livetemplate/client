@@ -169,8 +169,8 @@ export class FocusManager {
 
   /**
    * Give focus back after a morph. The last text field or select that was used
-   * comes first, also when the user went on to click a button. If there is none,
-   * the element that had focus gets it back.
+   * comes first, also when the user went on to click a button. If there is none
+   * on the page, the element that had focus gets it back.
    */
   restoreFocusedElement(): void {
     const before = this.beforeMorph;
@@ -193,6 +193,7 @@ export class FocusManager {
 
     if (!selector && before?.el !== this.lastFocusedElement) {
       this.logger.debug("[Focus] Could not generate selector");
+      this.refocus(before);
       return;
     }
 
@@ -218,6 +219,7 @@ export class FocusManager {
 
     if (!element) {
       this.logger.debug("[Focus] Element not found in updated DOM");
+      this.refocus(before);
       return;
     }
 

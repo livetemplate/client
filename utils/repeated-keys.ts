@@ -26,9 +26,22 @@ function scopeRepeatedKeys(...roots: Element[]): Map<Node, string> {
   });
   if (repeated.size === 0) return scoped;
 
+  // The parents of these elements, and the key that each one is in. When both
+  // trees have the same ones, the nth belongs to the nth, also if something
+  // came before them.
+  const parents = trees.map(
+    (els) => [...new Set(els.filter((el) => repeated.has(nodeKey(el)!)).map((el) => el.parentNode!))]
+  );
+  const keysAbove = parents.map((list) =>
+    list.map((p) => (p as Element).closest?.(KEYED_SELECTOR)).map((el) => (el ? nodeKey(el) : ""))
+  );
+  const samePlaces = JSON.stringify(keysAbove[0]) === JSON.stringify(keysAbove[1]);
+
   trees.forEach((els, i) => {
     const root = roots[i];
-    const scopes = new Map<Node, string>();
+    const scopes = new Map<Node, string>(
+      samePlaces ? parents[i].map((parent, n) => [parent, `#${n}`]) : []
+    );
     const used = new Map<string, number>();
     // The scope of a parent: its keyed ancestor, and the way from there. An
     // ancestor comes before what is in it, so its own key is already scoped.

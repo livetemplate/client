@@ -1,19 +1,28 @@
+import { isVoidTag, leadingTag } from "../utils/html-tags";
+
 /** The HTML that a row starts with, before its element: whitespace, or none. */
 export function rowLead(statics: string[]): string {
   return /^[^<]*/.exec(statics[0])![0];
 }
 
 /**
- * The HTML that a row ends with, after its last element. A row can end with a
- * slot that is empty (`</b> {{if .New}}<i>new</i>{{end}}`), so this goes back
- * over the slots until there is a tag. `slot` gives the HTML of one.
+ * The HTML after a row's element: whitespace, or more elements. A row can end
+ * with a slot (`</b> {{if .New}}<i>new</i>{{end}}`), and `slot` gives the HTML of
+ * one. Undefined for a row without its closing tag (`<li>text`), because what
+ * comes last is then inside the row.
  */
-export function rowTrail(statics: string[], slot: (i: number) => string): string {
-  let html = "";
+export function rowTrail(
+  statics: string[],
+  slot: (i: number) => string
+): string | undefined {
+  const tag = leadingTag(statics[0]);
+  if (!tag) return undefined;
+  const close = isVoidTag(tag) ? ">" : `</${tag}`;
+  let after = "";
   for (let i = statics.length - 1; i >= 0; i--) {
-    html = statics[i] + html;
-    if (i > 0 && !html.includes(">")) html = slot(i - 1) + html;
-    if (html.includes(">")) break;
+    const at = statics[i].lastIndexOf(close);
+    if (at >= 0) return statics[i].slice(statics[i].indexOf(">", at) + 1) + after;
+    after = (i > 0 ? slot(i - 1) : "") + statics[i] + after;
   }
-  return html.slice(html.lastIndexOf(">") + 1);
+  return undefined;
 }

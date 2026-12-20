@@ -309,7 +309,7 @@ export class TreeRenderer {
     const last = range.d.length - 1;
     if (last < 0) return row;
     const slot = (i: number) => this.renderSlot(range.d[last], i);
-    return rowLead(range.s) + row + rowTrail(range.s, slot);
+    return rowLead(range.s) + row + (rowTrail(range.s, slot) ?? "");
   }
 
   private listsWith(key: string, tag: string): KeyedList[] {

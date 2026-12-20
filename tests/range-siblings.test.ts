@@ -794,12 +794,56 @@ describe("the whitespace of rows that end or start in an unusual way", () => {
     }
   );
 
+  it("is right beside a row that the page made", () => {
+    const page = open({ s: ["<p>", "</p>"], "0": list(['<b data-key="', '">', "</b> "]) });
+    row(page, "a").insertAdjacentHTML("afterend", '<b data-key="n">n</b>');
+    page.update({ "0": [["i", "a", [item("n")]]] });
+  });
+
+  it("is right when a slot at the end of a row changes to a space", () => {
+    const page = open({ s: ["<p>", "</p>"], "0": list(['<b data-key="', '">', "</b>", ""], { "2": "" }) });
+    page.update({ "0": [["u", "a", { "2": { s: [" "] } }]] });
+  });
+
   it("leaves the text between rows that stay together as it is", () => {
     const page = open({ s: ["<main>", "</main>"], "0": list(['<b data-key="', '">', "</b>\n"]) });
     const between = row(page, "a").nextSibling;
     page.update({ "0": append("d") });
     page.update({ "0": [["o", ["d", "a", "b", "c"]]] });
     expect(row(page, "a").nextSibling).toBe(between);
+  });
+});
+
+describe("rows that leave out their closing tag", () => {
+  it.each([
+    ["list items", ["<ul>", "</ul>"], ['<li data-key="', '">', ""]],
+    ["list items on their own lines", ["<ul>", "</ul>"], ['<li data-key="', '"><b>b</b>', ""]],
+    ["options", ["<select>", "</select>"], ['<option data-key="', '">', ""]],
+    ["table rows", ["<table><tr><th>h</th></tr>", "</table>"], ['<tr data-key="', '"><td>', ""]],
+  ])("%s", (_name, s, statics) => {
+    const page = open({ s, "0": { ...range("a", "b"), s: statics } });
+    page.update({ "0": append("c") });
+    page.update({ "0": [["u", "a", { "1": "new" }]] });
+    page.update({ "0": [["o", ["c", "a", "b"]]] });
+    page.update({ "0": [["r", "a"]] });
+    expect(page.hits()).toBe(4);
+  });
+});
+
+describe("rows with a second element that an if shows", () => {
+  const more = { s: ["<hr>"] };
+  it.each<[string, any]>([
+    ["is removed", [["r", "b"]]],
+    ["moves", [["o", ["c", "b", "a"]]]],
+    ["loses it", [["u", "b", { "2": "" }]]],
+    ["is last and removed", [["o", ["a", "c", "b"]], ["r", "b"]]],
+  ])("is right when the row %s", (_name, ops) => {
+    const d = ["a", "b", "c"].map((k) => ({ ...item(k), "2": k === "b" ? more : "" }));
+    for (const rows of [d, d.slice(0, 2)]) {
+      const page = open({ s: ["<main>", "</main>"], "0": { ...range(), d: rows, s: ['<p data-key="', '">', "</p>", ""] } });
+      const keys = rows.map((r) => r["0"]);
+      page.update({ "0": ops.map((op: any) => (op[0] === "o" ? ["o", op[1].filter((k: string) => keys.includes(k))] : op)) });
+    }
   });
 });
 
@@ -944,6 +988,23 @@ describe("lists with the same keys", () => {
     page.update({ [second]: { s: ["<ol>", "</ol>"], "0": range("b") } });
   });
 
+  it("keeps what the user typed in its list when something comes before both", () => {
+    const fields = { ...range("a", "b"), s: ['<li data-key="', '"><input name="qty"><i>', "</i></li>"] };
+    const page = open({
+      s: ["<main>", "<section><h2>1</h2>", "</section><section><h2>2</h2>", "</section></main>"],
+      "0": "",
+      "1": fields,
+      "2": fields,
+    });
+    const input = page.wrapper.querySelectorAll("input")[3];
+    input.value = "typed";
+    input.focus();
+    page.update({ "0": { s: ["<section>notice</section>"] } });
+    expect(page.wrapper.querySelectorAll("input")[3]).toBe(input);
+    expect(input.value).toBe("typed");
+    expect(document.activeElement).toBe(input);
+  });
+
   it("updates a row that holds an element with the row's key", () => {
     const button = { s: ['<button data-key="', '">x</button>'], "0": "a" };
     const page = open({
@@ -1006,6 +1067,23 @@ describe("focus after an update", () => {
     row(page, "a").querySelector("button")!.focus();
     page.update({ "0": "2" });
     expect(document.activeElement).toBe(input);
+  });
+
+  it("stays on a button when the field used before it is gone", () => {
+    const page = open({
+      s: ["<main>", "", "", "</main>"],
+      "0": moves.first,
+      "1": { s: ['<input name="gone">'] },
+      "2": fields("a", "b", "c"),
+    });
+    page.wrapper.querySelector("input")!.focus();
+    const button = row(page, "b").querySelector("button")!;
+    button.focus();
+    page.update({ "1": "" });
+    button.focus();
+    page.update({ "0": moves.then, "2": [["r", "a"]] });
+    page.update({ "0": moves.first, "2": [["o", ["c", "b"]]] });
+    expect(document.activeElement).toBe(button);
   });
 
   it("stays where a hook put it during the update", () => {

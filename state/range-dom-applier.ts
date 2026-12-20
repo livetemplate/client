@@ -158,7 +158,17 @@ export class RangeDomApplier {
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
     const keys: string[] = [];
+    // With no slot after the row's element, one look does for all rows.
+    let endsWithSlot = true;
     for (const item of items) {
+      if (endsWithSlot) {
+        endsWithSlot = false;
+        const trail = rowTrail(rangeStructure.s, (slot) => {
+          endsWithSlot = true;
+          return this.ctx.renderSlot?.(item, slot) ?? "";
+        });
+        if (trail?.includes("<")) return { ok: false, reason: "row of several elements" };
+      }
       if (this.itemHasNestedRange(item)) {
         return { ok: false, reason: "nested-range item" };
       }
@@ -523,6 +533,7 @@ export class RangeDomApplier {
     const i = range.rows.indexOf(row);
     const newRow = this.renderAndParse(range, item, i, statics, rangePath);
     if (!newRow) return false;
+    range.gapBefore.add(row.nextElementSibling); // the slot at its end can change
     const morphed = this.morphRow(row, newRow, morphdomOptions);
     if (morphed !== row) {
       range.rows[i] = morphed;
@@ -608,6 +619,8 @@ export class RangeDomApplier {
     const anchor =
       after === "first" ? null : after === "last" ? others[others.length - 1] ?? null : after;
     const nodes = rendered.map((row, i) => existing[i] ?? row);
+    // A row that the page made can stay where it is.
+    for (const row of adopted) range.gapBefore.add(row).add(row.nextElementSibling);
     this.place(range, nodes, anchor);
     const at = anchor
       ? rows.slice(0, rows.indexOf(anchor) + 1).filter((row) => !adopted.has(row)).length
@@ -759,6 +772,7 @@ export class RangeDomApplier {
         const item = items.get(this.keyOf(above) ?? undefined);
         return item ? this.ctx.renderSlot?.(item, slot) ?? "" : "";
       });
+      if (trail === undefined) return;
       const gap = decodeHtml(trail + lead);
       let space: ChildNode | undefined;
       let n = above.nextSibling;

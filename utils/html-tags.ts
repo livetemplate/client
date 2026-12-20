@@ -4,6 +4,10 @@ const VOID_TAGS = new Set([
   "source", "track", "wbr",
 ]);
 
+export function isVoidTag(tag: string): boolean {
+  return VOID_TAGS.has(tag.toLowerCase());
+}
+
 /** The tag name that a piece of template HTML starts with, or undefined. */
 export function leadingTag(html: string): string | undefined {
   return /^\s*<([a-zA-Z][^\s/>]*)/.exec(html)?.[1];
@@ -12,7 +16,7 @@ export function leadingTag(html: string): string | undefined {
 /** An element with one attribute and no content, as HTML. */
 export function emptyElement(tag: string, attr: string, value: string): string {
   const open = `<${tag} ${attr}="${value}">`;
-  return VOID_TAGS.has(tag.toLowerCase()) ? open : `${open}</${tag}>`;
+  return isVoidTag(tag) ? open : `${open}</${tag}>`;
 }
 
 /**
@@ -29,6 +33,6 @@ export function slotFillsParent(statics: string[], slot: number): boolean {
   const tag = html.slice(html.lastIndexOf("<"));
   const name = /^<([a-zA-Z][^\s/>]*)(?:[^"'>]|"[^"]*"|'[^']*')*>$/.exec(tag)?.[1];
   return (
-    name !== undefined && !tag.endsWith("/>") && !VOID_TAGS.has(name.toLowerCase())
+    name !== undefined && !tag.endsWith("/>") && !isVoidTag(name)
   );
 }
