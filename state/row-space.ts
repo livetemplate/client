@@ -23,12 +23,12 @@ export interface RowEnd {
 export function rowEnd(statics: string[]): RowEnd | undefined {
   const tag = leadingTag(statics[0]);
   if (!tag) return undefined;
-  const close = isVoidTag(tag) ? ">" : `</${tag}`;
+  // Up to the last closing tag: the name must end there, so </p is not </pre>.
+  const upToClose = isVoidTag(tag) ? /^[^]*>/ : new RegExp(`^[^]*</${tag}\\s*>`, "i");
   let first = statics.length - 1;
-  while (first >= 0 && !statics[first].includes(close)) first--;
+  while (first >= 0 && !upToClose.test(statics[first])) first--;
   if (first < 0) return undefined;
-  const closing = statics[first];
-  const start = closing.slice(closing.indexOf(">", closing.lastIndexOf(close)) + 1);
+  const start = statics[first].replace(upToClose, "");
   const end = (slot: SlotHtml) => {
     let html = start;
     for (let i = first; i < statics.length - 1; i++) html += slot(i) + statics[i + 1];

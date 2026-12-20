@@ -5,6 +5,20 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Rows keep the whitespace between them.** When a live update added, moved or removed a row, the line break or space between two rows could go missing, and inline rows ran together.
+- **Focus stays where it was.** When an update compares the whole page, the focused button or field keeps its focus. It no longer jumps to another field with the same name.
+- **A key can be on the page twice.** Rows went stale, or disappeared, when two lists had the same keys. They are now told apart by their place.
+- **Keys with an escaped character work.** A row with a key such as `a&b` was lost in a reorder.
+- **A forced update in a list row is not held back.** A row with `data-lvt-force-update` used to wait while a field with a datalist had focus.
+
+### Changed
+
+- **Two lists with the same keys update faster.** An update of one of them compared the whole page. It now changes only that list's rows: with 1,000 rows in each, it takes about 5 ms instead of 16 ms.
+
 ## [v0.39.4] - 2026-12-19
 
 ### Changes

@@ -8,9 +8,9 @@ export const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(", 
  * per key per call, so a duplicate that stays on the page warns on every patch.
  *
  * The page stays right, because a repeated key is scoped by its place (see
- * morphByKey), but an element that moves to another parent is then made
- * anew, and focus and typed text in it are lost. The cost grows with the number of keyed elements, so callers run
- * this only in debug mode.
+ * morphByKey), but an element that moves to another parent is then made anew,
+ * and focus and typed text in it are lost. The cost grows with the number of
+ * keyed elements, so callers run this only in debug mode.
  */
 export function warnDuplicateKeys(root: Element, logger: Logger): void {
   const tagsByKey = new Map<string, string[]>();

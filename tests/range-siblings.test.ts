@@ -847,7 +847,33 @@ describe("rows with a second element that an if shows", () => {
   });
 });
 
+describe("rows with a second element whose name starts like the row's", () => {
+  it.each([
+    ["a pre after a p", ['<p data-key="', '">', "</p><pre>x</pre>"]],
+    ["an article after an a", ['<a data-key="', '">', "</a> <article>x</article>"]],
+  ])("is right with %s", (_name, s) => {
+    for (const ops of [[["r", "b"]], [["o", ["c", "b", "a"]]], append("d")]) {
+      const page = open({ s: ["<main>", "</main>"], "0": { ...range("a", "b", "c"), s } });
+      page.update({ "0": ops });
+    }
+    for (const ops of [[["r", "a"]], [["u", "a", { "1": "new" }]], append("b")]) {
+      const page = open({ s: ["<main>", "</main>"], "0": { ...range("a"), s } });
+      page.update({ "0": ops });
+    }
+  });
+});
+
 describe("keys with a character that HTML escapes", () => {
+  it("are told apart in two lists with the same keys", () => {
+    const list = () => ({ ...range(), d: ["a&amp;b", "c&amp;d"].map(item) });
+    const page = open({ s: ["<nav>", "</nav><main>", "</main>"], "0": list(), "1": list() });
+    page.update({ "1": [["u", "a&b", { "1": "new" }]] });
+    page.update({ "0": [["r", "c&d"]] });
+    expect(page.wrapper.querySelector("nav")!.textContent).toBe("a&b");
+    expect(page.wrapper.querySelector("main")!.textContent).toBe("newc&d");
+    expect(page.hits()).toBe(2);
+  });
+
   it.each([[["<p data-key=\"", "\">", "</p>"]], [["<dt data-key=\"", "\">", "</dt><dd>x</dd>"]]])(
     "are found by every operation, %j",
     (s) => {
