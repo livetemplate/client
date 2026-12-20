@@ -695,6 +695,92 @@ describe("ChangeAutoWirer", () => {
       expect(sendSpy).not.toHaveBeenCalled();
     });
 
+    describe("an unmarked field that shares a key with a data-lvt-redact field", () => {
+      const typeInto = (el: HTMLInputElement, value: string) => {
+        el.value = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        jest.advanceTimersByTime(300);
+      };
+
+      it("sends no change when a marked field in another form has its name", () => {
+        wrapper.innerHTML =
+          '<form name="a"><input name="ssn" data-lvt-redact="ssn"></form>' +
+          '<form name="b"><input id="plain" name="ssn"></form>';
+        setupWirer({ s: ['<input name="ssn" value="', '">'], "0": "" });
+        wirer.wireElements();
+
+        typeInto(wrapper.querySelector("#plain") as HTMLInputElement, "public-text");
+
+        expect(sendSpy).not.toHaveBeenCalled();
+      });
+
+      it("sends no change when its name is a marked field's redact field", () => {
+        wrapper.innerHTML =
+          '<input name="user_email" data-lvt-redact="email"><input id="plain" name="email">';
+        setupWirer({ s: ['<input name="email" value="', '">'], "0": "" });
+        wirer.wireElements();
+
+        typeInto(wrapper.querySelector("#plain") as HTMLInputElement, "public-text");
+
+        expect(sendSpy).not.toHaveBeenCalled();
+      });
+
+      it("sends no change when the marked field outside the wrapper has its name", () => {
+        const outside = document.createElement("input");
+        outside.setAttribute("name", "ssn");
+        outside.setAttribute("data-lvt-redact", "ssn");
+        document.body.appendChild(outside);
+        wrapper.innerHTML = '<input id="plain" name="ssn">';
+        setupWirer({ s: ['<input name="ssn" value="', '">'], "0": "" });
+        wirer.wireElements();
+
+        typeInto(wrapper.querySelector("#plain") as HTMLInputElement, "public-text");
+
+        expect(sendSpy).not.toHaveBeenCalled();
+      });
+
+      it("sends no change from a select whose name a marked field shares", () => {
+        wrapper.innerHTML =
+          '<input name="country" data-lvt-redact="country">' +
+          '<select name="country"><option value="a">A</option><option value="b">B</option></select>';
+        wirer.setCapabilities(["change"]);
+        wirer.wireElements();
+
+        const select = wrapper.querySelector("select")!;
+        select.value = "b";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        jest.advanceTimersByTime(300);
+
+        expect(sendSpy).not.toHaveBeenCalled();
+      });
+
+      it("sends no change once a marked field with its name is rendered later", () => {
+        wrapper.innerHTML = '<input id="plain" name="ssn">';
+        setupWirer({ s: ['<input name="ssn" value="', '">'], "0": "" });
+        wirer.wireElements();
+        wrapper.insertAdjacentHTML("beforeend", '<input name="ssn" data-lvt-redact="ssn">');
+        wirer.wireElements();
+
+        typeInto(wrapper.querySelector("#plain") as HTMLInputElement, "public-text");
+
+        expect(sendSpy).not.toHaveBeenCalled();
+      });
+
+      it("still sends its own value when no marked field shares a key", () => {
+        wrapper.innerHTML =
+          '<input name="other" data-lvt-redact="other"><input id="plain" name="ssn">';
+        setupWirer({ s: ['<input name="ssn" value="', '">'], "0": "" });
+        wirer.wireElements();
+
+        typeInto(wrapper.querySelector("#plain") as HTMLInputElement, "public-text");
+
+        expect(sendSpy).toHaveBeenCalledWith({
+          action: "change",
+          data: { ssn: "public-text" },
+        });
+      });
+    });
+
     it("skips select inside form with lvt-form:no-intercept", () => {
       const form = document.createElement("form");
       form.setAttribute("lvt-form:no-intercept", "");

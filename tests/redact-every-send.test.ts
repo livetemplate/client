@@ -196,6 +196,44 @@ describe("a data-lvt-redact value is never sent", () => {
     expectNoSecret();
   });
 
+  it("change auto-wiring of an unmarked field that shares the name of a marked one", async () => {
+    const w = wire(
+      `<form name="a"><input name="ssn" data-lvt-redact="ssn"></form><form name="b"><input id="plain" name="ssn" value=""></form>`
+    );
+    await connect();
+    const wirer = (client as any).changeAutoWirer;
+    wirer.setCapabilities(["change"]);
+    wirer.analyzeStatics({ s: ['<input id="plain" name="ssn" value="', '">'], "0": "" });
+    wirer.wireElements();
+
+    typeInto(w.querySelector("#plain") as HTMLInputElement, "public-text");
+    await jest.advanceTimersByTimeAsync(2000);
+
+    expect(frames().map((f) => JSON.parse(f).action)).not.toContain("change");
+  });
+
+  it("field with an empty data-lvt-redact", async () => {
+    const w = wire(`<input name="ssn" data-lvt-redact lvt-on:input="typed">`);
+    await connect();
+
+    typeInto(w.querySelector("input")!, SECRET);
+    await jest.advanceTimersByTimeAsync(10);
+
+    expect(frameFor("typed").data).toEqual({ ssn: SENTINEL });
+    expectNoSecret();
+  });
+
+  it("nameless field with an empty data-lvt-redact", async () => {
+    const w = wire(`<input data-lvt-redact lvt-on:input="typed">`);
+    await connect();
+
+    typeInto(w.querySelector("input")!, SECRET);
+    await jest.advanceTimersByTimeAsync(10);
+
+    expect(frameFor("typed").data).toEqual({ value: { redacted: true, field: "value" } });
+    expectNoSecret();
+  });
+
   it("control tied to its form with form=", async () => {
     const w = wire(
       `<form id="f" name="save"><button>go</button></form><input form="f" name="ssn" data-lvt-redact="ssn">`

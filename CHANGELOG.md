@@ -10,19 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A field marked `data-lvt-redact` keeps its value in the browser in every message the client sends.** The client now sends the placeholder instead of the value in all of these:
-  - a form submit, also with a file;
   - an `lvt-on:input` on a field with no `name`;
   - a field tied to its form with `form=`;
   - a field sent with an upload by `lvt-upload-with`;
   - a message sent before the socket opens;
   - `client.send`.
 
-  The `lvt:pending` event also gets the placeholder.
+  The `lvt:pending` event gets the placeholder too, also the one that a form submit fires.
+- **An empty `data-lvt-redact` now redacts.** Because the attribute names no field, the client uses the field's `name` as the field. A field with no `name` uses `value`.
 
 ### Changed
 
 - **Redaction matches a field by its name across the page.** When a message holds a key that is the `name` or the `data-lvt-redact` field of a marked field, the client sends the placeholder. A field with the same `name` in another form is then also sent as the placeholder.
+- **A marked field with no `name` is sent under its `data-lvt-redact` field.** Before, its key was `value`.
+- **The action data no longer holds an `lvt-redact` key.** The client no longer copies the `data-lvt-redact` attribute into the data of an action.
 - **The automatic `change` action skips a marked field.** Typing in a field marked `data-lvt-redact` no longer sends `change`.
+- **The automatic `change` action also skips a field that shares a key with a marked field.** That is a field whose `name` is the `name` or the `data-lvt-redact` field of a marked field on the page. Because the client would send the placeholder for that key, the field no longer sends `change`.
 
 ## [v0.39.6] - 2026-12-20
 

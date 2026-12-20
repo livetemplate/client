@@ -88,6 +88,17 @@ describe("redactActionData", () => {
     expect(storage.getItem("lvt-redact:s1:tax_id")).toBe("42");
   });
 
+  it("redacts a nameless field with an empty data-lvt-redact under the value key", () => {
+    const input = document.createElement("input");
+    input.setAttribute("data-lvt-redact", "");
+    input.value = "42";
+
+    const data: Record<string, unknown> = { value: "42" };
+    redactActionData(input, data, { storage, scope: "s1" });
+
+    expect(data).toEqual({ value: { redacted: true, field: "value" } });
+  });
+
   it("is a no-op when no element is tagged", () => {
     const input = document.createElement("input");
     input.setAttribute("name", "plain");
@@ -337,6 +348,14 @@ describe("redactOutgoingMessage", () => {
     expect(redactOutgoingMessage(message, { storage, scope: "s1" })).toBe(message);
   });
 
+  it("redacts under the element's name when data-lvt-redact is empty", () => {
+    document.body.innerHTML = `<input name="ssn" data-lvt-redact value="X1">`;
+    const out = redactOutgoingMessage({ action: "save", data: { ssn: "X1" } }, { storage, scope: "s1" });
+
+    expect(out.data).toEqual({ ssn: { redacted: true, field: "ssn" } });
+    expect(storage.getItem("lvt-redact:s1:ssn")).toBe("X1");
+  });
+
   it("passes __navigate__ and messages without data through unchanged", () => {
     document.body.innerHTML = `<input name="q" data-lvt-redact="q" value="X1">`;
     const navigate = { action: "__navigate__", data: { q: "X1" } };
@@ -363,6 +382,17 @@ describe("hydrateRedactedTokens", () => {
     hydrateRedactedTokens(root, { storage, scope: "s1" });
 
     expect(root.querySelector("input")!.value).toBe("X1234567");
+  });
+
+  it("fills an input with an empty data-lvt-redact from the value stored under its name", () => {
+    storage.setItem("lvt-redact:s1:ssn", "X1");
+    const root = document.createElement("div");
+    root.innerHTML = `<input name="ssn" data-lvt-redact value="" />`;
+    document.body.appendChild(root);
+
+    hydrateRedactedTokens(root, { storage, scope: "s1" });
+
+    expect(root.querySelector("input")!.value).toBe("X1");
   });
 
   it("hydrates root itself when it carries the attribute (not just descendants)", () => {

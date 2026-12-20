@@ -77,12 +77,51 @@ function getStorage(opts?: RedactOptions): Storage | null {
 }
 
 /** Elements that carry a redactable value: <input>, <textarea>, <select>. */
-function hasValue(el: Element): el is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement {
+type ValueElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+function hasValue(el: Element): el is ValueElement {
   return (
     el instanceof HTMLInputElement ||
     el instanceof HTMLTextAreaElement ||
     el instanceof HTMLSelectElement
   );
+}
+
+/**
+ * The redact field of a tagged element. An empty `data-lvt-redact` falls back
+ * to the element's `name`, and then to `value`, the key event delegation uses
+ * for a nameless field, so a bare attribute still redacts.
+ */
+function redactField(el: Element): string {
+  return el.getAttribute("data-lvt-redact") || el.getAttribute("name") || "value";
+}
+
+interface RedactTarget {
+  field: string;
+  /** The payload key the server sees: the `name`, else the redact field. */
+  name: string;
+  /** Every payload key that carries this element's value. */
+  keys: string[];
+}
+
+function redactTarget(el: ValueElement): RedactTarget {
+  const field = redactField(el);
+  const name = el.getAttribute("name") || field;
+  return { field, name, keys: name === field ? [name] : [name, field] };
+}
+
+/**
+ * Every payload key that the outgoing redactor replaces with a sentinel: the
+ * `name` and the redact field of each redact-tagged value element in `doc`.
+ */
+export function redactedKeys(doc: Document | null | undefined): Set<string> {
+  const keys = new Set<string>();
+  resolveDocument(doc)
+    ?.querySelectorAll("[data-lvt-redact]")
+    .forEach((el) => {
+      if (hasValue(el)) redactTarget(el).keys.forEach((k) => keys.add(k));
+    });
+  return keys;
 }
 
 /**
@@ -148,14 +187,8 @@ function applyOutgoingRedaction(
   const scope = storage ? (opts?.scope ?? resolveScope(doc)) : null;
 
   for (const el of candidates) {
-    const field = el.getAttribute("data-lvt-redact");
-    if (!field || !hasValue(el)) continue;
-
-    // The payload key the server sees is the element's `name` (falling back to
-    // the redact field name, which is also the key event delegation uses for a
-    // nameless redacted input). The field name is matched too.
-    const name = el.getAttribute("name") || field;
-    const keys = name === field ? [name] : [name, field];
+    if (!hasValue(el)) continue;
+    const { field, name, keys } = redactTarget(el);
     let persisted = false;
     for (const key of keys) {
       const state = keyState(key, field);
@@ -296,9 +329,7 @@ export function hydrateRedactedTokens(root: Element, opts?: RedactOptions): void
   const active = root.ownerDocument?.activeElement ?? null;
   for (const el of collectRedactElements(root)) {
     if (el === active) continue;
-    const field = el.getAttribute("data-lvt-redact");
-    if (!field) continue;
-    const v = read(field);
+    const v = read(redactField(el));
     if (v === null) continue;
     if (hasValue(el)) {
       // For file inputs, el.value is the fake C:\fakepath string, not file

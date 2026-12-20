@@ -3,6 +3,7 @@ import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import type { TreeNode } from "../types";
 import type { Logger } from "../utils/logger";
 import { hasNoInterceptOptOut } from "../utils/legacy-attr";
+import { redactedKeys } from "../dom/redact";
 
 export type BindingType = "value" | "content" | "attribute";
 
@@ -269,6 +270,9 @@ export class ChangeAutoWirer {
 
     const sendChange = () => {
       if (!this.enabled) return;
+      // The redactor would send a sentinel for a key a redacted field shares,
+      // and Bind rejects a sentinel in a string field on every keystroke.
+      if (redactedKeys(element.ownerDocument).has(fieldName)) return;
 
       const value: string | boolean =
         bindingType === "attribute" &&
