@@ -87,13 +87,9 @@ function hasValue(el: Element): el is ValueElement {
   );
 }
 
-/**
- * The redact field of a tagged element. An empty `data-lvt-redact` falls back
- * to the element's `name`, and then to `value`, the key event delegation uses
- * for a nameless field, so a bare attribute still redacts.
- */
-function redactField(el: Element): string {
-  return el.getAttribute("data-lvt-redact") || el.getAttribute("name") || "value";
+/** The redact field of a tagged element; an empty `data-lvt-redact` uses the `name`. */
+function redactField(el: Element): string | null {
+  return el.getAttribute("data-lvt-redact") || el.getAttribute("name");
 }
 
 interface RedactTarget {
@@ -104,8 +100,13 @@ interface RedactTarget {
   keys: string[];
 }
 
+/**
+ * A field with neither a redact field nor a `name` uses `value`, the key event
+ * delegation gives it. Because many actions carry a `value` key, only its own
+ * action matches it.
+ */
 function redactTarget(el: ValueElement): RedactTarget {
-  const field = redactField(el);
+  const field = redactField(el) ?? "value";
   const name = el.getAttribute("name") || field;
   return { field, name, keys: name === field ? [name] : [name, field] };
 }
@@ -119,7 +120,7 @@ export function redactedKeys(doc: Document | null | undefined): Set<string> {
   resolveDocument(doc)
     ?.querySelectorAll("[data-lvt-redact]")
     .forEach((el) => {
-      if (hasValue(el)) redactTarget(el).keys.forEach((k) => keys.add(k));
+      if (hasValue(el) && redactField(el)) redactTarget(el).keys.forEach((k) => keys.add(k));
     });
   return keys;
 }
@@ -187,7 +188,7 @@ function applyOutgoingRedaction(
   const scope = storage ? (opts?.scope ?? resolveScope(doc)) : null;
 
   for (const el of candidates) {
-    if (!hasValue(el)) continue;
+    if (!hasValue(el) || (!redactField(el) && !own.has(el))) continue;
     const { field, name, keys } = redactTarget(el);
     let persisted = false;
     for (const key of keys) {
@@ -329,7 +330,9 @@ export function hydrateRedactedTokens(root: Element, opts?: RedactOptions): void
   const active = root.ownerDocument?.activeElement ?? null;
   for (const el of collectRedactElements(root)) {
     if (el === active) continue;
-    const v = read(redactField(el));
+    const field = redactField(el);
+    if (!field) continue;
+    const v = read(field);
     if (v === null) continue;
     if (hasValue(el)) {
       // For file inputs, el.value is the fake C:\fakepath string, not file

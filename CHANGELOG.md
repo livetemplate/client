@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `client.send`.
 
   The `lvt:pending` event gets the placeholder too, also the one that a form submit fires.
-- **An empty `data-lvt-redact` now redacts.** Because the attribute names no field, the client uses the field's `name` as the field. A field with no `name` uses `value`.
+- **An empty `data-lvt-redact` now redacts.** Because the attribute names no field, the client uses the field's `name` as the field. A field with no `name` uses `value`, but only in its own action, so other actions still send their `value`.
 
 ### Changed
 

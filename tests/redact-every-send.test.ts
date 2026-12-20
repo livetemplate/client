@@ -234,6 +234,16 @@ describe("a data-lvt-redact value is never sent", () => {
     expectNoSecret();
   });
 
+  it("a nameless field with an empty data-lvt-redact leaves another field's value alone", async () => {
+    const w = wire(`<input data-lvt-redact><input id="q" lvt-on:input="search">`);
+    await connect();
+
+    typeInto(w.querySelector("#q") as HTMLInputElement, "public-text");
+    await jest.advanceTimersByTimeAsync(10);
+
+    expect(frameFor("search").data).toEqual({ value: "public-text" });
+  });
+
   it("control tied to its form with form=", async () => {
     const w = wire(
       `<form id="f" name="save"><button>go</button></form><input form="f" name="ssn" data-lvt-redact="ssn">`
