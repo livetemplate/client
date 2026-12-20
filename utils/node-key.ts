@@ -6,8 +6,9 @@ export const KEY_ATTRIBUTES = ["data-key", "data-lvt-key"] as const;
  * An empty value counts as no key.
  */
 export function nodeKey(el: Element): string | undefined {
-  for (const attr of KEY_ATTRIBUTES) {
-    const value = el.getAttribute(attr);
+  // Runs for every element of a page, and an index is faster than an iterator.
+  for (let i = 0; i < KEY_ATTRIBUTES.length; i++) {
+    const value = el.getAttribute(KEY_ATTRIBUTES[i]);
     if (value) return value;
   }
   return undefined;

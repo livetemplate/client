@@ -8,7 +8,7 @@ import { leadingTag } from "../utils/html-tags";
 import { decodeHtml } from "../utils/decode-html";
 import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
-import { rangeItemKey, type ListsWith } from "./tree-renderer";
+import { rangeItemKey, rangeItemKeys, type ListsWith } from "./tree-renderer";
 
 // Pre-compile attribute-presence regexes once at module load — these were
 // previously rebuilt on every call (per static
@@ -157,18 +157,19 @@ export class RangeDomApplier {
 
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
-    const keys: string[] = [];
+    const keys = rangeItemKeys(items, rangeStructure.m?.idKey);
+    if (!keys.every((key): key is string => key !== undefined)) {
+      return { ok: false, reason: "item without a key" };
+    }
+    const slots = Math.max(...allStatics.map((s) => s.length)) - 1;
     const end = rowEnd(rangeStructure.s);
     for (const [i, item] of items.entries()) {
       if (end && (i === 0 || !end.fixed) && end(this.slotOf(item)).includes("<")) {
         return { ok: false, reason: "row of several elements" };
       }
-      if (this.itemHasNestedRange(item)) {
+      if (this.itemHasNestedRange(item, slots)) {
         return { ok: false, reason: "nested-range item" };
       }
-      const key = rangeItemKey(item, rangeStructure);
-      if (key === undefined) return { ok: false, reason: "item without a key" };
-      keys.push(key);
     }
 
     const range =
@@ -764,8 +765,8 @@ export class RangeDomApplier {
       const key = this.keyOf(row) ?? undefined;
       // The item is at the row's place, but not beside rows that the page made.
       const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
-      if (item && rangeItemKey(item, range) === key) return item;
-      byKey ??= new Map(items.map((item) => [rangeItemKey(item, range), item]));
+      if (item && rangeItemKey(item, range.m?.idKey) === key) return item;
+      byKey ??= new Map(rangeItemKeys(items, range.m?.idKey).map((k, i) => [k, items[i]]));
       return byKey.get(key) ?? {};
     };
     for (const row of gapBefore) {
@@ -866,17 +867,19 @@ export class RangeDomApplier {
     return KEY_ATTR_REGEXES.some((re) => re.test(tag));
   }
 
-  private itemHasNestedRange(item: any): boolean {
-    if (!item || typeof item !== "object") return false;
-    for (const [key, val] of Object.entries(item)) {
-      if (key.startsWith("_")) continue;
-      if (val && typeof val === "object" && !Array.isArray(val)) {
-        const v = val as any;
-        if (Array.isArray(v.d) && Array.isArray(v.s)) return true;
-        if (this.itemHasNestedRange(v)) return true;
-      }
+  /** `slots` is how many slots a row can have. Reading them by number is fast. */
+  private itemHasNestedRange(item: any, slots: number): boolean {
+    for (let i = 0; i < slots; i++) {
+      const value = item[i];
+      if (value && typeof value === "object" && this.hasRange(value)) return true;
     }
     return false;
+  }
+
+  private hasRange(node: any): boolean {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return false;
+    if (Array.isArray(node.d) && Array.isArray(node.s)) return true;
+    return Object.entries(node).some(([key, v]) => !key.startsWith("_") && this.hasRange(v));
   }
 
   private fireHookOnSubtree(root: Element, hookName: string): void {

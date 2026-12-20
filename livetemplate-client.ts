@@ -45,7 +45,7 @@ import {
 } from "./attribute-registry";
 import { registerBuiltinHandlers } from "./dom/builtin-handlers";
 import { reportUnclaimedAttributes } from "./attribute-census";
-import { TreeRenderer, rangeItemKey } from "./state/tree-renderer";
+import { TreeRenderer, indexOfItemKey } from "./state/tree-renderer";
 import {
   RangeDomApplier,
   RANGE_PLACEHOLDER_ATTR,
@@ -330,10 +330,7 @@ export class LiveTemplateClient {
         // Revisit if profiling shows this on the hot path.
         const range = this.treeRenderer.getTreeState()[rangePath];
         if (!range || !Array.isArray(range.d)) return null;
-        for (const item of range.d) {
-          if (rangeItemKey(item, range) === key) return item;
-        }
-        return null;
+        return range.d[indexOfItemKey(range.d, key, range.m?.idKey)] ?? null;
       },
       onNodeAdded: () => {
         this.nodesAddedThisRender++;
@@ -2487,6 +2484,7 @@ export class LiveTemplateClient {
         }
         applier.endUpdate();
         tempWrapper.innerHTML = this.treeRenderer.renderState();
+        controlCounts = countControlKeys(element, tempWrapper);
       }
     }
 
@@ -2498,7 +2496,6 @@ export class LiveTemplateClient {
     this.domBehindState = false;
     try {
       const morphAll = () => {
-        controlCounts = countControlKeys(element, tempWrapper);
         // Use morphdom to efficiently update the element
         morphByKey(element, tempWrapper, morphdomOptions);
       };
@@ -2510,6 +2507,7 @@ export class LiveTemplateClient {
         // is in its new place by now, so a second pass finishes the work.
         this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
         tempWrapper.innerHTML = this.treeRenderer.renderState();
+        controlCounts = countControlKeys(element, tempWrapper);
         morphAll();
       }
       this.rangeDomApplier.pruneEmptied();

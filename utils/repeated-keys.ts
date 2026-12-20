@@ -85,7 +85,7 @@ const REPEATED = new Error("a key is in the live tree twice");
  * scoped keys. So only a tree with a repeated key pays for the search.
  */
 export function morphByKey(from: Element, to: Element, options: any): Node {
-  const keyOf = (node: Node): string | undefined => options.getNodeKey?.(node);
+  const keyOf: (node: Node) => string | undefined = options.getNodeKey ?? (() => undefined);
   try {
     return morphOnce(from, to, options, keyOf, true);
   } catch (err) {
@@ -122,14 +122,16 @@ function morphOnce(
     ...options,
     getNodeKey: (node: Node) => {
       const key = keyOf(node);
-      if (indexing && node === to) indexing = false;
-      if (!key) return key;
       if (indexing) {
-        const before = live.size;
-        if (live.set(key, node).size === before && stopAtRepeat) throw REPEATED;
+        if (node === to) {
+          indexing = false;
+        } else if (key) {
+          const before = live.size;
+          if (live.set(key, node).size === before && stopAtRepeat) throw REPEATED;
+        }
         return key;
       }
-      if (kept.size === 0) return key;
+      if (!key || kept.size === 0) return key;
       const owner = live.get(key);
       return owner && owner !== node && isKept(owner) ? undefined : key;
     },
