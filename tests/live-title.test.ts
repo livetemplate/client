@@ -22,12 +22,12 @@ describe("LiveTemplateClient live title", () => {
     jest.restoreAllMocks();
   });
 
-  async function connected(): Promise<void> {
+  async function connected(options: { updateDocumentTitle?: boolean } = {}): Promise<void> {
     const wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "test-live-title");
     wrapper.innerHTML = "<p>3 unread</p>";
     document.body.appendChild(wrapper);
-    client = new LiveTemplateClient({ logLevel: "error" });
+    client = new LiveTemplateClient({ logLevel: "error", ...options });
     const connecting = client.connect();
     await jest.advanceTimersByTimeAsync(0);
     mockSockets[0]?.simulateOpen();
@@ -86,5 +86,39 @@ describe("LiveTemplateClient live title", () => {
     await (client as any).sendHTTP({ action: "read" });
     expect(logged).not.toHaveBeenCalled();
     expect(document.title).toBe("Inbox · read");
+  });
+
+  describe("with updateDocumentTitle: false", () => {
+    // An app embedded in a page that it does not own, as a docs page that
+    // embeds a widget: the host page keeps its own title.
+
+    it("leaves document.title alone on a WebSocket update", async () => {
+      await connected({ updateDocumentTitle: false });
+      receive({ title: "(3) Inbox" });
+      expect(document.title).toBe("Inbox");
+    });
+
+    it("still applies the tree of that update", async () => {
+      await connected({ updateDocumentTitle: false });
+      receive({ title: "(3) Inbox" });
+      expect(document.body.textContent).toContain("x");
+    });
+
+    it("leaves document.title alone on an action's HTTP response", async () => {
+      await connected({ updateDocumentTitle: false });
+      (globalThis.fetch as jest.Mock).mockImplementation(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tree: { s: ["<p>", "</p>"], 0: "0 unread" },
+            meta: { success: true, errors: {} },
+            title: "Inbox · read",
+          }),
+        })
+      );
+      await (client as any).sendHTTP({ action: "read" });
+      expect(document.title).toBe("Inbox");
+    });
   });
 });

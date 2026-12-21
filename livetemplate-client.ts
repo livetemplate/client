@@ -1661,7 +1661,7 @@ export class LiveTemplateClient {
     // and unhelpful.
     const newTitleText = doc.querySelector("title")?.textContent;
     if (newTitleText) {
-      document.title = newTitleText;
+      this.setDocumentTitle(newTitleText);
     }
 
     // sameWrapper: the fetched page has the same data-lvt-id as the current
@@ -1910,8 +1910,13 @@ export class LiveTemplateClient {
   private applyServerResponse(element: Element, update: UpdateResponse): void {
     this.updateDOM(element, update.tree, update.meta);
     if (typeof update.title === "string") {
-      document.title = update.title;
+      this.setDocumentTitle(update.title);
     }
+  }
+
+  private setDocumentTitle(title: string): void {
+    if (this.options.updateDocumentTitle === false) return;
+    document.title = title;
   }
 
   /**

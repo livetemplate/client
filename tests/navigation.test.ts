@@ -345,6 +345,24 @@ describe("handleNavigationResponse", () => {
 
       expect(document.title).toBe("Initial Title");
     });
+
+    it("keeps the title when updateDocumentTitle is false", () => {
+      const embedded = new LiveTemplateClient({ updateDocumentTitle: false });
+      (embedded as any).wrapperElement = wrapper;
+      jest.spyOn(embedded, "connect").mockResolvedValue(undefined);
+      const html = [
+        "<html><head><title>New Page Title</title></head><body>",
+        '<div data-lvt-id="lvt-handler-a">',
+        "<p>Content</p>",
+        "</div>",
+        "</body></html>",
+      ].join("");
+
+      (embedded as any).handleNavigationResponse(html, "https://example.com/");
+
+      expect(document.title).toBe("Initial Title");
+      expect(wrapper.textContent).toContain("Content");
+    });
   });
 
   describe("non-LiveTemplate response", () => {

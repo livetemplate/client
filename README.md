@@ -77,17 +77,29 @@ client.connect();
 
 ```typescript
 interface LiveTemplateClientOptions {
-    // Required
-    targetSelector: string;      // CSS selector for target element
-    wsUrl: string;                // WebSocket URL
-    httpUrl: string;              // HTTP URL for initial render
-
-    // Optional
-    debug?: boolean;              // Enable debug logging (default: false)
-    reconnectInterval?: number;   // Reconnect interval in ms (default: 3000)
-    maxReconnectAttempts?: number;// Max reconnect attempts (default: 10)
+    wsUrl?: string;                // WebSocket URL
+    liveUrl?: string;              // URL for the live connection (default: the page's path and query)
+    autoReconnect?: boolean;       // Reconnect after the socket closes (default: false)
+    reconnectDelay?: number;       // Delay before a reconnect, in ms (default: 1000)
+    onConnect?: () => void;
+    onDisconnect?: () => void;
+    onError?: (error: Event) => void;
+    logLevel?: LogLevel;           // "silent", "error", "warn", "info" or "debug"
+    debug?: boolean;               // Same as logLevel "debug"
+    logger?: Logger;
+    updateDocumentTitle?: boolean; // May the client change document.title (default: true)
 }
 ```
+
+### An app embedded in another page
+
+A page can embed a LiveTemplate app that is not the page itself, for example a widget in a docs page. Create the client with `updateDocumentTitle: false`, so the host page keeps its own title:
+
+```typescript
+const client = new LiveTemplateClient({ wsUrl, liveUrl, updateDocumentTitle: false });
+```
+
+The client then never changes `document.title`, neither for a live `<title>` in an update nor after a link navigation.
 
 ### Debug mode
 

@@ -5,6 +5,12 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **An embedded app can leave the title of the host page alone.** A page that embeds a LiveTemplate app that it does not own, such as a widget in a docs page, creates the client with `updateDocumentTitle: false`. The client then never changes `document.title`, neither for a live `<title>` in an update nor after a link navigation. The default keeps the title updates as before. Fixes #196.
+
 ## [v0.39.7] - 2026-12-21
 
 ### Fixed

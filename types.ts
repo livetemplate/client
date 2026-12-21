@@ -54,4 +54,11 @@ export interface LiveTemplateClientOptions {
   logLevel?: LogLevel;
   debug?: boolean;
   logger?: Logger;
+  /**
+   * Whether the client may change document.title: from a live title in an
+   * update, and after a link navigation. Default true. Set it to false for a
+   * client that renders an app embedded in a page it does not own, so the
+   * host page keeps its own title.
+   */
+  updateDocumentTitle?: boolean;
 }
