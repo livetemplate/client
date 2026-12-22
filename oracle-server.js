@@ -6,8 +6,11 @@
  * this server stays alive and handles multiple requests via line-delimited JSON.
  *
  * Protocol:
- * - Each line of stdin is a JSON request: {"oldTree": ..., "diff": ...}
- * - Each request gets a JSON response on stdout: {"html": ..., "tree": ..., "error": ...}
+ * - Each line of stdin is a JSON request, and each gets one JSON line on stdout
+ * - {"oldTree": ..., "diff": ...} gives {"html": ..., "tree": ..., "error": ...}:
+ *   the renderer alone, with no page
+ * - A session is the whole client with one page in jsdom. See oracle-session.js:
+ *   {"open": html}, {"session": n, "message": ..., "want": html}, {"session": n, "close": true}
  * - Server exits when stdin closes
  *
  * This reduces per-request overhead from ~300ms (process spawn) to ~20-50ms (IPC only).
@@ -16,6 +19,8 @@
 const readline = require("readline");
 const { TreeRenderer } = require("./dist/state/tree-renderer");
 const { createLogger } = require("./dist/utils/logger");
+
+let sessions; // loaded at the first session, because jsdom takes a second
 
 // Create a silent logger to avoid console output
 const logger = createLogger({ level: "error" });
@@ -31,6 +36,11 @@ const rl = readline.createInterface({
 rl.on("line", (line) => {
   try {
     const data = JSON.parse(line);
+    if (data.open !== undefined || data.session !== undefined) {
+      sessions ??= require("./oracle-session");
+      console.log(JSON.stringify(sessions.handle(data)));
+      return;
+    }
 
     // Create a fresh renderer for each request to avoid state leakage
     const renderer = new TreeRenderer(logger);
