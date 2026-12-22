@@ -7,9 +7,13 @@
  * option element another value.
  *
  * morphdom clears the choice when it updates an option, and sets it again only
- * when it updates the whole select.
+ * when it updates the whole select. With `force`, the choice is the server's.
  */
-export function keepChoice<T>(select: HTMLSelectElement | null, update: () => T): T {
+export function keepChoice<T>(
+  select: HTMLSelectElement | null,
+  update: () => T,
+  force = false
+): T {
   if (!select || select.multiple) return update();
   const marked = (): string[] =>
     Array.from(
@@ -25,7 +29,9 @@ export function keepChoice<T>(select: HTMLSelectElement | null, update: () => T)
   const options = Array.from(select.options);
   const now = marked();
   const added = now.filter((v) => !before.includes(v)).pop();
-  const want = added ?? (byServer && !now.includes(value) ? now.pop() : value);
+  const want = force
+    ? now.pop()
+    : added ?? (byServer && !now.includes(value) ? now.pop() : value);
   const pick =
     chosen && chosen.value === want && select.contains(chosen)
       ? chosen

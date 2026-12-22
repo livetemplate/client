@@ -7,6 +7,7 @@
 
 import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
+import { keepChoice, unpickDefault } from "./utils/select-choice";
 import { nodeKey } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
 import { morphByKey } from "./utils/repeated-keys";
@@ -2426,6 +2427,18 @@ export class LiveTemplateClient {
       // was empty before. The next update then takes the text for changed, and
       // replaces what the user typed.
       onBeforeElChildrenUpdated: (fromEl: any, toEl: any) => {
+        if (fromEl instanceof HTMLSelectElement && !fromEl.multiple) {
+          // morphdom has no choice for a select without a mark, and it marks the
+          // option that a browser shows by default.
+          const force = toEl.hasAttribute("data-lvt-force-update");
+          unpickDefault(toEl);
+          keepChoice(
+            fromEl,
+            () => morphdom(fromEl, toEl, { ...morphdomOptions, childrenOnly: true }),
+            force
+          );
+          return false;
+        }
         if (!(fromEl instanceof HTMLTextAreaElement)) return true;
         const text = toEl.textContent ?? "";
         const changed = fromEl.defaultValue !== text;

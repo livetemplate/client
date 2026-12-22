@@ -1,0 +1,78 @@
+/**
+ * A full comparison of the page keeps the choice of a select as the updates of
+ * rows do: the server's mark wins, and without one the choice of the user stays.
+ */
+import { LiveTemplateClient } from "../livetemplate-client";
+
+let client: LiveTemplateClient;
+let wrapper: HTMLElement;
+
+beforeEach(() => {
+  document.body.innerHTML = `<div data-lvt-id="w"></div>`;
+  wrapper = document.body.firstElementChild as HTMLElement;
+  client = new LiveTemplateClient();
+});
+
+const select = () => wrapper.querySelector("select")!;
+const marked = () => Array.from(wrapper.querySelectorAll("option[selected]"), (o) => (o as HTMLOptionElement).value);
+/** <select> with the options "", a and b. Slots 0 to 2 are their marks, slot 3 is a text beside it. */
+const tree = (...marks: string[]) => ({
+  s: ["<select><option value=\"\"", ">choose</option><option value=\"a\"", ">a</option><option value=\"b\"", ">b</option></select><p>", "</p>"],
+  0: marks[0], 1: marks[1], 2: marks[2], 3: "1",
+});
+
+describe("the choice of a select, in a full comparison", () => {
+  it("goes to the first option when the server takes the mark away", () => {
+    client.updateDOM(wrapper, tree("", "", " selected"));
+    expect(select().value).toBe("b");
+    client.updateDOM(wrapper, { 2: "" });
+    expect(select().selectedIndex).toBe(0);
+    expect(marked()).toEqual([]);
+  });
+
+  it("leaves no old mark on the first option", () => {
+    client.updateDOM(wrapper, tree(" selected", "", ""));
+    client.updateDOM(wrapper, { 0: "" });
+    expect(marked()).toEqual([]);
+    client.updateDOM(wrapper, { 3: "2" });
+    expect(marked()).toEqual([]);
+    expect(select().selectedIndex).toBe(0);
+  });
+
+  it("follows a new mark of the server", () => {
+    client.updateDOM(wrapper, tree("", " selected", ""));
+    select().value = "";
+    client.updateDOM(wrapper, { 1: "", 2: " selected" });
+    expect(select().value).toBe("b");
+    expect(marked()).toEqual(["b"]);
+  });
+
+  it("stays when another option changes, and goes back when the server insists", () => {
+    client.updateDOM(wrapper, tree("", "", ""));
+    select().value = "b";
+    client.updateDOM(wrapper, { 1: " disabled" });
+    expect(select().value).toBe("b");
+    expect(marked()).toEqual([]);
+    const { s, ...slots } = tree(" selected", "", "");
+    client.updateDOM(wrapper, { s: [s[0].replace("<select>", `<select data-lvt-force-update>`), ...s.slice(1)], ...slots });
+    expect(select().value).toBe("");
+  });
+
+  it("takes an option that is left when the chosen one goes", () => {
+    client.updateDOM(wrapper, {
+      s: ["<select>", "</select>"],
+      0: { s: ["<optgroup label=\"g\"><option>a</option><option selected>b</option></optgroup>"] },
+    });
+    client.updateDOM(wrapper, { 0: { s: ["<option disabled>none</option><option>c</option>"] } });
+    expect(select().value).toBe("c");
+    expect(marked()).toEqual([]);
+  });
+
+  it("keeps each choice of a select with several", () => {
+    const { s, ...slots } = tree(" selected", "", " selected");
+    client.updateDOM(wrapper, { s: [s[0].replace("<select>", "<select multiple>"), ...s.slice(1)], ...slots });
+    client.updateDOM(wrapper, { 0: "" });
+    expect(Array.from(select().selectedOptions, (o) => o.value)).toEqual(["b"]);
+    expect(select().multiple).toBe(true);
+  });
+});
