@@ -10,7 +10,8 @@ const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
  * is: in which keyed element, on which way from there, and which one of them.
  * Elements with a key of their own are not in the map.
  */
-function scopeRepeatedKeys(...roots: Element[]): Map<Node, string> {
+function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
+  const roots = [live, wanted];
   const scoped = new Map<Node, string>();
   const trees = roots.map((root) => Array.from(root.querySelectorAll(KEYED_SELECTOR)));
   const repeated = new Set<string>();
@@ -77,6 +78,24 @@ function scopeRepeatedKeys(...roots: Element[]): Map<Node, string> {
       scoped.set(el, `${place}#${n}`);
     }
   });
+
+  // An element whose place is new, because something came before its list, has
+  // no partner yet. It gets the next one with the same key and tag, or it would
+  // be made anew and lose what the user typed.
+  const kind = (el: Element): string => `${el.nodeName} ${nodeKey(el)}`;
+  const [liveKeys, wantedKeys] = trees.map((els) => new Set(els.map((el) => scoped.get(el))));
+  const alone = new Map<string, Element[]>();
+  for (const el of trees[0]) {
+    if (!scoped.has(el) || wantedKeys.has(scoped.get(el))) continue;
+    const same = alone.get(kind(el));
+    if (same) same.push(el);
+    else alone.set(kind(el), [el]);
+  }
+  for (const el of trees[1]) {
+    if (!scoped.has(el) || liveKeys.has(scoped.get(el))) continue;
+    const partner = alone.get(kind(el))?.shift();
+    if (partner) scoped.set(el, scoped.get(partner)!);
+  }
   return scoped;
 }
 
@@ -99,7 +118,7 @@ function hasRepeatedKey(root: Element): boolean {
  * that next child into the one it visits, it goes on inside there, and leaves
  * the old children after it on the page. `morphByKey` throws this then, and the
  * caller has to compare again with a new copy of the wanted tree. The element is
- * in its new place by now, so the second run is complete.
+ * in its new place by now, so the next run gets further.
  */
 export const LOST_PLACE = new Error("an element moved into the one before it");
 
@@ -141,6 +160,12 @@ function morphOnce(
   const own = keyOf(from);
   const live = new Map<string, Node>(own ? [[own, from]] : []);
   const parentOf = new Map<Node, Node>();
+  const movedDeeper = (node: Node): boolean => {
+    const before = parentOf.get(node);
+    const parent = node.parentNode;
+    return !!before && !!parent && parent !== before && before.contains(parent);
+  };
+  let lostPlace = false;
   const kept = new Set<Node>();
   const isKept = (node: Node): boolean => {
     for (let n: Node | null = node; n && n !== from; n = n.parentNode) {
@@ -172,10 +197,13 @@ function morphOnce(
       if (update === false && fromEl.firstElementChild) kept.add(fromEl);
       return update;
     },
+    onBeforeNodeDiscarded: (node: Node) => {
+      lostPlace ||= movedDeeper(node); // it moved, and goes after all
+      return options.onBeforeNodeDiscarded?.(node) ?? true;
+    },
   });
-  for (const [node, before] of parentOf) {
-    const parent = node.parentNode;
-    if (parent && parent !== before && before.contains(parent)) throw LOST_PLACE;
+  for (const node of parentOf.keys()) {
+    if (lostPlace || movedDeeper(node)) throw LOST_PLACE;
   }
   return morphed;
 }

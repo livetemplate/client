@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A sort keeps a row with an empty key.** The page kept the row, but the client's tree lost it, so a later update removed it from the page.
 - **A second list with the same keys does not take a row of the first.** When an empty list got a row whose key another list on the page has, the row moved there, and the other list lost it.
-- **Old elements go when a row moves into the list before it.** What stood after the row stayed on the page. The client now sees this and compares the page a second time.
+- **Old elements go when a row moves into the list before it.** What stood after the row stayed on the page. The client now sees this and compares the page again. A listener for `lvt:before-update` is still asked one time for an update.
 
 ### Changed
 

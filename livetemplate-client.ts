@@ -127,6 +127,9 @@ function userPicked(el: HTMLInputElement): boolean {
 // those take the server's text in onElUpdated; any other keeps the user's.
 const textareaServerChanged = new WeakSet<Element>();
 
+/** How often one update compares the page, when morphdom loses its place. */
+const MAX_MORPH_PASSES = 5;
+
 // Input types whose value the user does not type, so the keep-typed-value
 // rule in onBeforeElUpdated leaves them to their own handling. A hidden
 // input's value is the server's, as before.
@@ -2113,6 +2116,7 @@ export class LiveTemplateClient {
     // the row's data-key, so a row's controls rarely share one. The main
     // morph counts again after them.
     let controlCounts = countControlKeys(element, tempWrapper);
+    const guardAnswers = new Map<Node, boolean>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
       getNodeKey: (node: any) => {
@@ -2145,13 +2149,17 @@ export class LiveTemplateClient {
           (fromEl as Element).hasAttribute("lvt-guard") &&
           !(toEl as Element).hasAttribute("data-lvt-force-update")
         ) {
-          const allowed = (fromEl as Element).dispatchEvent(
-            new CustomEvent("lvt:before-update", {
-              bubbles: true,
-              cancelable: true,
-              detail: { to: toEl },
-            })
-          );
+          // One question for one update, also when the page is compared again.
+          const allowed =
+            guardAnswers.get(fromEl) ??
+            (fromEl as Element).dispatchEvent(
+              new CustomEvent("lvt:before-update", {
+                bubbles: true,
+                cancelable: true,
+                detail: { to: toEl },
+              })
+            );
+          guardAnswers.set(fromEl, allowed);
           if (!allowed) {
             return false;
           }
@@ -2522,23 +2530,27 @@ export class LiveTemplateClient {
         // Use morphdom to efficiently update the element
         morphByKey(element, tempWrapper, morphdomOptions);
       };
-      try {
-        (morphAroundRows ?? morphAll)();
-      } catch (err) {
-        // morphdom can lose its place when a keyed element moves into a
-        // neighbour, and then it throws, or morphByKey does. The element is in
-        // its new place by now, so a second pass finishes the work.
-        if (err !== LOST_PLACE) {
-          this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
+      // morphdom can lose its place when a keyed element moves into a
+      // neighbour, and then it throws, or morphByKey does. The element is in its
+      // new place by now, so another pass gets further. Two passes are enough
+      // for all but a page with several such moves.
+      let morph = morphAroundRows ?? morphAll;
+      for (let pass = 1; ; pass++) {
+        try {
+          morph();
+          break;
+        } catch (err) {
+          if (err !== LOST_PLACE) {
+            if (pass === MAX_MORPH_PASSES) throw err;
+            this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
+          } else if (pass === MAX_MORPH_PASSES) {
+            this.logger.warn("[updateDOM] elements still move; the page can keep old ones");
+            break;
+          }
         }
         tempWrapper.innerHTML = this.treeRenderer.renderState();
         controlCounts = countControlKeys(element, tempWrapper);
-        try {
-          morphAll();
-        } catch (again) {
-          if (again !== LOST_PLACE) throw again;
-          this.logger.warn("[updateDOM] an element moved again in the second pass");
-        }
+        morph = morphAll;
       }
       this.rangeDomApplier.pruneEmptied();
     } finally {

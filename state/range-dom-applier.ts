@@ -2,7 +2,7 @@ import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
 import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
-import { morphByKey } from "../utils/repeated-keys";
+import { LOST_PLACE, morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
 import { decodeHtml } from "../utils/decode-html";
@@ -438,10 +438,13 @@ export class RangeDomApplier {
             ok = false;
         }
       } catch (err) {
-        this.ctx.logger.error(
-          `[RangeDomApplier] op ${opType} failed for range ${rangePath}`,
-          err
-        );
+        // A row can lose its place too. The whole page is compared then.
+        if (err !== LOST_PLACE) {
+          this.ctx.logger.error(
+            `[RangeDomApplier] op ${opType} failed for range ${rangePath}`,
+            err
+          );
+        }
         return null;
       }
       if (!ok) {

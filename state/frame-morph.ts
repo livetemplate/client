@@ -1,5 +1,5 @@
-import morphdom from "morphdom";
 import { KEY_ATTRIBUTES } from "../utils/node-key";
+import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice, unpickDefault } from "../utils/select-choice";
 
 /**
@@ -231,7 +231,7 @@ function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
       before = from;
     } else if (from) {
       if (from.nodeType === Node.ELEMENT_NODE) {
-        morphdom(from, to, options);
+        morphByKey(from as Element, to as Element, options);
       } else if (from.nodeValue !== to.nodeValue) {
         from.nodeValue = to.nodeValue;
       }
