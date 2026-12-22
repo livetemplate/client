@@ -148,6 +148,41 @@ describe("typed values survive an insert", () => {
     expect(note().value).toBe("A");
   });
 
+  it("keeps typed text in a textarea that was empty at first", () => {
+    client.updateDOM(wrapper, {
+      s: [`<form><textarea name="note">`, `</textarea></form><p>`, `</p>`],
+      0: "",
+      1: "0",
+    });
+    const note = document.querySelector('[name="note"]') as HTMLTextAreaElement;
+    client.updateDOM(wrapper, { 0: "a" });
+    expect(note.value).toBe("a");
+    note.value = "ab";
+    client.updateDOM(wrapper, { 1: "1" });
+    expect(note.value).toBe("ab");
+    expect(note.defaultValue).toBe("a"); // form.reset() goes back to the server's text
+    client.updateDOM(wrapper, { 0: "" });
+    expect(note.value).toBe("");
+  });
+
+  it("keeps typed text in a textarea whose class changes three times", () => {
+    client.updateDOM(wrapper, {
+      s: [`<form><textarea name="note" class="`, `">`, `</textarea></form>`],
+      0: "c0",
+      1: "a",
+    });
+    const note = document.querySelector('[name="note"]') as HTMLTextAreaElement;
+    note.value = "ab";
+    for (const name of ["c1", "c2", "c3"]) {
+      client.updateDOM(wrapper, { 0: name });
+      expect(note.className).toBe(name);
+      expect(note.value).toBe("ab");
+      expect(note.defaultValue).toBe("a");
+    }
+    client.updateDOM(wrapper, { 0: `c4" data-lvt-force-update="` });
+    expect(note.value).toBe("a");
+  });
+
   it("takes the server's value for a hidden input, as before", () => {
     client.updateDOM(wrapper, {
       s: [`<form><input type="hidden" name="id" value="7"`, `></form>`],
