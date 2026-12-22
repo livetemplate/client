@@ -212,6 +212,24 @@ describe("with a number, the client sends back what it did", () => {
     localStorage.clear();
   });
 
+  it.each([
+    ["loses the mark", { 0: { s: ["<span>", "</span>"], 0: "open" } }],
+    ["loses the mark and gets another element", { 0: { s: ["<span><b>", "</b></span>"], 0: "open" } }],
+    ["goes", { 0: "" }],
+    ["goes with its parent, after another change", { 0: { s: ["<i>", "</i>"], 0: "x" } }],
+  ])("never sends the text of an element that %s", (_name, change) => {
+    const secret = "my secret";
+    localStorage.setItem("lvt-redact:w:token", secret);
+    const box = { s: [`<span data-lvt-redact="token">`, "</span>"], 0: "hidden" };
+    receive({ tree: { s: ["<div>", "</div>"], 0: box }, number: after + 1 });
+    expect(wrapper.textContent).toBe(secret);
+    receive({ tree: change, number: after + 2 });
+    expect(wrapper.textContent).not.toContain(secret);
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent)).not.toContain(secret);
+    localStorage.clear();
+  });
+
   it("does not send more than core takes", () => {
     receive({ tree: { s: ["<p>", "</p>"], 0: "a" }, number: after + 1 });
     receive({ tree: { 0: "a".repeat(8 << 20) }, number: after + 2 });

@@ -55,11 +55,20 @@ export class UpdateRecord {
   private readonly before: string | undefined;
   private readonly observer = new MutationObserver(() => {});
   private patch: PatchChange[] = [];
+  /**
+   * The redacted elements before the morph, with all that is in them. The morph
+   * can take the mark off an element before it removes the text.
+   */
+  private readonly secret = new Set<Node>();
 
   constructor(
     private readonly root: Element,
     private readonly number: number
   ) {
+    for (const el of redactedIn(root)) {
+      const walk = document.createTreeWalker(el);
+      for (let n: Node | null = el; n; n = walk.nextNode()) this.secret.add(n);
+    }
     if (last === 0) this.before = pageOf(root);
     this.observer.observe(root, {
       childList: true,
@@ -71,8 +80,34 @@ export class UpdateRecord {
 
   /** The morph is over. What changes now belongs to handlers, not to it. */
   endOfMorph(): void {
-    this.patch = this.observer.takeRecords().map(changeOf);
+    this.patch = this.observer.takeRecords().map((m) => this.changeOf(m));
     this.stop();
+  }
+
+  private changeOf(m: MutationRecord): PatchChange {
+    const el = (m.target.nodeType === Node.ELEMENT_NODE ? m.target : m.target.parentElement) as Element | null;
+    const redacted = this.secret.has(m.target) || el?.closest(REDACTED) != null;
+    const html = (nodes: NodeList) =>
+      Array.from(nodes, (n) => (redacted ? "" : short(this.htmlOf(n))));
+    return {
+      type: m.type,
+      target: el ? nameOf(el) : "#detached",
+      attr: m.attributeName ?? undefined,
+      added: html(m.addedNodes),
+      removed: html(m.removedNodes),
+    };
+  }
+
+  private htmlOf(n: Node): string {
+    const mark = (el: Node) => el instanceof Element && el.matches(REDACTED);
+    if (this.secret.size > 0) {
+      const walk = document.createTreeWalker(n);
+      for (let c: Node | null = n; c; c = walk.nextNode()) {
+        // Private, and withoutSecrets does not see it.
+        if (this.secret.has(c) && !mark(c) && !(c.parentElement?.closest(REDACTED))) return "";
+      }
+    }
+    return n instanceof Element ? withoutSecrets(n).outerHTML : n.textContent ?? "";
   }
 
   /** Also when the update failed. */
@@ -101,35 +136,27 @@ export class UpdateRecord {
   }
 }
 
+/** The redacted elements in a part of the page, which can be one itself. */
+function redactedIn(root: Element): Element[] {
+  const found = Array.from(root.querySelectorAll(REDACTED));
+  if (root.closest(REDACTED)) found.push(root);
+  return found;
+}
+
 /** The HTML of the live part. Private text never leaves the browser. */
 function pageOf(root: Element): string {
-  if (!root.querySelector(REDACTED)) return root.innerHTML;
-  const copy = root.cloneNode(true) as Element;
-  empty(copy);
-  return copy.innerHTML;
+  return withoutSecrets(root).innerHTML;
 }
 
-function empty(copy: Element): void {
-  const redacted = Array.from(copy.querySelectorAll(REDACTED));
-  if (copy.matches(REDACTED)) redacted.push(copy);
-  for (const el of redacted) {
-    el.textContent = "";
-    el.removeAttribute("value");
+/** The element, or a copy with empty redacted elements. */
+function withoutSecrets(el: Element): Element {
+  if (redactedIn(el).length === 0) return el;
+  const copy = el.cloneNode(true) as Element;
+  for (const redacted of redactedIn(copy)) {
+    redacted.textContent = "";
+    redacted.removeAttribute("value");
   }
-}
-
-function changeOf(m: MutationRecord): PatchChange {
-  const el = (m.target.nodeType === Node.ELEMENT_NODE ? m.target : m.target.parentElement) as Element | null;
-  const redacted = el?.closest(REDACTED) != null;
-  const html = (nodes: NodeList) =>
-    Array.from(nodes, (n) => (redacted ? "" : short(nodeHTML(n))));
-  return {
-    type: m.type,
-    target: el ? nameOf(el) : "#detached",
-    attr: m.attributeName ?? undefined,
-    added: html(m.addedNodes),
-    removed: html(m.removedNodes),
-  };
+  return copy;
 }
 
 function nameOf(el: Element): string {
@@ -137,46 +164,33 @@ function nameOf(el: Element): string {
   return el.localName + (key == null ? "" : `[data-key=${short(key)}]`);
 }
 
-function nodeHTML(n: Node): string {
-  if (n.nodeType !== Node.ELEMENT_NODE) return n.textContent ?? "";
-  const el = n as Element;
-  if (!el.matches(REDACTED) && !el.querySelector(REDACTED)) return el.outerHTML;
-  const copy = el.cloneNode(true) as Element;
-  empty(copy);
-  return copy.outerHTML;
-}
-
 function short(text: string): string {
   return text.length <= MAX_NODE ? text : `${text.slice(0, MAX_NODE)}\u2026 (${text.length} characters)`;
 }
 
-/**
- * The places that the page keeps on purpose. A path has the tag of each element
- * from the root, with its place among those with this tag when there are
- * several: form/input[2].
- */
+/** The places that the page keeps on purpose. */
 function keptIn(root: Element): Kept[] {
   const kept: Kept[] = [];
-  const visit = (parent: Element, above: string): void => {
-    const count = new Map<string, number>();
-    for (const el of Array.from(parent.children)) {
-      count.set(el.localName, (count.get(el.localName) ?? 0) + 1);
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    const because = left.get(el);
+    if (because) {
+      kept.push({ path: pathOf(el, root), because });
+      continue;
     }
-    const seen = new Map<string, number>();
-    for (const el of Array.from(parent.children)) {
-      const tag = el.localName;
-      const at = (seen.get(tag) ?? 0) + 1;
-      seen.set(tag, at);
-      const path = above + (count.get(tag)! > 1 ? `${tag}[${at}]` : tag);
-      const because = left.get(el);
-      if (because) {
-        kept.push({ path, because });
-        continue;
-      }
-      for (const attr of ownedAttributes(el)) kept.push({ path, attr, because: "page" });
-      if (el.firstElementChild) visit(el, `${path}/`);
+    for (const attr of ownedAttributes(el)) {
+      kept.push({ path: pathOf(el, root), attr, because: "page" });
     }
-  };
-  visit(root, "");
+  }
   return kept;
+}
+
+/**
+ * The tag of each element from the root, with its place among those with this
+ * tag when there are several: form/input[2]. Core makes the same path.
+ */
+function pathOf(el: Element, root: Element): string {
+  const parent = el.parentElement!;
+  const same = Array.from(parent.children).filter((c) => c.localName === el.localName);
+  const tag = same.length > 1 ? `${el.localName}[${same.indexOf(el) + 1}]` : el.localName;
+  return parent === root ? tag : `${pathOf(parent, root)}/${tag}`;
 }
