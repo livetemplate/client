@@ -964,6 +964,55 @@ describe("keys with a character that HTML escapes", () => {
     expect(page.wrapper.querySelector("main")!.innerHTML).toContain("a&amp;b</p> <p");
     expect(page.hits()).toBe(1);
   });
+
+  it("find the space of each row in a long list", () => {
+    const keys = Array.from({ length: 24 }, (_, i) => `k&amp;${i}`);
+    const page = open({
+      s: ["<main>", "</main>"],
+      "0": {
+        ...range(),
+        d: keys.map((k, i) => ({ ...item(k), "2": i % 2 ? " " : "" })),
+        s: ['<p data-key="', '">', "</p>", ""],
+      },
+    });
+    page.update({ "0": [["o", [...keys].reverse()]] });
+    expect(page.hits()).toBe(1);
+  });
+
+  it("find the rows that the page itself moved", () => {
+    const page = open({ s: ["<main>", "</main>"], "0": range("a&amp;b", "c&amp;d") });
+    const main = page.wrapper.querySelector("main")!;
+    main.append(main.firstElementChild!);
+    page.update({ "0": [["o", ["c&amp;d", "a&amp;b"]], ["u", "a&amp;b", { "1": "new" }]] });
+    expect(page.hits()).toBe(1);
+  });
+
+  it("compare the whole page when two keys are one on the page", () => {
+    const first = { s: ["<main>", "</main>"], "0": range("a", "x\ny", "x\ry") };
+    open(first).update({ "0": [["r", "x\ry"]] });
+    open(first).update({ "0": [["o", ["x\ry", "x\ny", "a"]]] });
+    const page = open({ s: ["<main>", "</main>"], "0": range("a", "x\ny") });
+    page.update({ "0": append("x\ry") });
+    expect(page.wrapper.querySelectorAll("p").length).toBe(3);
+  });
+
+  it("can be empty, for a row that is not saved", () => {
+    const rows = (idKey: string, make: (k: string) => any) => ({
+      s: ["<main>", "</main>"],
+      "0": { d: ["", "a", "b"].map(make), s: ['<p data-key="', '">', "</p>"], m: { idKey } },
+    });
+    for (const first of [
+      rows("0", item),
+      rows("_k", (k) => (k ? { ...item(k), _k: k } : item(k))), // the server leaves out an empty _k
+    ]) {
+      const page = open(first);
+      page.update({ "0": [["o", ["b", "a", ""]]] });
+      page.update({ "0": [["u", "", { "1": "draft" }]] });
+      expect(pageKeys(page)).toEqual(["b", "a", ""]);
+      expect(page.wrapper.textContent).toBe("badraft");
+      expect(page.hits()).toBe(2);
+    }
+  });
 });
 
 it("learns the key's slot again when an inner list changes its template", () => {
@@ -991,7 +1040,53 @@ it("learns the key's slot again when an inner list changes its template", () => 
   expect(page.wrapper.textContent).toBe("tcta");
 });
 
+it("removes what stood after a row that moves into the element before it", () => {
+  const text = (html: string) => ({ s: [html] });
+  const page = open({
+    s: ["<main>", "</main>"],
+    "0": text('<ul></ul><p data-key="a">a</p><i>old</i><u>old</u>'),
+  });
+  const moved = row(page, "a");
+  page.update({ "0": text('<ul><p data-key="a">a</p></ul>') });
+  expect(page.wrapper.querySelector("main")!.children.length).toBe(1);
+  expect(row(page, "a")).toBe(moved);
+});
+
 describe("lists with the same keys", () => {
+  it("keep the text after them when a list in between has the key too", () => {
+    const none = "<p>none</p>";
+    const text = (html: string) => ({ s: [html] });
+    const page = open({
+      s: ["<main>", "<nav>", "</nav>", none + "</main>"],
+      "0": text(none),
+      "1": range("a"),
+      "2": range("a"),
+    });
+    const [inNav, below] = Array.from(page.wrapper.querySelectorAll('[data-key="a"]'));
+    page.update({ "0": range("a") });
+    expect(page.wrapper.querySelectorAll("main > p").length).toBe(3);
+    expect(inNav.isConnected).toBe(true);
+    expect(inNav.parentElement!.localName).toBe("nav");
+    expect(below.isConnected).toBe(true);
+  });
+
+  it("keep their rows when one of them gets its first row", () => {
+    const empty = { d: [], s: [""] };
+    const first = (k: string) => [["a", [item(k)], range().s, { idKey: "0" }]];
+    for (const [filled, statics] of [
+      ["1", ["<main><nav>", "</nav>", "</main>"]],
+      ["0", ["<main>", "<nav>", "</nav></main>"]],
+    ] as const) {
+      const other = filled === "0" ? "1" : "0";
+      const page = open({ s: [...statics], [filled]: range("a", "b"), [other]: empty });
+      const kept = row(page, "a");
+      page.update({ [other]: first("a") });
+      expect(page.wrapper.querySelectorAll('[data-key="a"]').length).toBe(2);
+      expect(kept.isConnected).toBe(true);
+      expect(kept.parentElement!.localName).toBe(page.wrapper.querySelector('[data-key="b"]')!.parentElement!.localName);
+    }
+  });
+
   const twins = (s: string[]) => ({ s, "0": range("a", "b"), "1": range("a", "b") });
   const keysOf = (els: ArrayLike<Element>) => Array.from(els, (el) => el.getAttribute("data-key"));
 

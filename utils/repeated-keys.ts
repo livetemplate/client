@@ -26,16 +26,21 @@ function scopeRepeatedKeys(...roots: Element[]): Map<Node, string> {
   });
   if (repeated.size === 0) return scoped;
 
-  // The parents of these elements, and the key that each one is in. When both
-  // trees have the same ones, the nth belongs to the nth, also if something
-  // came before them.
-  const parents = trees.map(
-    (els) => [...new Set(els.filter((el) => repeated.has(nodeKey(el)!)).map((el) => el.parentNode!))]
+  // The parents of these elements in the order of the page, each with its tag
+  // and the key that it is in. When both trees have the same ones, the nth
+  // belongs to the nth, also if something came before them.
+  const parents = trees.map((els) =>
+    [...new Set(els.filter((el) => repeated.has(nodeKey(el)!)).map((el) => el.parentNode!))].sort(
+      (a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+    )
   );
-  const keysAbove = parents.map((list) =>
-    list.map((p) => (p as Element).closest?.(KEYED_SELECTOR)).map((el) => (el ? nodeKey(el) : ""))
+  const places = parents.map((list) =>
+    list.map((p) => {
+      const above = (p as Element).closest?.(KEYED_SELECTOR);
+      return [p.nodeName, above ? nodeKey(above) : ""];
+    })
   );
-  const samePlaces = JSON.stringify(keysAbove[0]) === JSON.stringify(keysAbove[1]);
+  const samePlaces = JSON.stringify(places[0]) === JSON.stringify(places[1]);
 
   trees.forEach((els, i) => {
     const root = roots[i];
@@ -77,19 +82,44 @@ function scopeRepeatedKeys(...roots: Element[]): Map<Node, string> {
 
 const REPEATED = new Error("a key is in the live tree twice");
 
+function hasRepeatedKey(root: Element): boolean {
+  const own = nodeKey(root);
+  const seen = new Set<string>(own ? [own] : []);
+  for (const el of root.querySelectorAll(KEYED_SELECTOR)) {
+    const key = nodeKey(el);
+    if (!key) continue;
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+/**
+ * morphdom remembers the next child before it visits a child. When it moves
+ * that next child into the one it visits, it goes on inside there, and leaves
+ * the old children after it on the page. `morphByKey` throws this then, and the
+ * caller has to compare again with a new copy of the wanted tree. The element is
+ * in its new place by now, so the second run is complete.
+ */
+export const LOST_PLACE = new Error("an element moved into the one before it");
+
 /**
  * morphdom, for trees that can hold a key more than once.
  *
- * Before it changes anything, morphdom asks for the key of each element in the
- * live tree. If one comes twice, the run stops there and starts again with
- * scoped keys. So only a tree with a repeated key pays for the search.
+ * A key that is twice in the new tree only, such as the first row of a second
+ * list, would take the element of the other list. So the new tree is searched
+ * first. For the live tree, morphdom asks for the key of each element before it
+ * changes anything. If one comes twice, the run stops there and starts again
+ * with scoped keys.
  */
 export function morphByKey(from: Element, to: Element, options: any): Node {
   const keyOf: (node: Node) => string | undefined = options.getNodeKey ?? (() => undefined);
-  try {
-    return morphOnce(from, to, options, keyOf, true);
-  } catch (err) {
-    if (err !== REPEATED) throw err;
+  if (!hasRepeatedKey(to)) {
+    try {
+      return morphOnce(from, to, options, keyOf, true);
+    } catch (err) {
+      if (err !== REPEATED) throw err;
+    }
   }
   const scoped = scopeRepeatedKeys(from, to);
   return morphOnce(from, to, options, (node) => scoped.get(node) ?? keyOf(node), false);
@@ -110,6 +140,7 @@ function morphOnce(
 ): Node {
   const own = keyOf(from);
   const live = new Map<string, Node>(own ? [[own, from]] : []);
+  const parentOf = new Map<Node, Node>();
   const kept = new Set<Node>();
   const isKept = (node: Node): boolean => {
     for (let n: Node | null = node; n && n !== from; n = n.parentNode) {
@@ -118,7 +149,7 @@ function morphOnce(
     return false;
   };
   let indexing = true;
-  return morphdom(from, to, {
+  const morphed = morphdom(from, to, {
     ...options,
     getNodeKey: (node: Node) => {
       const key = keyOf(node);
@@ -128,6 +159,7 @@ function morphOnce(
         } else if (key) {
           const before = live.size;
           if (live.set(key, node).size === before && stopAtRepeat) throw REPEATED;
+          if (node.parentNode) parentOf.set(node, node.parentNode);
         }
         return key;
       }
@@ -141,4 +173,9 @@ function morphOnce(
       return update;
     },
   });
+  for (const [node, before] of parentOf) {
+    const parent = node.parentNode;
+    if (parent && parent !== before && before.contains(parent)) throw LOST_PLACE;
+  }
+  return morphed;
 }

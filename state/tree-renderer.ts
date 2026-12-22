@@ -18,7 +18,7 @@ import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
  *
  * `alone` is true when the template puts nothing but the range in its parent.
  * `listsWith` gives the page's lists, as it shows them now, that have a row with
- * this key and tag, in page order.
+ * this key (as the server wrote it) and tag, in page order.
  */
 export interface ApplyUpdateOptions {
   canApplyTargeted?: (
@@ -29,13 +29,13 @@ export interface ApplyUpdateOptions {
   ) => boolean;
 }
 
-/** A list in the tree, with the keys of its rows. */
+/** A list in the tree, with the keys of its rows as the server wrote them. */
 export interface KeyedList {
   range: any;
   keys: Array<string | undefined>;
 }
 
-export type ListsWith = (key: string, tag: string) => KeyedList[];
+export type ListsWith = (sentKey: string, tag: string) => KeyedList[];
 
 interface RangeStateEntry {
   items: any[];
@@ -93,6 +93,7 @@ function isDiffOps(value: any): value is any[] {
 export function rangeItemKey(item: any, idKey?: string): string | undefined {
   if (!item || typeof item !== "object") return undefined;
   if (item._k !== undefined) return String(item._k);
+  if (idKey === "_k") return ""; // the server leaves out an empty key
   return idKey && item[idKey] !== undefined ? String(item[idKey]) : undefined;
 }
 
@@ -576,7 +577,7 @@ export class TreeRenderer {
           const itemsByKey = new Map<string, any>();
 
           rangeItemKeys(currentItems, this.rangeIdKeys[statePath]).forEach((itemKey, i) => {
-            if (itemKey) itemsByKey.set(itemKey, currentItems[i]);
+            if (itemKey !== undefined) itemsByKey.set(itemKey, currentItems[i]);
           });
 
           for (const orderedKey of newOrder) {
@@ -885,7 +886,7 @@ export class TreeRenderer {
           const itemsByKey = new Map<string, any>();
 
           rangeItemKeys(currentItems, this.rangeIdKeys[statePath]).forEach((itemKey, i) => {
-            if (itemKey) itemsByKey.set(itemKey, currentItems[i]);
+            if (itemKey !== undefined) itemsByKey.set(itemKey, currentItems[i]);
           });
 
           for (const orderedKey of newOrder) {

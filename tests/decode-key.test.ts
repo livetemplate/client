@@ -16,6 +16,7 @@ describe("decodeKey", () => {
     ["a\r\nb", "a\nb"],
     ["a&#13;b", "a\rb"],
     ['a"b', 'a"b'],
+    ['a"b&amp;c', 'a"b&c'],
   ])("%j is %j", (sent, want) => {
     expect(decodeKey(sent)).toBe(want);
     // The row that the page makes of the same text. A quote is never bare there.

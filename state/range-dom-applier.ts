@@ -50,7 +50,8 @@ export interface RangeDomApplierContext {
   renderSlot?: (item: any, slot: number) => string;
   executeLifecycleHook: LifecycleHookFn;
   /**
-   * Look up the current item state for the given range path + key. Used by
+   * Look up the current item state for the given range path + key, as the op
+   * has it (not decoded). Used by
    * the `u` op to render the FULL post-merge item (treeState is mutated in
    * place by `applyDifferentialOpsToRange` before the applier runs).
    *
@@ -86,6 +87,8 @@ interface LiveRange {
   gapBefore: Set<Element | null>;
   /** The node before the range, known once its last row is gone. */
   before?: ChildNode | null;
+  /** The page's key for each key of the tree, from before the ops. */
+  onPage?: Map<string, string>;
 }
 
 /**
@@ -163,6 +166,10 @@ export class RangeDomApplier {
       return { ok: false, reason: "item without a key" };
     }
     const keys = sent.map(decodeKey);
+    const onPage = new Map(sent.map((key, i) => [key, keys[i]]));
+    if (new Set(keys).size !== onPage.size) {
+      return { ok: false, reason: "two keys are one on the page" };
+    }
     const slots = Math.max(...allStatics.map((s) => s.length)) - 1;
     const end = rowEnd(rangeStructure.s);
     for (const [i, item] of items.entries()) {
@@ -198,6 +205,7 @@ export class RangeDomApplier {
       cur = cur.parentElement;
     }
 
+    range.onPage = onPage;
     this.live.set(rangePath, range);
     return { ok: true, container };
   }
@@ -379,6 +387,15 @@ export class RangeDomApplier {
         `[RangeDomApplier] no live rows known for range ${rangePath}; cannot apply`
       );
       return null;
+    }
+
+    // A new row can have a key that is another row's on the page: a browser
+    // reads a carriage return as a line feed, and `&` and `&amp;` as one
+    // character. The tree has the final rows.
+    if (ops.some((op) => op?.[0] === "a" || op?.[0] === "i" || op?.[0] === "p")) {
+      const sent = new Set(rangeItemKeys(targetedOp.range?.d ?? [], targetedOp.idKey) as string[]);
+      const keys = new Set(Array.from(sent, (key) => range.onPage?.get(key) ?? decodeKey(key)));
+      if (keys.size !== sent.size) return null;
     }
 
     for (const [i, op] of ops.entries()) {
@@ -764,10 +781,10 @@ export class RangeDomApplier {
     const afterLast = rows[rows.length - 1].nextElementSibling;
     const lead = rowLead(statics);
     const items: any[] = range?.d ?? [];
-    let byKey: Map<string | undefined, any> | undefined;
+    let byKey: Map<string | null, any> | undefined;
     const pageKey = (item: any): string => decodeKey(rangeItemKey(item, range.m?.idKey) ?? "");
     const itemOf = (row: Element): any => {
-      const key = this.keyOf(row) ?? undefined;
+      const key = this.keyOf(row);
       // The item is at the row's place, but not beside rows that the page made.
       const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
       if (item && pageKey(item) === key) return item;

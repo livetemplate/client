@@ -9,7 +9,7 @@ import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { nodeKey } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
-import { morphByKey } from "./utils/repeated-keys";
+import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
 import {
@@ -2526,12 +2526,19 @@ export class LiveTemplateClient {
         (morphAroundRows ?? morphAll)();
       } catch (err) {
         // morphdom can lose its place when a keyed element moves into a
-        // neighbour that it is about to visit, and then it throws. The element
-        // is in its new place by now, so a second pass finishes the work.
-        this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
+        // neighbour, and then it throws, or morphByKey does. The element is in
+        // its new place by now, so a second pass finishes the work.
+        if (err !== LOST_PLACE) {
+          this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
+        }
         tempWrapper.innerHTML = this.treeRenderer.renderState();
         controlCounts = countControlKeys(element, tempWrapper);
-        morphAll();
+        try {
+          morphAll();
+        } catch (again) {
+          if (again !== LOST_PLACE) throw again;
+          this.logger.warn("[updateDOM] an element moved again in the second pass");
+        }
       }
       this.rangeDomApplier.pruneEmptied();
     } finally {
