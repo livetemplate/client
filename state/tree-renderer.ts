@@ -1,4 +1,4 @@
-import type { TargetedRangeOp, TreeNode, UpdateResult } from "../types";
+import type { RuleDecision, TargetedRangeOp, TreeNode, UpdateResult } from "../types";
 import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
 import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
@@ -26,7 +26,7 @@ export interface ApplyUpdateOptions {
     rangePath: string,
     alone: boolean,
     listsWith: ListsWith
-  ) => boolean;
+  ) => { ok: boolean; rule: string; reason?: string };
 }
 
 /** A list in the tree, with the keys of its rows as the server wrote them. */
@@ -199,6 +199,15 @@ function shouldFullReplace(existing: any, update: any): boolean {
   return false;
 }
 
+/** The paths of the changed lists in the parts of a slot, but not in a row. */
+function listsIn(node: any, path: string): string[] {
+  if (isDiffOps(node)) return [path];
+  if (!node || typeof node !== "object" || Array.isArray(node) || node.s) return [];
+  return Object.keys(node)
+    .filter((slot) => /^\d+$/.test(slot))
+    .flatMap((slot) => listsIn(node[slot], `${path}.${slot}`));
+}
+
 /**
  * Handles tree state management and HTML reconstruction logic for LiveTemplate.
  */
@@ -219,7 +228,8 @@ export class TreeRenderer {
     let changed = false;
     const targetedOps: TargetedRangeOp[] = [];
     const placeholders = new Map<string, string>();
-    const inPlace = this.rangesToUpdateInPlace(update, opts);
+    const lists: RuleDecision[] = [];
+    const inPlace = this.rangesToUpdateInPlace(update, lists, opts);
 
     for (const [key, value] of Object.entries(update)) {
       if (isDiffOps(value)) {
@@ -274,7 +284,7 @@ export class TreeRenderer {
       "",
       placeholders.size > 0 ? placeholders : undefined
     );
-    const result: UpdateResult = { html, changed };
+    const result: UpdateResult = { html, changed, lists };
     if (targetedOps.length > 0) {
       result.targetedOps = targetedOps;
     }
@@ -283,28 +293,36 @@ export class TreeRenderer {
 
   /**
    * The ranges whose live rows are known, with their row tag. Decided for all of
-   * them before the first one changes, while the tree matches the page.
+   * them before the first one changes, while the tree matches the page. `lists`
+   * gets the rule that decided for each list.
    */
   private rangesToUpdateInPlace(
     update: TreeNode,
+    lists: RuleDecision[],
     opts?: ApplyUpdateOptions
   ): Map<string, string> {
     const found = new Map<string, string>();
     if (!opts?.canApplyTargeted || update.s !== undefined) return found;
     for (const [key, value] of Object.entries(update)) {
       const range = this.treeState[key];
-      if (!isDiffOps(value) || !isRangeNode(range)) continue;
+      if (!isDiffOps(value)) {
+        for (const at of listsIn(value, key)) {
+          lists.push({ rule: "y1", at, applied: true, because: "" });
+        }
+        continue;
+      }
+      if (!isRangeNode(range)) continue;
       const rowTag = leadingTag(String(range.s[0]));
       const alone = slotFillsParent(this.treeState.s ?? [], Number(key));
       // A list that now shows its {{else}} has no rows to update.
       const removed = range.else ? value.filter((op) => op[0] === "r").length : -1;
       if (removed === value.length && removed >= range.d.length) continue;
-      if (
-        rowTag !== undefined &&
-        opts.canApplyTargeted(range, key, alone, (k, tag) => this.listsWith(k, tag))
-      ) {
-        found.set(key, rowTag);
-      }
+      const { ok, rule, reason } =
+        rowTag === undefined
+          ? { ok: false, rule: "y3", reason: "" }
+          : opts.canApplyTargeted(range, key, alone, (k, tag) => this.listsWith(k, tag));
+      lists.push({ rule, at: key, applied: true, because: reason ?? "" });
+      if (ok) found.set(key, rowTag!);
     }
     return found;
   }

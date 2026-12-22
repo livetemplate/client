@@ -109,20 +109,21 @@ const html = (el: Element) => el.innerHTML; // whitespace counts too
 
 function open(first: any): Page {
   document.body.innerHTML = `<div data-lvt-id="w"></div>`;
-  (window as any).__lvtTargetedHits = 0;
+  let hits = 0;
   const wrapper = document.body.firstElementChild as HTMLElement;
   const client = new LiveTemplateClient();
   (client as any).focusManager.attach(wrapper); // connect() does this
   const state = new TreeRenderer(createLogger({ level: "silent" }));
   const want = document.createElement("div");
   const update = (u: any) => {
-    client.updateDOM(wrapper, clone(u));
+    const { y, z } = client.updateDOM(wrapper, clone(u));
+    if (z.length === 1 && z[0].rule === "z7") hits += y.filter(({ rule }) => rule === "y8").length;
     state.applyUpdate(clone(u));
     want.innerHTML = state.renderState();
     expect(html(wrapper)).toBe(html(want));
   };
   update(first);
-  return { wrapper, update, hits: () => (window as any).__lvtTargetedHits };
+  return { wrapper, update, hits: () => hits };
 }
 
 const row = (page: Page, key: string) =>
@@ -135,7 +136,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
-  delete (window as any).__lvtTargetedHits;
 });
 
 describe("a keyed range updated in place", () => {

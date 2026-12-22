@@ -70,9 +70,13 @@ export interface RangeDomApplierContext {
 
 export interface CanApplyResult {
   ok: boolean;
+  /** The id of the rule of list y that decided, see RuleDecision. */
+  rule: string;
   reason?: string;
   container?: Element;
 }
+
+const no = (rule: string, reason: string): CanApplyResult => ({ ok: false, rule, reason });
 
 /** Where a range's rows are in the live DOM, kept current while ops run. */
 interface LiveRange {
@@ -139,10 +143,10 @@ export class RangeDomApplier {
   ): CanApplyResult {
     this.live.delete(rangePath);
     if (!rangeStructure || typeof rangeStructure !== "object") {
-      return { ok: false, reason: "no range structure" };
+      return no("y3", "no range structure");
     }
     if (!Array.isArray(rangeStructure.s) || rangeStructure.s.length === 0) {
-      return { ok: false, reason: "no statics" };
+      return no("y3", "no statics");
     }
 
     const allStatics: string[][] = [rangeStructure.s];
@@ -156,28 +160,28 @@ export class RangeDomApplier {
 
     const keyOnRow = allStatics.every((arr) => this.firstTagHasKey(arr));
     if (!keyOnRow) {
-      return { ok: false, reason: "no data-key attribute on the row itself" };
+      return no("y4", "no data-key attribute on the row itself");
     }
 
     const items = rangeStructure.d;
-    if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
+    if (!Array.isArray(items)) return no("y3", "no rows");
     const sent = rangeItemKeys(items, rangeStructure.m?.idKey);
     if (!sent.every((key): key is string => key !== undefined)) {
-      return { ok: false, reason: "item without a key" };
+      return no("y4", "item without a key");
     }
     const keys = sent.map(decodeKey);
     const onPage = new Map(sent.map((key, i) => [key, keys[i]]));
     if (new Set(keys).size !== onPage.size) {
-      return { ok: false, reason: "two keys are one on the page" };
+      return no("y9", "two keys are one on the page");
     }
     const slots = Math.max(...allStatics.map((s) => s.length)) - 1;
     const end = rowEnd(rangeStructure.s);
     for (const [i, item] of items.entries()) {
       if (end && (i === 0 || !end.fixed) && end(this.slotOf(item)).includes("<")) {
-        return { ok: false, reason: "row of several elements" };
+        return no("y5", "row of several elements");
       }
       if (this.itemHasNestedRange(item, slots)) {
-        return { ok: false, reason: "nested-range item" };
+        return no("y5", "nested-range item");
       }
     }
 
@@ -188,7 +192,7 @@ export class RangeDomApplier {
             ? this.changedByPage(wrapper, keys, rangeStructure, rangePath)
             : undefined)
         : this.emptiedRange(wrapper, rangePath, rangeStructure);
-    if (!range) return { ok: false, reason: "rows not found in DOM for certain" };
+    if (!range) return no("y6", "rows not found in DOM for certain");
     const { container } = range;
 
     // Walk up from container through wrapper (inclusive) — if any element
@@ -199,7 +203,7 @@ export class RangeDomApplier {
     let cur: Element | null = container;
     while (cur) {
       if (cur.hasAttribute("lvt-ignore") || cur.hasAttribute("lvt-guard")) {
-        return { ok: false, reason: "lvt-ignore or lvt-guard ancestor" };
+        return no("y7", "lvt-ignore or lvt-guard ancestor");
       }
       if (cur === wrapper) break;
       cur = cur.parentElement;
@@ -207,7 +211,7 @@ export class RangeDomApplier {
 
     range.onPage = onPage;
     this.live.set(rangePath, range);
-    return { ok: true, container };
+    return { ok: true, rule: "y8", container };
   }
 
   /**
@@ -456,19 +460,6 @@ export class RangeDomApplier {
     }
 
     if (range.gapBefore.size > 0) this.spaceRows(range, targetedOp);
-
-    // Observability hook: increment a global counter so E2E tests can
-    // assert the targeted-apply path was actually taken (vs silently
-    // hitting the fallback). Opt-in: tests must initialize the property
-    // first (e.g. `window.__lvtTargetedHits = 0`); production never sets
-    // it so the increment is skipped and we don't pollute the window
-    // object outside of test environments.
-    if (
-      typeof window !== "undefined" &&
-      "__lvtTargetedHits" in (window as any)
-    ) {
-      (window as any).__lvtTargetedHits++;
-    }
     return range.container;
   }
 

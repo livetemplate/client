@@ -8,6 +8,25 @@ export interface UpdateResult {
   changed: boolean;
   dom?: Element;
   targetedOps?: TargetedRangeOp[];
+  /** One decision for each list that the update changes: can only its rows change? */
+  lists?: RuleDecision[];
+}
+
+/**
+ * What one rule of the client decided. The rules are in inspect/stages.json of
+ * core, under their ids: list y for a list of the page, and list z for the page.
+ */
+export interface RuleDecision {
+  rule: string;
+  /** "Page", or the path of a slot from the top, such as 2 or 1.0 */
+  at: string;
+  applied: boolean;
+  because: string;
+}
+
+export interface UpdateRules {
+  y: RuleDecision[];
+  z: RuleDecision[];
 }
 
 /**
@@ -39,6 +58,11 @@ export interface UpdateResponse {
   meta?: ResponseMetadata;
   /** The page's new title text, sent only when a dynamic <title> changed. */
   title?: string;
+  /**
+   * The number of the update. It is there only when core records updates, and
+   * the client then sends back what it did (state/update-record.ts).
+   */
+  number?: number;
 }
 
 import type { Logger, LogLevel } from "./utils/logger";

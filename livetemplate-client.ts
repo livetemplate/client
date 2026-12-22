@@ -52,6 +52,7 @@ import {
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
+import { keepElement, UpdateRecord, visitElement } from "./state/update-record";
 import { WebSocketManager } from "./transport/websocket";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
@@ -65,6 +66,7 @@ import type {
   ResponseMetadata,
   TreeNode,
   UpdateResponse,
+  UpdateRules,
   UpdateResult,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
@@ -218,6 +220,8 @@ export class LiveTemplateClient {
 
   // Message tracking for deterministic E2E testing
   private messageCount: number = 0;
+  /** The record of the update that runs now, when core records updates. */
+  private record: UpdateRecord | undefined;
 
   // Cross-handler navigation: track the latest in-flight connect() so a
   // subsequent navigation can supersede an earlier one. Incremented on
@@ -756,18 +760,7 @@ export class LiveTemplateClient {
       // rendered templates are detected as they appear in updates.
       this.changeAutoWirer.analyzeStatics(response.tree);
 
-      this.applyServerResponse(this.wrapperElement, response);
-      this.messageCount++;
-
-      this.wrapperElement.dispatchEvent(
-        new CustomEvent("lvt:updated", {
-          detail: {
-            messageCount: this.messageCount,
-            action: response.meta?.action,
-            success: response.meta?.success,
-          },
-        })
-      );
+      this.applyServerResponse(this.wrapperElement, response, event !== undefined);
     }
   }
 
@@ -1906,11 +1899,52 @@ export class LiveTemplateClient {
    * server sends a title only when a <title> built from template data
    * changed; it is plain text, and document.title never parses it as HTML.
    */
-  private applyServerResponse(element: Element, update: UpdateResponse): void {
-    this.updateDOM(element, update.tree, update.meta);
+  private applyServerResponse(
+    element: Element,
+    update: UpdateResponse,
+    overSocket = false
+  ): void {
+    const record =
+      update.number === undefined ? undefined : new UpdateRecord(element, update.number);
+    this.record = record;
+    let rules: UpdateRules;
+    try {
+      rules = this.updateDOM(element, update.tree, update.meta);
+    } finally {
+      this.record = undefined;
+      record?.stop();
+    }
     if (typeof update.title === "string") {
       this.setDocumentTitle(update.title);
     }
+    const message = record?.message(rules);
+    if (message !== undefined) this.sendRecord(message, overSocket);
+
+    this.messageCount++;
+    this.wrapperElement?.dispatchEvent(
+      new CustomEvent("lvt:updated", {
+        detail: {
+          messageCount: this.messageCount,
+          action: update.meta?.action,
+          success: update.meta?.success,
+          rules,
+        },
+      })
+    );
+  }
+
+  /** Core takes the answer only from the connection or the session of the update. */
+  private sendRecord(message: string, overSocket: boolean): void {
+    if (overSocket) {
+      this.webSocketManager.send(message);
+      return;
+    }
+    fetch(this.getLiveUrl(), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Lvt-Inspect": "1" },
+      body: message,
+    }).catch((error) => this.logger.warn("The record of the update did not arrive:", error));
   }
 
   private setDocumentTitle(title: string): void {
@@ -1923,8 +1957,9 @@ export class LiveTemplateClient {
    * @param element - DOM element containing the LiveTemplate content (the wrapper div)
    * @param update - Tree update object from LiveTemplate server
    * @param meta - Optional metadata about the update (action, success, errors)
+   * @returns The rules that decided how the page changes
    */
-  updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): void {
+  updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
     // Reset per-render counters before applying the update.
     // - nodesAddedThisRender: incremented by morphdom.onNodeAdded and the
     //   applier's onNodeAdded callback for i/a/p ops.
@@ -1948,17 +1983,19 @@ export class LiveTemplateClient {
       canApplyTargeted: (rangeStructure, rangePath, alone, listsWith) => {
         // An in-place update touches only the rows it names, so it can't show
         // what an earlier, deferred update changed.
-        if (domBehindState) return false;
-        const r = this.rangeDomApplier.canApplyTargeted(
+        if (domBehindState) return { ok: false, rule: "y2" };
+        return this.rangeDomApplier.canApplyTargeted(
           element,
           rangeStructure,
           rangePath,
           alone,
           listsWith
         );
-        return r.ok;
       },
     });
+    const rules: UpdateRules = { y: result.lists ?? [], z: [] };
+    const decide = (rule: string) =>
+      rules.z.push({ rule, at: "Page", applied: true, because: "" });
 
     // Helper to recursively check if there are any statics in the tree
     const hasStaticsInTree = (node: any): boolean => {
@@ -1975,10 +2012,12 @@ export class LiveTemplateClient {
       // this, a no-op action (re-submitting the same value, or any
       // idempotent action that produces an empty render diff) leaves
       // spinners spinning and disabled buttons stuck forever.
+      decide("z1");
+      this.record?.endOfMorph();
       if (meta) {
         this.formLifecycleManager.handleResponse(meta);
       }
-      return;
+      return rules;
     }
 
     // Create a temporary wrapper to hold the new content
@@ -2096,7 +2135,8 @@ export class LiveTemplateClient {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
       this.domBehindState = true;
       this.focusManager.restoreFocusedElement();
-      return;
+      decide("z2");
+      return rules;
     }
 
     // Build morphdom options once so the applier's `u` op (which morphdoms
@@ -2156,9 +2196,7 @@ export class LiveTemplateClient {
               })
             );
           guardAnswers.set(fromEl, allowed);
-          if (!allowed) {
-            return false;
-          }
+          if (!allowed) return keepElement(fromEl, "guard");
         }
 
         // Carry client-created DOM state across the morph. The server never emits any of it, so
@@ -2257,7 +2295,7 @@ export class LiveTemplateClient {
             active instanceof HTMLInputElement &&
             active.list === fromEl
           ) {
-            return false;
+            return keepElement(fromEl, "datalist");
           }
         }
 
@@ -2304,7 +2342,7 @@ export class LiveTemplateClient {
           fromEl.hasAttribute("popover") &&
           safeMatchesPopoverOpen(fromEl)
         ) {
-          return false;
+          return keepElement(fromEl, "popover");
         }
 
         // Preserve checkbox/radio checked state across morphdom updates.
@@ -2376,8 +2414,9 @@ export class LiveTemplateClient {
         // input. This also skips attribute updates (class, disabled, aria-*)
         // and the lvt-updated hook — use data-lvt-force-update to override.
         if (this.focusManager.shouldSkipUpdate(fromEl)) {
-          return false;
+          return keepElement(fromEl, "focus");
         }
+        visitElement(fromEl);
 
         // A field the server re-renders with the same value keeps what the
         // user typed, even when its other attributes change (aria-invalid or
@@ -2477,7 +2516,9 @@ export class LiveTemplateClient {
     // move keeps its caret.
     this.focusManager.rememberFocus();
     let morphAroundRows: (() => void) | undefined;
-    if (result.targetedOps && result.targetedOps.length > 0) {
+    if (!result.targetedOps?.length) {
+      decide("z3");
+    } else {
       const applier = this.rangeDomApplier;
       const placeholders = new Map<string, Element>();
       tempWrapper
@@ -2486,8 +2527,9 @@ export class LiveTemplateClient {
           placeholders.set(el.getAttribute(RANGE_PLACEHOLDER_ATTR)!, el)
         );
       const ops = result.targetedOps;
+      const placed = ops.every(({ rangePath }) => placeholders.has(rangePath));
       const applied =
-        ops.every(({ rangePath }) => placeholders.has(rangePath)) &&
+        placed &&
         ops.every((op) =>
           applier.apply(op, placeholders.get(op.rangePath), morphdomOptions)
         );
@@ -2501,6 +2543,7 @@ export class LiveTemplateClient {
           morphdomOptions
         );
       }
+      decide(!placed ? "z4" : !applied ? "z5" : !morphAroundRows ? "z6" : "z7");
       if (!morphAroundRows) {
         if (!applied) {
           this.logger.warn(
@@ -2542,6 +2585,10 @@ export class LiveTemplateClient {
             break;
           }
         }
+        if (pass === 1) {
+          Object.assign(rules.z[0], { applied: false, because: "an element lost its place" });
+          decide("z8");
+        }
         tempWrapper.innerHTML = this.treeRenderer.renderState();
         controlCounts = countControlKeys(element, tempWrapper);
         morph = morphAll;
@@ -2551,6 +2598,7 @@ export class LiveTemplateClient {
       // Also when morphdom threw: the next update must not see these pairs.
       this.rangeDomApplier.endUpdate();
     }
+    this.record?.endOfMorph();
 
     // Preview-mode hydration: fill [data-lvt-redact] elements from localStorage
     // (.value for inputs, textContent for spans). Runs on the LIVE element AFTER
@@ -2610,6 +2658,7 @@ export class LiveTemplateClient {
     if (meta) {
       this.formLifecycleManager.handleResponse(meta);
     }
+    return rules;
   }
 
   /**

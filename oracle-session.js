@@ -64,23 +64,16 @@ function open(html) {
 
 function apply({ client, wrapper }, message, want) {
   logged = { warn: [], error: [] };
-  let renders = 0;
-  const { renderState } = client.treeRenderer;
-  client.treeRenderer.renderState = function () {
-    renders++;
-    return renderState.call(this);
-  };
-  window.__lvtTargetedHits = 0;
-  try {
-    client.handleWebSocketPayload(message);
-  } finally {
-    delete client.treeRenderer.renderState;
-  }
+  let rules = { y: [], z: [] };
+  wrapper.addEventListener("lvt:updated", (e) => (rules = e.detail.rules), { once: true });
+  client.handleWebSocketPayload(message);
+  const lists = rules.y.filter(({ rule }) => rule === "y8").length;
+  const onlyRows = rules.z.length === 1 && rules.z[0].rule === "z7";
   return {
     page: wrapper.innerHTML,
     html: parsed(client.treeRenderer.renderState()),
     want: parsed(want),
-    inPlace: renders > 0 ? -1 : window.__lvtTargetedHits,
+    inPlace: lists > 0 && !onlyRows ? -1 : lists,
     warnings: logged.warn,
     errors: logged.error,
   };

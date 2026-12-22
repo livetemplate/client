@@ -89,6 +89,14 @@ export function preserveOneShotGuards(fromEl: Element, toEl: Element): void {
   }
 }
 
+/** The attributes that the page has by the client, and not by the server. */
+export function ownedAttributes(element: Element): string[] {
+  const state = ownedState.get(element);
+  const names = [...(heldAttrs.get(element)?.keys() ?? []), ...(state?.attrs.keys() ?? [])];
+  if (state && state.classes.size > 0) names.push("class");
+  return names;
+}
+
 interface OwnedState {
   /** class → true if the client added it, false if the client removed it. */
   classes: Map<string, boolean>;

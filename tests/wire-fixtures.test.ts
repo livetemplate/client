@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
+import type { UpdateRules } from "../types";
 
 interface Step {
   state: unknown;
@@ -37,8 +38,13 @@ const cases: Case[] =
     : [];
 
 /** The two ways into the client: a message of the server, and a bare tree. */
-const entries: Record<string, (client: any, wrapper: Element, message: any) => void> = {
-  "a message": (client, _wrapper, message) => client.handleWebSocketPayload(message),
+const entries: Record<string, (client: any, wrapper: Element, message: any) => UpdateRules> = {
+  "a message": (client, wrapper, message) => {
+    let rules!: UpdateRules;
+    wrapper.addEventListener("lvt:updated", (e: any) => (rules = e.detail.rules), { once: true });
+    client.handleWebSocketPayload(message);
+    return rules;
+  },
   "a tree": (client, wrapper, message) => client.updateDOM(wrapper, message.tree),
 };
 
@@ -75,7 +81,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
-  delete (window as any).__lvtTargetedHits;
 });
 
 if (cases.length === 0) {
@@ -88,19 +93,13 @@ for (const { name, steps } of cases) {
   describe(`wire: ${name}`, () => {
     it.each(Object.entries(entries))("from %s", (entry, apply) => {
       const { client, wrapper } = open(steps[0]);
-      const renderState = jest.spyOn(client.treeRenderer, "renderState");
       const failures: string[] = [];
       steps.forEach((step, i) => {
         const message = JSON.parse(step.message);
         const lists = listsWithOps(message.tree);
-        (window as any).__lvtTargetedHits = 0;
-        renderState.mockClear();
-        apply(client, wrapper, message);
-
-        // The counter goes up before the client can still fall back to the whole
-        // page, and that path calls renderState.
+        const { y, z } = apply(client, wrapper, message);
         const inPlace =
-          lists > 0 && (window as any).__lvtTargetedHits === lists && renderState.mock.calls.length === 0;
+          lists > 0 && y.filter(({ rule }) => rule === "y8").length === lists && z.map(({ rule }) => rule).join() === "z7";
         const check = (what: string, got: unknown, want: unknown) => {
           if (got !== want) failures.push(`step ${i + 1}, ${what}:\n  ${got}\nwant\n  ${want}`);
         };

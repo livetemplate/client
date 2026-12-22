@@ -447,7 +447,7 @@ describe("TreeRenderer", () => {
       ]);
       const result = renderer.applyUpdate(
         { 0: [["r", "row-1"]] as any },
-        { canApplyTargeted: () => true }
+        { canApplyTargeted: () => ({ ok: true, rule: "y8" }) }
       );
       expect(result.targetedOps).toBeDefined();
       expect(result.targetedOps!.length).toBe(1);
@@ -470,7 +470,7 @@ describe("TreeRenderer", () => {
       ]);
       const result = renderer.applyUpdate(
         { 0: [["r", "row-1"]] as any },
-        { canApplyTargeted: () => false }
+        { canApplyTargeted: () => ({ ok: false, rule: "y6" }) }
       );
       expect(result.targetedOps).toBeUndefined();
       expect(result.html).toContain("row-0");
@@ -487,7 +487,7 @@ describe("TreeRenderer", () => {
       const beforeRange = renderer.getTreeState()[0];
       const beforeItems = beforeRange.d;
       renderer.applyUpdate({ 0: [["r", "row-0"]] as any }, {
-        canApplyTargeted: () => true,
+        canApplyTargeted: () => ({ ok: true, rule: "y8" }),
       });
       const afterRange = renderer.getTreeState()[0];
       // Same items array reference (in-place splice). The fallback path
@@ -501,7 +501,7 @@ describe("TreeRenderer", () => {
       seedRange([{ _k: "row-0", "0": "row-0", "1": "v0" }]);
       const result = renderer.applyUpdate(
         { 1: { 0: "scalar" } },
-        { canApplyTargeted: () => true }
+        { canApplyTargeted: () => ({ ok: true, rule: "y8" }) }
       );
       expect(result.targetedOps).toBeUndefined();
       expect(result.html).not.toContain("lvt-targeted-skip");
