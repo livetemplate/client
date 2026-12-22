@@ -5,6 +5,12 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **A row key has one form in messages: the text as the HTML source has it.** A key `a&b` comes as `a&amp;b`, in the rows and in the operations. The client compares keys in its tree as text, and decodes a key only when it looks for the row on the page, as the browser decodes an attribute. Before, a list with keys such as `data-key="row-{{.ID}}"` lost each row whose key holds `&`, `"`, `'`, `<` or `>` when the list was sorted. This client needs the core version that names it. With an older core, a list with such keys can lose rows.
+
 ## [v0.39.8] - 2026-12-21
 
 ### Added

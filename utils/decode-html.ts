@@ -1,5 +1,5 @@
 /** What makes HTML text differ from the text that the browser shows. */
-export const ENCODED = /[&\r]/;
+const ENCODED = /[&\r]/;
 
 let parser: HTMLTemplateElement | undefined;
 

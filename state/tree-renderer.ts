@@ -2,7 +2,6 @@ import type { TargetedRangeOp, TreeNode, UpdateResult } from "../types";
 import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
 import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
-import { decodeHtml, ENCODED } from "../utils/decode-html";
 import { rowEnd, rowLead } from "./row-space";
 import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
 
@@ -87,32 +86,22 @@ function isDiffOps(value: any): value is any[] {
 }
 
 /**
- * The key of a range's item, or undefined if it has none. A slot holds HTML
- * (a&amp;b), and the key in an operation and on the page is the text (a&b).
+ * The key of a range's item, or undefined if it has none. It is the text as the
+ * server wrote it in the HTML (a&amp;b), as in the operations. The page has the
+ * decoded key (a&b): see `decodeKey`.
  */
 export function rangeItemKey(item: any, idKey?: string): string | undefined {
-  const key = keyAsSent(item, idKey);
-  return key === undefined || item._k !== undefined ? key : decodeHtml(key);
-}
-
-function keyAsSent(item: any, idKey?: string): string | undefined {
   if (!item || typeof item !== "object") return undefined;
   if (item._k !== undefined) return String(item._k);
   return idKey && item[idKey] !== undefined ? String(item[idKey]) : undefined;
 }
 
-/** The keys of all items. One look at all of them is cheaper than one at each. */
 export function rangeItemKeys(items: any[], idKey?: string): Array<string | undefined> {
-  const keys = items.map((item) => keyAsSent(item, idKey));
-  return ENCODED.test(keys.join("")) ? items.map((item) => rangeItemKey(item, idKey)) : keys;
+  return items.map((item) => rangeItemKey(item, idKey));
 }
 
 /** The index of the item with this key, or -1. */
 export function indexOfItemKey(items: any[], key: string, idKey?: string): number {
-  if (!ENCODED.test(key)) {
-    const i = items.findIndex((item) => keyAsSent(item, idKey) === key);
-    if (i >= 0) return i;
-  }
   return items.findIndex((item) => rangeItemKey(item, idKey) === key);
 }
 

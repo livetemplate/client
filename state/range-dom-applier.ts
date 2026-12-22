@@ -6,6 +6,7 @@ import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
 import { decodeHtml } from "../utils/decode-html";
+import { decodeKey } from "../utils/decode-key";
 import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
 import { rangeItemKey, rangeItemKeys, type ListsWith } from "./tree-renderer";
@@ -157,10 +158,11 @@ export class RangeDomApplier {
 
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return { ok: false, reason: "no rows" };
-    const keys = rangeItemKeys(items, rangeStructure.m?.idKey);
-    if (!keys.every((key): key is string => key !== undefined)) {
+    const sent = rangeItemKeys(items, rangeStructure.m?.idKey);
+    if (!sent.every((key): key is string => key !== undefined)) {
       return { ok: false, reason: "item without a key" };
     }
+    const keys = sent.map(decodeKey);
     const slots = Math.max(...allStatics.map((s) => s.length)) - 1;
     const end = rowEnd(rangeStructure.s);
     for (const [i, item] of items.entries()) {
@@ -174,7 +176,7 @@ export class RangeDomApplier {
 
     const range =
       keys.length > 0
-        ? this.findRows(wrapper, keys, alone, rangeStructure, listsWith) ??
+        ? this.findRows(wrapper, keys, sent[0], alone, rangeStructure, listsWith) ??
           (alone
             ? this.changedByPage(wrapper, keys, rangeStructure, rangePath)
             : undefined)
@@ -203,11 +205,13 @@ export class RangeDomApplier {
   /**
    * The place in the wrapper where the DOM shows exactly these rows. None if it
    * is not certain: two ranges can share keys (tabs and their panels), so a key
-   * alone does not say which range a row belongs to.
+   * alone does not say which range a row belongs to. `sentKey` is the first
+   * key as the server wrote it.
    */
   private findRows(
     wrapper: Element,
     keys: string[],
+    sentKey: string,
     alone: boolean,
     range: any,
     listsWith?: ListsWith
@@ -234,7 +238,7 @@ export class RangeDomApplier {
     if (found.length === 1 && sameKey.filter((el) => el.nodeName === rowTag).length === 1) {
       return found[0];
     }
-    const mine = listsWith && this.byPageOrder(sameKey, keys[0], range, listsWith);
+    const mine = listsWith && this.byPageOrder(sameKey, sentKey, range, listsWith);
     return mine && rowsAt(mine);
   }
 
@@ -246,22 +250,22 @@ export class RangeDomApplier {
    */
   private byPageOrder(
     sameKey: Element[],
-    key: string,
+    sentKey: string,
     range: any,
     listsWith: ListsWith
   ): Element | undefined {
     const tag = leadingTag(String(range.s[0]))?.toLowerCase();
     if (!tag) return undefined;
     const els = sameKey.filter((el) => el.localName.toLowerCase() === tag);
-    const lists = listsWith(key, tag);
+    const lists = listsWith(sentKey, tag);
     if (els.length !== lists.length) return undefined;
     const allThere = lists.every(({ keys }, i) => {
-      if (!keys.every((k) => k !== undefined)) return false;
+      if (!keys.every((k): k is string => k !== undefined)) return false;
       let start: Element | null = els[i];
-      for (let at = keys.indexOf(key); at > 0 && start; at--) {
+      for (let at = keys.indexOf(sentKey); at > 0 && start; at--) {
         start = start.previousElementSibling;
       }
-      return start !== null && this.rowsFrom(start, keys) !== undefined;
+      return start !== null && this.rowsFrom(start, keys.map(decodeKey)) !== undefined;
     });
     return allThere ? els[lists.findIndex((list) => list.range === range)] : undefined;
   }
@@ -395,7 +399,7 @@ export class RangeDomApplier {
               ops.slice(i + 1).some((o) => o?.[0] === "r" && o[1] === op[1]);
             break;
           case "i": {
-            const anchor = this.rowByKey(range, op[1]);
+            const anchor = this.rowByKey(range, decodeKey(op[1]));
             ok = anchor !== undefined && place(op[2], anchor);
             break;
           }
@@ -497,7 +501,7 @@ export class RangeDomApplier {
   // caller falls back to a full rebuild.
 
   private applyRemove(range: LiveRange, key: string): boolean {
-    const row = this.rowByKey(range, key);
+    const row = this.rowByKey(range, decodeKey(key));
     // Idempotent: without the row, the DOM already matches treeState.
     if (row) this.removeRows(range, new Set([row]));
     return true;
@@ -522,7 +526,7 @@ export class RangeDomApplier {
     rangePath: string,
     morphdomOptions?: any
   ): boolean {
-    const row = this.rowByKey(range, key);
+    const row = this.rowByKey(range, decodeKey(key));
     const item = this.ctx.itemLookup(rangePath, key);
     if (!row || !item) return false;
     const i = range.rows.indexOf(row);
@@ -703,7 +707,7 @@ export class RangeDomApplier {
     if (!Array.isArray(newKeyOrder)) return false;
     const ordered = new Set<Element>();
     for (const key of newKeyOrder) {
-      const row = this.rowByKey(range, key);
+      const row = this.rowByKey(range, decodeKey(key));
       if (row) ordered.add(row);
     }
     const dropped = range.rows.filter((row) => !ordered.has(row));
@@ -761,12 +765,13 @@ export class RangeDomApplier {
     const lead = rowLead(statics);
     const items: any[] = range?.d ?? [];
     let byKey: Map<string | undefined, any> | undefined;
+    const pageKey = (item: any): string => decodeKey(rangeItemKey(item, range.m?.idKey) ?? "");
     const itemOf = (row: Element): any => {
       const key = this.keyOf(row) ?? undefined;
       // The item is at the row's place, but not beside rows that the page made.
       const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
-      if (item && rangeItemKey(item, range.m?.idKey) === key) return item;
-      byKey ??= new Map(rangeItemKeys(items, range.m?.idKey).map((k, i) => [k, items[i]]));
+      if (item && pageKey(item) === key) return item;
+      byKey ??= new Map(items.map((it) => [pageKey(it), it]));
       return byKey.get(key) ?? {};
     };
     for (const row of gapBefore) {
@@ -796,6 +801,7 @@ export class RangeDomApplier {
     return (slot) => this.ctx.renderSlot?.(item, slot) ?? "";
   }
 
+  /** The row that has this key on the page. */
   private rowByKey(range: LiveRange, key: string): Element | undefined {
     range.byKey ??= this.firstByKey(range.rows);
     return range.byKey.get(key);

@@ -885,8 +885,8 @@ describe("keys with a character that HTML escapes", () => {
   it("are told apart in two lists with the same keys", () => {
     const list = () => ({ ...range(), d: ["a&amp;b", "c&amp;d"].map(item) });
     const page = open({ s: ["<nav>", "</nav><main>", "</main>"], "0": list(), "1": list() });
-    page.update({ "1": [["u", "a&b", { "1": "new" }]] });
-    page.update({ "0": [["r", "c&d"]] });
+    page.update({ "1": [["u", "a&amp;b", { "1": "new" }]] });
+    page.update({ "0": [["r", "c&amp;d"]] });
     expect(page.wrapper.querySelector("nav")!.textContent).toBe("a&b");
     expect(page.wrapper.querySelector("main")!.textContent).toBe("newc&d");
     expect(page.hits()).toBe(2);
@@ -902,14 +902,68 @@ describe("keys with a character that HTML escapes", () => {
       });
       const keys = () =>
         Array.from(page.wrapper.querySelectorAll("[data-key]"), (el) => el.getAttribute("data-key"));
-      page.update({ "0": [["r", "c"], ["o", ["d", "a&b"]]] });
+      page.update({ "0": [["r", "c"], ["o", ["d", "a&amp;b"]]] });
       expect(keys()).toEqual(["d", "a&b"]);
-      page.update({ "0": [["u", "a&b", { "1": "new" }], ["i", "a&b", [of('e"f')]]] });
+      page.update({ "0": [["u", "a&amp;b", { "1": "new" }], ["i", "a&amp;b", [of('e"f')]]] });
       expect(page.wrapper.textContent).toContain("new");
-      page.update({ "0": [["r", "a&b"]] });
+      page.update({ "0": [["r", "a&amp;b"]] });
       expect(keys()).toEqual(["d", 'e"f']);
     }
   );
+
+  // data-key="row-{{.ID}}": the key is text and a value, and stands in _k.
+  const composite = (k: string) => ({ "0": k, "1": k, _k: `row-${k}` });
+  const pageKeys = (page: Page) =>
+    Array.from(page.wrapper.querySelectorAll("[data-key]"), (el) => el.getAttribute("data-key"));
+
+  it("are found when the key is text and a value", () => {
+    const page = open({
+      s: ["<ul>", "</ul>"],
+      "0": {
+        d: ["c", "a&amp;b", "d"].map(composite),
+        s: ['<li data-key="row-', '">', "</li>"],
+        m: { idKey: "_k" },
+      },
+    });
+    const kept = row(page, "row-a&b");
+    page.update({ "0": [["o", ["row-a&amp;b", "row-d", "row-c"]]] });
+    expect(pageKeys(page)).toEqual(["row-a&b", "row-d", "row-c"]);
+    page.update({ "0": [["u", "row-a&amp;b", { "1": "new" }]] });
+    page.update({ "0": [["i", "row-a&amp;b", composite("e&#34;f")]] });
+    expect(pageKeys(page)).toEqual(["row-a&b", 'row-e"f', "row-d", "row-c"]);
+    expect(kept.textContent).toBe("new");
+    expect(kept.isConnected).toBe(true);
+    page.update({ "0": [["r", "row-a&amp;b"]] });
+    expect(pageKeys(page)).toEqual(['row-e"f', "row-d", "row-c"]);
+    expect(page.hits()).toBe(4);
+  });
+
+  it("name a row that the page made, also when the text looks like an entity", () => {
+    const page = open({ s: ["<main>", "</main>"], "0": range("a") });
+    const made = document.createElement("p");
+    made.dataset.key = made.textContent = "x&amp;y";
+    page.wrapper.querySelector("main")!.append(made);
+    page.update({ "0": append("x&amp;amp;y") });
+    expect(pageKeys(page)).toEqual(["a", "x&amp;y"]);
+    expect(row(page, "x&amp;y")).toBe(made);
+    expect(page.hits()).toBe(1);
+  });
+
+  it("find the space at the end of a row, which can differ by row", () => {
+    const spaced = (k: string, end: string) => ({ ...item(k), "2": end });
+    const page = open({
+      s: ["<main>", "</main>"],
+      "0": {
+        ...range(),
+        d: [spaced("a&amp;b", " "), spaced("c", ""), spaced("d", "\n")],
+        s: ['<p data-key="', '">', "</p>", ""],
+      },
+    });
+    // c moves away, so the gap after a&b is a new one.
+    page.update({ "0": [["o", ["c", "a&amp;b", "d"]]] });
+    expect(page.wrapper.querySelector("main")!.innerHTML).toContain("a&amp;b</p> <p");
+    expect(page.hits()).toBe(1);
+  });
 });
 
 it("learns the key's slot again when an inner list changes its template", () => {
@@ -1157,8 +1211,6 @@ describe("random updates", () => {
     ['\r\n<p tabindex="-1" data-key="', '">', "</p>&nbsp;\r\n"],
   ];
   const none = { s: ["<em>none</em>"] };
-  // The key in an operation is text, and the one in an item is HTML.
-  const asItem = (k: string) => item(k.replace("&", "&amp;"));
   const layouts: string[][] = [
     ["<ul>", "</ul><ul>", "</ul><i>", "</i>", ""],
     ["<main>", "", "<i>", "</i>", "</main>"],
@@ -1190,14 +1242,15 @@ describe("random updates", () => {
   it.each(Array.from({ length: 400 }, (_, i) => i))("seed %i", (seed) => {
     const pick = random(seed + 1);
     let next = 0;
-    const amp = pick(3) === 0 ? "&" : "";
-    const fresh = () => `k${amp}${next++}`;
+    // Keys as the server writes them, with and without a special character.
+    const special = pick(3) === 0;
+    const fresh = () => `k${special && pick(2) ? "&amp;" : ""}${next++}`;
     // In some pages both lists have the same keys, so far as they stay the same.
     const twins = pick(4) === 0;
     const keys = [[fresh(), fresh()], [fresh()]];
     if (twins) keys[1] = [...keys[0]];
     const list = (r: number) => ({
-      d: keys[r].map(asItem),
+      d: keys[r].map(item),
       s: rows[pick(rows.length)],
       m: { idKey: "0" },
       ...(pick(2) && { else: none }),
@@ -1228,7 +1281,7 @@ describe("random updates", () => {
         const ops: any[] = [];
         if (now.length === 0) {
           now.push(fresh());
-          ops.push(["a", now.map(asItem), parts[r].s, { idKey: "0" }]);
+          ops.push(["a", now.map(item), parts[r].s, { idKey: "0" }]);
         } else if (pick(8) === 0) {
           for (const k of now.splice(0)) ops.push(["r", k]);
         }
@@ -1248,15 +1301,15 @@ describe("random updates", () => {
               break;
             case 2:
               now.splice(at + 1, 0, n());
-              ops.push(["i", k, asItem(now[at + 1])]);
+              ops.push(["i", k, item(now[at + 1])]);
               break;
             case 3:
               now.push(n());
-              ops.push(["a", [asItem(now[now.length - 1])]]);
+              ops.push(["a", [item(now[now.length - 1])]]);
               break;
             case 4:
               now.unshift(n());
-              ops.push(["p", [asItem(now[0])]]);
+              ops.push(["p", [item(now[0])]]);
               break;
             default:
               now.push(...now.splice(0, at));
@@ -1272,7 +1325,7 @@ describe("random updates", () => {
       if (pick(12) === 0) {
         for (const r of [0, 1]) {
           const { d: _rows, ...rest } = parts[r];
-          u[slot(String(r))] = { ...rest, d: keys[r].map(asItem) };
+          u[slot(String(r))] = { ...rest, d: keys[r].map(item) };
         }
       }
       const focusable = page.wrapper.querySelectorAll<HTMLElement>("[tabindex]");
