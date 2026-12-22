@@ -1,3 +1,4 @@
+import { recordClass } from "./client-owned-state";
 import { resolveTarget } from "./reactive-attributes";
 
 interface ScrollAwayBinding {
@@ -64,11 +65,10 @@ export function setupScrollAway(scanRoot: Element): void {
         const distance = edge === "top"
           ? target.scrollTop
           : target.scrollHeight - target.scrollTop - target.clientHeight;
-        if (distance > threshold) {
-          el.classList.add("visible");
-        } else {
-          el.classList.remove("visible");
-        }
+        const visible = distance > threshold;
+        if (el.classList.contains("visible") === visible) return;
+        el.classList.toggle("visible", visible);
+        recordClass(el, "visible", visible); // it stays when the page changes
       });
     };
 
@@ -95,6 +95,7 @@ export function teardownScrollAway(wrapper?: Element): void {
     if (wrapper && binding.trigger.isConnected && !wrapper.contains(binding.trigger)) continue;
     binding.target.removeEventListener("scroll", binding.handler);
     binding.trigger.classList.remove("visible");
+    recordClass(binding.trigger, "visible", false);
     delete (binding.trigger as any)[GUARD_KEY];
     activeBindings.splice(i, 1);
   }

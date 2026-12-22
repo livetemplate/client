@@ -1,3 +1,4 @@
+import { LiveTemplateClient } from "../livetemplate-client";
 import { setupScrollAway, teardownScrollAway } from "../dom/scroll-away";
 
 function mockScrollableElement(
@@ -52,6 +53,29 @@ describe("setupScrollAway", () => {
     flushRAF();
 
     expect(button.classList.contains("visible")).toBe(true);
+  });
+
+  it("keeps the class when an update changes the page", () => {
+    document.body.innerHTML = `<div data-lvt-id="w"></div>`;
+    const wrapper = document.body.firstElementChild as HTMLElement;
+    const client = new LiveTemplateClient();
+    client.updateDOM(wrapper, {
+      s: [`<div id="chat-log"></div><button lvt-scroll-away="bottom" data-lvt-target="#chat-log" class="b">`, "</button>"],
+      0: "1",
+    });
+    const log = document.getElementById("chat-log")!;
+    Object.defineProperty(log, "scrollHeight", { value: 1000 });
+    log.dispatchEvent(new Event("scroll"));
+    flushRAF();
+    const button = wrapper.querySelector("button")!;
+    expect(button.className).toBe("b visible");
+    client.updateDOM(wrapper, { 0: "2" });
+    expect(button.className).toBe("b visible");
+    Object.defineProperty(log, "scrollTop", { value: 1000 });
+    log.dispatchEvent(new Event("scroll"));
+    flushRAF();
+    client.updateDOM(wrapper, { 0: "3" });
+    expect(button.className).toBe("b");
   });
 
   it("removes 'visible' class when at bottom", () => {
