@@ -123,10 +123,6 @@ function userPicked(el: HTMLInputElement): boolean {
   );
 }
 
-// Textareas whose text the server changed in the morph running now. Only
-// those take the server's text in onElUpdated; any other keeps the user's.
-const textareaServerChanged = new WeakSet<Element>();
-
 /** How often one update compares the page, when morphdom loses its place. */
 const MAX_MORPH_PASSES = 5;
 
@@ -2387,25 +2383,16 @@ export class LiveTemplateClient {
         // user typed, even when its other attributes change (aria-invalid or
         // an error class on a failed submit). morphdom copies toEl's value
         // onto the live field, so give toEl the user's value. A changed value
-        // attribute (or text, for a textarea) or data-lvt-force-update still
-        // takes the server's.
-        const force = toEl instanceof Element && toEl.hasAttribute("data-lvt-force-update");
+        // attribute or data-lvt-force-update still takes the server's. For a
+        // textarea, see onBeforeElChildrenUpdated.
         if (
           fromEl instanceof HTMLInputElement &&
           toEl instanceof HTMLInputElement &&
           !UNTYPED_INPUTS.has(fromEl.type) &&
-          !force &&
+          !toEl.hasAttribute("data-lvt-force-update") &&
           fromEl.getAttribute("value") === toEl.getAttribute("value")
         ) {
           toEl.value = fromEl.value;
-        }
-        if (fromEl instanceof HTMLTextAreaElement && toEl instanceof HTMLTextAreaElement) {
-          if (force || fromEl.textContent !== toEl.textContent) {
-            textareaServerChanged.add(fromEl);
-          } else {
-            textareaServerChanged.delete(fromEl);
-            toEl.value = fromEl.value;
-          }
         }
 
         // Only update if content actually changed — but honour
@@ -2434,20 +2421,27 @@ export class LiveTemplateClient {
         return true;
       },
       onElUpdated: (el: any) => {
-        // Textarea-specific: morphdom patches child text nodes but browsers
-        // ignore textContent changes to "dirty" textareas (ones the user
-        // has typed in), so we explicitly set .value. Inputs don't need
-        // this — morphdom sets .value directly for input elements.
-        if (el instanceof HTMLTextAreaElement && textareaServerChanged.has(el)) {
-          el.value = el.textContent ?? "";
-          textareaServerChanged.delete(el);
-        }
         // Strip data-lvt-force-update from the live DOM after each
         // render. If the server stops sending it, preservation resumes;
         // if the server keeps including it, each render force-resets.
         if (el instanceof HTMLElement && el.hasAttribute("data-lvt-force-update")) {
           el.removeAttribute("data-lvt-force-update");
         }
+      },
+      // The text of a textarea is the server's, and its value is the user's. A
+      // changed text or data-lvt-force-update replaces the value too. morphdom
+      // mixes the two: it writes the value into the text, or drops a text that
+      // was empty before. The next update then takes the text for changed, and
+      // replaces what the user typed.
+      onBeforeElChildrenUpdated: (fromEl: any, toEl: any) => {
+        if (!(fromEl instanceof HTMLTextAreaElement)) return true;
+        const text = toEl.textContent ?? "";
+        const changed = fromEl.defaultValue !== text;
+        if (changed) fromEl.defaultValue = text;
+        if ((changed || toEl.hasAttribute("data-lvt-force-update")) && fromEl.value !== text) {
+          fromEl.value = text;
+        }
+        return false;
       },
       onNodeAdded: (node: any) => {
         // Sync textarea value for newly inserted textarea elements
