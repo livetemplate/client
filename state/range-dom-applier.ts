@@ -787,7 +787,9 @@ export class RangeDomApplier {
     };
     for (const row of gapBefore) {
       if (!row || row === first || row === afterLast || row.parentNode !== container) continue;
-      const above = row.previousElementSibling!;
+      const above = row.previousElementSibling;
+      // An element beside the range is first now: the row before it moved away.
+      if (!above) continue;
       const trail = end(this.slotOf(end.fixed ? {} : itemOf(above)));
       const gap = decodeHtml(trail + lead);
       let space: ChildNode | undefined;

@@ -232,6 +232,21 @@ describe("a keyed range updated in place", () => {
     expect(page.hits()).toBe(1);
   });
 
+  // The element after the row that moves away gets a new neighbour, or none.
+  it.each([
+    ["nothing", "<main>", "<h2>t</h2>"],
+    ["an element", "<main><h1>t</h1>", "<h2>t</h2>"],
+    ["an element and spaces", "<main> <h1>t</h1> ", " <h2>t</h2> "],
+  ])("moves the only row of a range that has %s before it", (_, before, between) => {
+    const page = open({
+      s: [before, between, "</main>"],
+      "0": range("a"),
+      "1": range("b"),
+    });
+    page.update({ "0": { s: ["<i>none</i>"] }, "1": append("a") });
+    expect(page.hits()).toBe(1);
+  });
+
   it("renders the page in full when another list could be the one to update", () => {
     const page = open({
       s: ["<nav>", "</nav><main>", "</main>"],
