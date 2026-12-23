@@ -165,6 +165,22 @@ describe("typed values survive an insert", () => {
     expect(note.value).toBe("");
   });
 
+  it("sets the value before the default text, so that Chrome puts the caret at the end", () => {
+    client.updateDOM(wrapper, { s: [`<form><textarea name="note">`, `</textarea></form>`], 0: "" });
+    const note = document.querySelector('[name="note"]') as HTMLTextAreaElement;
+    const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "defaultValue")!;
+    let valueThen = "not set";
+    Object.defineProperty(note, "defaultValue", {
+      get: () => own.get!.call(note),
+      set: (text) => {
+        valueThen = note.value;
+        own.set!.call(note, text);
+      },
+    });
+    client.updateDOM(wrapper, { 0: "saved" });
+    expect([valueThen, note.value, own.get!.call(note)]).toEqual(["saved", "saved", "saved"]);
+  });
+
   it("keeps typed text in a textarea whose class changes three times", () => {
     client.updateDOM(wrapper, {
       s: [`<form><textarea name="note" class="`, `">`, `</textarea></form>`],

@@ -2489,10 +2489,12 @@ export class LiveTemplateClient {
         if (!(fromEl instanceof HTMLTextAreaElement)) return true;
         const text = toEl.textContent ?? "";
         const changed = fromEl.defaultValue !== text;
-        if (changed) fromEl.defaultValue = text;
+        // The value first: this puts the caret at the end, and a new default
+        // text leaves it at the start.
         if ((changed || toEl.hasAttribute("data-lvt-force-update")) && fromEl.value !== text) {
           fromEl.value = text;
         }
+        if (changed) fromEl.defaultValue = text;
         return false;
       },
       onNodeAdded: (node: any) => {
