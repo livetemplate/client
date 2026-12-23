@@ -1918,8 +1918,7 @@ export class LiveTemplateClient {
     if (typeof update.title === "string") {
       this.setDocumentTitle(update.title);
     }
-    const message = record?.message(rules);
-    if (message !== undefined) this.sendRecord(message, overSocket);
+    if (record) this.sendRecord(record.message(rules), overSocket);
 
     this.messageCount++;
     this.wrapperElement?.dispatchEvent(
@@ -2005,7 +2004,8 @@ export class LiveTemplateClient {
       return Object.values(node).some((v) => hasStaticsInTree(v));
     };
 
-    if (!result.changed && !hasStaticsInTree(update)) {
+    // A page that waits for an earlier update is compared in any case.
+    if (!result.changed && !hasStaticsInTree(update) && !domBehindState) {
       // No DOM changes to apply — skip morphdom. But the action still
       // completed, so its loading lifecycle must still resolve: fire the
       // form lifecycle (which dispatches lvt:done → reactive on:done

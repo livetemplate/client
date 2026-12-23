@@ -94,6 +94,13 @@ export function ownedAttributes(element: Element): string[] {
   const state = ownedState.get(element);
   const names = [...(heldAttrs.get(element)?.keys() ?? []), ...(state?.attrs.keys() ?? [])];
   if (state && state.classes.size > 0) names.push("class");
+  // An effect of lvt-fx: puts its style on the element while it runs.
+  if (
+    element.hasAttribute("style") &&
+    ((element as any).__lvtHighlighting || (element as HTMLElement).style?.animation.includes("lvt-"))
+  ) {
+    names.push("style");
+  }
   return names;
 }
 
@@ -125,7 +132,9 @@ export function recordClass(element: Element, className: string, added: boolean)
  * Boolean attributes set via toggleAttr are recorded with their DOM value, the empty string.
  */
 export function recordAttr(element: Element, name: string, value: string | null): void {
-  stateFor(element).attrs.set(name, value);
+  // The browser writes the name of an attribute of HTML in small letters.
+  const isHTML = element instanceof HTMLElement;
+  stateFor(element).attrs.set(isHTML ? name.toLowerCase() : name, value);
 }
 
 /**

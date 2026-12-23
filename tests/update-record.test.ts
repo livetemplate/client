@@ -3,6 +3,8 @@
  * records updates, the message with the page, its changes and the places that
  * the page keeps.
  */
+import { readFileSync } from "fs";
+import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { executeAction } from "../dom/reactive-attributes";
 import type { UpdateRules } from "../types";
@@ -109,8 +111,11 @@ describe("updateDOM returns the rules that decided", () => {
     (globalThis as any).HTMLDataListElement ??= input.list!.constructor;
     input.focus();
     expect(said(client.updateDOM(wrapper, change("a")))).toBe("y8@0 z2@Page");
+    expect(said(client.updateDOM(wrapper, {}))).toBe("z2@Page"); // it still waits
+    expect(said(client.updateDOM(wrapper, change("b")))).toBe("y2@0 z2@Page");
     input.blur();
-    expect(said(client.updateDOM(wrapper, change("b")))).toBe("y2@0 z3@Page");
+    expect(said(client.updateDOM(wrapper, {}))).toBe("z3@Page");
+    expect(wrapper.querySelectorAll("li")[1].textContent).toBe("new");
   });
 
   it("an element that lost its place makes a second comparison", () => {
@@ -131,6 +136,20 @@ describe("updateDOM returns the rules that decided", () => {
     expect(rules.z[0].because).not.toBe("");
     expect(wrapper.textContent).toContain("new");
   });
+});
+
+// Core refuses a rule that its list does not have. The tests of the pair set
+// LIVETEMPLATE_FIXTURES_DIR, see wire-fixtures.test.ts.
+const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
+(fixtures ? it : it.skip)("the ids of the rules are the ones in core's inspect/stages.json", () => {
+  const stages = JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"));
+  const lists = stages.find((s: any) => s.ID === "patch").Lists;
+  const ids = lists.filter((l: any) => "yz".includes(l.ID)).flatMap((l: any) => l.Rules.map((r: any) => r.ID));
+  // Each file that decides names its rules as "y1" or "z1".
+  const source = ["livetemplate-client.ts", "state/tree-renderer.ts", "state/range-dom-applier.ts"]
+    .map((f) => readFileSync(join(__dirname, "..", f), "utf8"))
+    .join();
+  expect([...new Set(source.match(/(?<=")[yz]\d+(?=")/g))].sort()).toEqual(ids.sort());
 });
 
 describe("with a number, the client sends back what it did", () => {
@@ -230,11 +249,69 @@ describe("with a number, the client sends back what it did", () => {
     localStorage.clear();
   });
 
-  it("does not send more than core takes", () => {
+  it("sends no page that is larger than core takes", () => {
     receive({ tree: { s: ["<p>", "</p>"], 0: "a" }, number: after + 1 });
-    receive({ tree: { 0: "a".repeat(8 << 20) }, number: after + 2 });
-    expect(sent).toHaveLength(1);
-    expect(receive({ tree: { 0: "b" }, number: after + 3 }).last).toBe(after + 1);
+    const large = receive({ tree: { 0: "\u20ac".repeat(3 << 20) }, number: after + 2 }); // 9 MiB
+    expect(large).toMatchObject({ number: after + 2, none: "size" });
+    expect(large.after).toBeUndefined();
+    const next = receive({ tree: { 0: "b" }, number: after + 3 });
+    expect(next).toMatchObject({ last: 0, after: "<p>b</p>" }); // the page before does not fit
+    expect(next.before).toBeUndefined();
+    expect(receive({ tree: { 0: "c" }, number: after + 4 }).last).toBe(after + 3);
+  });
+
+  it("sends the page before when an update failed", () => {
+    receive({ tree: { s: ["<p>", "</p>"], 0: "a" }, number: after + 1 });
+    const { updateDOM } = client;
+    client.updateDOM = () => {
+      throw new Error("failed");
+    };
+    expect(() => receive({ tree: { 0: "b" }, number: after + 2 })).toThrow("failed");
+    client.updateDOM = updateDOM;
+    wrapper.querySelector("p")!.textContent = "x";
+    expect(receive({ tree: { 0: "c" }, number: after + 3 })).toMatchObject({ last: 0, before: "<p>x</p>" });
+  });
+
+  it("sends at most 2,000 changes, and how many it leaves out", () => {
+    const keys = Array.from({ length: 2100 }, (_, i) => `k${i}`);
+    receive({ tree: ul(listOf("a")), number: after + 1 });
+    const { patch, leftOut } = receive({ tree: { 0: [["a", rowsOf(...keys)]] }, number: after + 2 });
+    expect([patch.length, leftOut]).toEqual([2000, 100]);
+  });
+
+  it("sends no page when the live part is in a redacted element", () => {
+    const outside = document.createElement("main");
+    outside.setAttribute("data-lvt-redact", "x");
+    wrapper.replaceWith(outside);
+    outside.append(wrapper);
+    receive({ tree: { s: ["<p>", "</p>"], 0: "my secret" }, number: after + 1 });
+    receive({ tree: { 0: "my secret 2" }, number: after + 2 });
+    expect(sent.map((m) => m.data.none)).toEqual(["private", "private"]);
+    expect(JSON.stringify(sent)).not.toContain("secret");
+  });
+
+  it("hides a private text that stays when the mark goes", () => {
+    receive({ tree: { s: ["<div", "><p lvt-ignore>x</p><i>", "</i></div>"], 0: " data-lvt-redact", 1: "a" }, number: after + 1 });
+    wrapper.querySelector("p")!.textContent = "my secret";
+    receive({ tree: { 1: "b" }, number: after + 2 });
+    const { after: html, kept } = receive({ tree: { 0: "" }, number: after + 3 });
+    expect(wrapper.textContent).toContain("my secret");
+    expect(html).toContain("<p lvt-ignore=\"\"></p>");
+    expect(kept).toContainEqual({ path: "div/p", because: "redact" });
+    receive({ tree: { 1: "c" }, number: after + 4 });
+    expect(JSON.stringify(sent)).not.toContain("my secret");
+  });
+
+  it("names the style of an effect, and an attribute as the browser writes it", () => {
+    receive({ tree: { s: ["<p>", "</p>"], 0: "a" }, number: after + 1 });
+    const p = wrapper.querySelector("p") as any;
+    p.style.backgroundColor = "red";
+    p.__lvtHighlighting = true;
+    executeAction(p, "setAttr", "ariaExpanded:true");
+    expect(receive({ tree: { 0: "a" }, number: after + 2 }).kept).toEqual([
+      { path: "p", attr: "ariaexpanded", because: "page" },
+      { path: "p", attr: "style", because: "page" },
+    ]);
   });
 });
 
