@@ -10,6 +10,7 @@ export class FormLifecycleManager {
   // The submitted form's controls. A render can move a control into a form
   // element the morph rebuilt, so a success resets each one where it is.
   private activeControls: Element[] = [];
+  private activeFieldset: HTMLFieldSetElement | null = null;
   private activeButton: HTMLButtonElement | null = null;
   private originalButtonText: string | null = null;
 
@@ -59,9 +60,9 @@ export class FormLifecycleManager {
     // Auto aria-busy + fieldset disabled for loading states, held across renders.
     if (form) {
       holdAttr(form, "aria-busy", "true");
-      const fieldset = form.querySelector("fieldset");
-      if (fieldset) {
-        holdAttr(fieldset, "disabled", "");
+      this.activeFieldset = form.querySelector("fieldset");
+      if (this.activeFieldset) {
+        holdAttr(this.activeFieldset, "disabled", "");
       }
       form.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
     }
@@ -142,9 +143,12 @@ export class FormLifecycleManager {
       );
       releaseAttr(this.activeForm, "aria-busy");
       this.activeForm.removeAttribute("aria-busy");
-      const fieldset = this.activeForm.querySelector("fieldset");
-      if (fieldset && !releaseAttr(fieldset, "disabled")) {
-        fieldset.disabled = false;
+      // The locked fieldset is not always in this form any more: a render that rebuilds
+      // the form moves a keyed fieldset into the new one.
+      for (const fieldset of new Set([this.activeFieldset, this.activeForm.querySelector("fieldset")])) {
+        if (fieldset && !releaseAttr(fieldset, "disabled")) {
+          fieldset.disabled = false;
+        }
       }
     }
 
@@ -157,6 +161,7 @@ export class FormLifecycleManager {
 
     this.activeForm = null;
     this.activeControls = [];
+    this.activeFieldset = null;
     this.activeButton = null;
     this.originalButtonText = null;
   }
