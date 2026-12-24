@@ -1409,31 +1409,42 @@ export class LiveTemplateClient {
   /**
    * Send action via HTTP POST
    */
-  private async sendHTTP(message: any, submission?: number): Promise<void> {
+  private sendHTTP(message: any, submission?: number): Promise<void> {
+    return this.postAction(message.action, submission, () => JSON.stringify(message), {
+      "Content-Type": "application/json",
+    });
+  }
+
+  private async postAction(
+    action: string,
+    submission: number | undefined,
+    body: () => BodyInit,
+    headers: Record<string, string> = {}
+  ): Promise<void> {
     try {
-      const liveUrl = this.getLiveUrl();
-      const response = await fetch(liveUrl, {
+      const response = await fetch(this.getLiveUrl(), {
         method: "POST",
         credentials: "include", // Include cookies for session
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(message),
+        headers: { ...headers, Accept: "application/json" },
+        body: body(),
       });
 
       if (!response.ok) {
         throw new Error(`HTTP request failed: ${response.status}`);
       }
+      // The action redirected to a page that is not LiveTemplate, such as a login page.
+      if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
+        this.performFullNavigation(response.url);
+        return;
+      }
 
-      // Handle the update response
       const updateResponse: UpdateResponse = await response.json();
       if (this.wrapperElement) {
         this.applyServerResponse(this.wrapperElement, updateResponse);
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
-      this.handleFailedRequest(message.action, submission);
+      this.handleFailedRequest(action, submission);
     }
   }
 
@@ -1470,40 +1481,8 @@ export class LiveTemplateClient {
     formData: FormData,
     submission?: number
   ): void {
-    this.doSendHTTPMultipart(form, action, formData, submission);
-  }
-
-  private async doSendHTTPMultipart(
-    form: HTMLFormElement,
-    action: string,
-    formData: FormData,
-    submission?: number
-  ): Promise<void> {
-    try {
-      const liveUrl = this.getLiveUrl();
-
-      const response = await fetch(liveUrl, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          Accept: "application/json",
-          // Do NOT set Content-Type — browser sets multipart boundary automatically
-        },
-        body: redactFormData(formData, form),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP multipart request failed: ${response.status}`);
-      }
-
-      const updateResponse: UpdateResponse = await response.json();
-      if (this.wrapperElement) {
-        this.applyServerResponse(this.wrapperElement, updateResponse);
-      }
-    } catch (error) {
-      this.logger.error("Failed to send HTTP multipart request:", error);
-      this.handleFailedRequest(action, submission);
-    }
+    // No Content-Type: the browser sets it, with the multipart boundary.
+    void this.postAction(action, submission, () => redactFormData(formData, form));
   }
 
   /**

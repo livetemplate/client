@@ -14,6 +14,7 @@ export class FormLifecycleManager {
   private activeButton: HTMLButtonElement | null = null;
   private originalButtonText: string | null = null;
   private submission = 0;
+  private submittedForm: HTMLFormElement | null = null;
 
   constructor() {}
 
@@ -68,12 +69,18 @@ export class FormLifecycleManager {
       }
       form.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
     }
+    this.submittedForm = form;
     return ++this.submission;
   }
 
-  /** Opens the form of a submission whose request failed, if it still waits. */
+  /**
+   * Opens the form of a submission whose request failed, if no later one took its place.
+   * A socket that dropped has already opened the form, but the app still waits for the events.
+   */
   handleFailedRequest(submission: number, meta: ResponseMetadata): void {
-    if (submission === this.submission) this.handleResponse(meta);
+    if (submission !== this.submission) return;
+    this.activeForm ??= this.submittedForm;
+    this.handleResponse(meta);
   }
 
   handleResponse(meta: ResponseMetadata): void {
@@ -93,6 +100,7 @@ export class FormLifecycleManager {
       }
     } finally {
       this.restoreFormState();
+      this.submittedForm = null;
     }
   }
 

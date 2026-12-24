@@ -24,7 +24,6 @@ describe("a form that waits for its reply", () => {
     history.replaceState(null, "", "/test");
     wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "waiting-form");
-    wrapper.setAttribute("data-lvt-loading-debounce-ms", "0");
     document.body.replaceChildren(wrapper);
     client = new LiveTemplateClient({ logLevel: "silent" } as any);
     const connecting = client.connect();
@@ -115,6 +114,32 @@ describe("a form that waits for its reply", () => {
       await submit();
       expectOpenWithText();
       expect(events).toEqual(refused("save"));
+    });
+
+    it("tells the app of the failure also when the socket dropped first", async () => {
+      let fail!: (reason: unknown) => void;
+      fetchMock.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+      await submit();
+      wrapper.dispatchEvent(new Event("lvt:disconnected"));
+      expect(events).toEqual([]);
+      fail(new TypeError("Failed to fetch"));
+      await jest.advanceTimersByTimeAsync(1);
+      expectOpenWithText();
+      expect(events).toEqual(refused("save"));
+    });
+
+    it("goes to the page of a redirect", async () => {
+      const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
+      fetchMock.mockResolvedValue({
+        ok: true,
+        redirected: true,
+        url: "https://app.test/done",
+        headers: new Map([["Content-Type", "text/html"]]),
+        json: () => Promise.reject(new SyntaxError()),
+      });
+      await submit();
+      expect(goTo).toHaveBeenCalledWith("https://app.test/done");
+      expect(events).toEqual([]);
     });
 
     it("keeps waiting when the request of another element fails", async () => {

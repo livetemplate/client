@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A second list with the same keys does not take a row of the first.** When an empty list got a row whose key another list on the page has, the row moved there, and the other list lost it.
 - **Old elements go when a row moves into the list before it.** What stood after the row stayed on the page. The client now sees this and compares the page again. A listener for `lvt:before-update` is still asked one time for an update.
 - **A form opens when its request fails.** Without a WebSocket, a form stayed locked after an error of the server or the network. It now opens and keeps its text, and `lvt:done` and `lvt:error` fire with the error `_general`. A failed request of another element opens no form.
+- **A redirect to another page opens that page.** Without a WebSocket, or from a form with a file, an action can redirect to a page that is not a LiveTemplate page, such as a login page. The client read this page as an update and stopped. It now goes to the page.
 - **A form opens when the server refuses an action.** An older core refuses with `tree: null`, for example when the user clicks too frequently. The client then stopped with an error, and the form stayed locked.
 - **A change from another person does not hide the loading bar.** With `data-lvt-loading-debounce-ms`, each update hid the bar. Now only the reply to an action hides it.
 
