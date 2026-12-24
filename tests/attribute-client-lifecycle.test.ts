@@ -144,6 +144,27 @@ describe("LiveTemplateClient attribute lifecycle", () => {
       expect(posts()).toEqual([]);
     });
 
+    it("gives a queued click one time to a function that replaces client.send", async () => {
+      registerRating("lvt-x:early-replaced");
+      ssrWrapper(`<button id="r" lvt-x:early-replaced="SetRating">3</button>`);
+      client = new LiveTemplateClient({ logLevel: "error" });
+      const connectPromise = client.connect();
+      document.getElementById("r")!.click(); // before the page replaces send
+      const seen: string[] = [];
+      const send = client.send.bind(client);
+      client.send = (message) => {
+        seen.push(message.action);
+        send(message);
+      };
+      document.getElementById("r")!.click(); // and after it
+      expect(seen).toEqual(["SetRating"]);
+      await jest.advanceTimersByTimeAsync(0);
+      mockSockets[0].simulateOpen();
+      await connectPromise;
+      expect(seen).toEqual(["SetRating", "SetRating"]);
+      expect(mockSockets[0].sent.map((m) => JSON.parse(m).action)).toEqual(["SetRating", "SetRating"]);
+    });
+
     it("drops a queued click, with a warning, when connect() fails", async () => {
       registerRating("lvt-x:early-fail");
       ssrWrapper(`<button id="r" lvt-x:early-fail="SetRating">3</button>`);

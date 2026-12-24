@@ -38,4 +38,20 @@ describe("FormDisabler", () => {
       expect(element.disabled).toBe(false);
     });
   });
+
+  it("opens its own locks in a form that the server shows as busy, and no other lock", () => {
+    document.body.innerHTML = `<div><form aria-busy="true"><input><button>Save</button></form></div>`;
+    const wrapper = document.body.firstElementChild!;
+    const input = wrapper.querySelector("input")!;
+    const button = wrapper.querySelector("button")!;
+
+    const disabler = new FormDisabler();
+    disabler.disable(wrapper);
+    disabler.enable(wrapper);
+    expect([input.disabled, button.disabled]).toEqual([false, false]);
+
+    button.disabled = true;
+    disabler.enable(wrapper);
+    expect(button.disabled).toBe(true);
+  });
 });

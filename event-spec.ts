@@ -18,7 +18,7 @@
  * is part of the contract, not an implementation detail.
  */
 
-import type { ResponseMetadata } from "./types";
+import type { ResponseMetadata, UpdateRules } from "./types";
 
 /**
  * Action lifecycle, dispatched on the ACTIVE FORM by FormLifecycleManager.
@@ -37,11 +37,17 @@ export type FormLifecycleEvent = CustomEvent<ResponseMetadata>;
  */
 export type PendingEvent = CustomEvent<{ action: string; data?: unknown }>;
 
-/** Dispatched on the WRAPPER after every applied tree update. */
+/**
+ * Dispatched on the WRAPPER after every applied tree update, over a WebSocket and over HTTP. It
+ * also comes after an action that failed and changed nothing. `action` and `success` are absent
+ * when the update answers no action of this page, for example a change from another tab. `rules`
+ * says which rule of the client chose what happened to the page.
+ */
 export type UpdatedEvent = CustomEvent<{
   messageCount: number;
   action?: string;
   success?: boolean;
+  rules: UpdateRules;
 }>;
 
 /**

@@ -156,7 +156,7 @@ export class LiveTemplateClient {
   // is anywhere to send it; null outside that window.
   // The form submission whose HTTP answer is applied now.
   private answered: number | undefined;
-  private pendingSends: { message: unknown; submission?: number }[] | null = null;
+  private pendingSends: { message: unknown; submission?: number; send: unknown }[] | null = null;
   // Bumped by each connect() and by disconnect(). A connect() whose generation
   // is stale when its handshake returns was superseded or torn down, so it
   // stops there: it must neither end a later connect's queue window nor set up
@@ -886,9 +886,16 @@ export class LiveTemplateClient {
   private flushPendingSends(): void {
     const queued = this.pendingSends;
     this.pendingSends = null;
-    for (const { message, submission } of queued ?? []) {
+    for (const { message, submission, send } of queued ?? []) {
       try {
-        this.sendFor(message, submission);
+        // A page that replaced `send` while the message waited gets it now, and one
+        // that replaced it before that had it already.
+        if (send === this.send) {
+          this.sendFor(message, submission);
+          continue;
+        }
+        if (submission !== undefined) this.submissions.set(message as object, submission);
+        this.send(message);
       } catch (error) {
         this.logger.warn("Failed to send a message queued during connect():", error);
       }
@@ -1296,7 +1303,7 @@ export class LiveTemplateClient {
   private sendFor(message: any, submission?: number): void {
     message = redactOutgoingMessage(message);
     if (this.pendingSends) {
-      this.pendingSends.push({ message, submission });
+      this.pendingSends.push({ message, submission, send: this.send });
       return;
     }
     const readyState = this.webSocketManager.getReadyState();
