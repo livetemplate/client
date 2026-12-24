@@ -7,7 +7,8 @@
  *      `show()` in autoInit; `hide()` fires from the first server payload.
  *   2. Per-action wait — `data-lvt-loading-debounce-ms="<ms>"` on the wrapper
  *      enables `enablePerActionIndicator(ms)`, which arms a timer on
- *      `lvt:pending` (capture-phase) and hides on `lvt:updated`. Idempotent.
+ *      `lvt:pending` (capture-phase) and hides on the `lvt:updated` of a reply.
+ *      Idempotent.
  */
 export class LoadingIndicator {
   private bar: HTMLElement | null = null;
@@ -69,7 +70,7 @@ export class LoadingIndicator {
 
   /**
    * Show the loading bar after `debounceMs` of an action being in flight;
-   * hide on the next `lvt:updated`. Capture-phase listeners on document
+   * hide on the next `lvt:updated` of a reply. Capture-phase listeners on document
    * catch both events regardless of dispatch target. Safe to call more
    * than once — repeat calls are no-ops.
    */
@@ -108,10 +109,13 @@ export class LoadingIndicator {
         }, debounceMs);
       }
     };
-    this.updatedHandler = () => {
+    this.updatedHandler = (event) => {
+      // An update without a result answers no action: a change from another
+      // person, a timer or background work.
+      if ((event as CustomEvent).detail?.success === undefined) return;
       // Math.max guards against an `lvt:updated` arriving without a
-      // matching `lvt:pending` (e.g. a server push, or an action whose
-      // pending event was dispatched before the listener was attached).
+      // matching `lvt:pending` (e.g. an action whose pending event was
+      // dispatched before the listener was attached).
       this.pendingCount = Math.max(0, this.pendingCount - 1);
       if (this.pendingCount === 0) {
         if (this.actionTimer !== null) {

@@ -108,7 +108,7 @@ describe("LoadingIndicator", () => {
       jest.advanceTimersByTime(100);
       expect(document.querySelector(".lvt-loading-bar")).not.toBeNull();
 
-      document.dispatchEvent(new CustomEvent("lvt:updated"));
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } }));
       expect(document.querySelector(".lvt-loading-bar")).toBeNull();
     });
 
@@ -118,7 +118,7 @@ describe("LoadingIndicator", () => {
 
       document.dispatchEvent(new CustomEvent("lvt:pending"));
       jest.advanceTimersByTime(100);
-      document.dispatchEvent(new CustomEvent("lvt:updated"));
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } }));
 
       jest.advanceTimersByTime(500);
       expect(document.querySelector(".lvt-loading-bar")).toBeNull();
@@ -145,7 +145,7 @@ describe("LoadingIndicator", () => {
         document.dispatchEvent(new CustomEvent("lvt:pending"));
         jest.advanceTimersByTime(50);
         expect(document.querySelector(".lvt-loading-bar")).not.toBeNull();
-        document.dispatchEvent(new CustomEvent("lvt:updated"));
+        document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } }));
         expect(document.querySelector(".lvt-loading-bar")).toBeNull();
       }
     });
@@ -214,10 +214,10 @@ describe("LoadingIndicator", () => {
       expect(document.querySelector(".lvt-loading-bar")).not.toBeNull();
 
       document.dispatchEvent(new CustomEvent("lvt:pending")); // B
-      document.dispatchEvent(new CustomEvent("lvt:updated")); // B done
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } })); // B done
       expect(document.querySelector(".lvt-loading-bar")).not.toBeNull();
 
-      document.dispatchEvent(new CustomEvent("lvt:updated")); // A done
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } })); // A done
       expect(document.querySelector(".lvt-loading-bar")).toBeNull();
     });
 
@@ -233,12 +233,12 @@ describe("LoadingIndicator", () => {
       jest.advanceTimersByTime(50);
       document.dispatchEvent(new CustomEvent("lvt:pending")); // B
       jest.advanceTimersByTime(50);
-      document.dispatchEvent(new CustomEvent("lvt:updated")); // A done — count is now 1, not 0
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } })); // A done — count is now 1, not 0
       // Timer must still be armed — B is still pending.
       jest.advanceTimersByTime(150); // total = 250ms since A
       expect(document.querySelector(".lvt-loading-bar")).not.toBeNull();
 
-      document.dispatchEvent(new CustomEvent("lvt:updated")); // B done — count back to 0
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } })); // B done — count back to 0
       expect(document.querySelector(".lvt-loading-bar")).toBeNull();
     });
 
@@ -249,14 +249,14 @@ describe("LoadingIndicator", () => {
       indicator.enablePerActionIndicator(50);
 
       expect(() =>
-        document.dispatchEvent(new CustomEvent("lvt:updated"))
+        document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } }))
       ).not.toThrow();
 
       // Subsequent normal cycle still works.
       document.dispatchEvent(new CustomEvent("lvt:pending"));
       jest.advanceTimersByTime(50);
       expect(document.querySelector(".lvt-loading-bar")).not.toBeNull();
-      document.dispatchEvent(new CustomEvent("lvt:updated"));
+      document.dispatchEvent(new CustomEvent("lvt:updated", { detail: { success: true } }));
       expect(document.querySelector(".lvt-loading-bar")).toBeNull();
     });
   });

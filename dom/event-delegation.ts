@@ -138,13 +138,19 @@ export interface EventDelegationContext {
   getWrapperElement(): Element | null;
   getRateLimitedHandlers(): WeakMap<Element, Map<string, Function>>;
   parseValue(value: string): any;
-  send(message: any): void;
-  sendHTTPMultipart(form: HTMLFormElement, action: string, formData: FormData): void;
+  /** submission is the number from setActiveSubmission, if a form waits for the reply. */
+  send(message: any, submission?: number): void;
+  sendHTTPMultipart(
+    form: HTMLFormElement,
+    action: string,
+    formData: FormData,
+    submission?: number
+  ): void;
   setActiveSubmission(
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
     originalButtonText: string | null
-  ): void;
+  ): number;
   getWebSocketReadyState(): number | undefined;
   triggerPendingUploads(uploadName: string): void;
   /**
@@ -619,6 +625,7 @@ export class EventDelegator {
               // excludes all its child fields, so we must build FormData here if we
               // need it for HTTP multipart upload.
               let tier1FormData: FormData | null = null;
+              let submission: number | undefined;
               if (
                 eventType === "submit" &&
                 targetElement instanceof HTMLFormElement
@@ -678,7 +685,7 @@ export class EventDelegator {
                   this.logger.debug("Disabled submit button");
                 }
 
-                this.context.setActiveSubmission(
+                submission = this.context.setActiveSubmission(
                   targetElement,
                   submitButton || null,
                   originalButtonText
@@ -716,12 +723,14 @@ export class EventDelegator {
                 this.context.sendHTTPMultipart(
                   targetElement as HTMLFormElement,
                   action,
-                  tier1FormData
+                  tier1FormData,
+                  submission
                 );
                 return;
               }
 
-              this.context.send(message);
+              if (submission === undefined) this.context.send(message);
+              else this.context.send(message, submission);
               this.logger.debug("send() called");
 
               // Close dialog if this was a method="dialog" form inside <dialog>

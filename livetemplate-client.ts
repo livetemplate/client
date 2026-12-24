@@ -154,7 +154,7 @@ export class LiveTemplateClient {
   // Messages sent while connect() is still choosing a transport. Handlers arm
   // on the SSR'd markup before the handshake, so a click can land before there
   // is anywhere to send it; null outside that window.
-  private pendingSends: unknown[] | null = null;
+  private pendingSends: { message: unknown; submission?: number }[] | null = null;
   // Bumped by each connect() and by disconnect(). A connect() whose generation
   // is stale when its handshake returns was superseded or torn down, so it
   // stops there: it must neither end a later connect's queue window nor set up
@@ -415,9 +415,13 @@ export class LiveTemplateClient {
         getWrapperElement: () => this.wrapperElement,
         getRateLimitedHandlers: () => this.rateLimitedHandlers,
         parseValue: (value: string) => this.parseValue(value),
-        send: (message: any) => this.send(message),
-        sendHTTPMultipart: (form: HTMLFormElement, action: string, formData: FormData) =>
-          this.sendHTTPMultipart(form, action, formData),
+        send: (message: any, submission?: number) => this.sendFor(message, submission),
+        sendHTTPMultipart: (
+          form: HTMLFormElement,
+          action: string,
+          formData: FormData,
+          submission?: number
+        ) => this.sendHTTPMultipart(form, action, formData, submission),
         setActiveSubmission: (
           form: HTMLFormElement | null,
           button: HTMLButtonElement | null,
@@ -746,6 +750,7 @@ export class LiveTemplateClient {
       openFromHash();
     }
 
+    response.tree ??= {}; // an older core refuses an action with the tree null
     if (this.wrapperElement) {
       if (response.meta?.capabilities) {
         this.changeAutoWirer.setCapabilities(response.meta.capabilities);
@@ -870,9 +875,9 @@ export class LiveTemplateClient {
   private flushPendingSends(): void {
     const queued = this.pendingSends;
     this.pendingSends = null;
-    for (const message of queued ?? []) {
+    for (const { message, submission } of queued ?? []) {
       try {
-        this.send(message);
+        this.sendFor(message, submission);
       } catch (error) {
         this.logger.warn("Failed to send a message queued during connect():", error);
       }
@@ -1272,9 +1277,14 @@ export class LiveTemplateClient {
    * @param message - Message to send (will be JSON stringified)
    */
   send(message: any): void {
+    this.sendFor(message);
+  }
+
+  /** submission is the form that waits for the reply, if there is one. */
+  private sendFor(message: any, submission?: number): void {
     message = redactOutgoingMessage(message);
     if (this.pendingSends) {
-      this.pendingSends.push(message);
+      this.pendingSends.push({ message, submission });
       return;
     }
     const readyState = this.webSocketManager.getReadyState();
@@ -1290,7 +1300,7 @@ export class LiveTemplateClient {
 
     if (this.useHTTP) {
       this.logger.debug("Using HTTP mode for send");
-      this.sendHTTP(message);
+      this.sendHTTP(message, submission);
     } else if (readyState === 1) { // WebSocket.OPEN = 1
       this.logger.debug("Sending via WebSocket");
       this.webSocketManager.send(JSON.stringify(message));
@@ -1298,9 +1308,10 @@ export class LiveTemplateClient {
       this.logger.warn(
         `WebSocket not ready (state: ${readyState}), using HTTP fallback`
       );
-      this.sendHTTP(message);
+      this.sendHTTP(message, submission);
     } else {
       this.logger.error("No transport available");
+      this.handleFailedRequest(message.action, submission);
     }
   }
 
@@ -1398,7 +1409,7 @@ export class LiveTemplateClient {
   /**
    * Send action via HTTP POST
    */
-  private async sendHTTP(message: any): Promise<void> {
+  private async sendHTTP(message: any, submission?: number): Promise<void> {
     try {
       const liveUrl = this.getLiveUrl();
       const response = await fetch(liveUrl, {
@@ -1422,7 +1433,23 @@ export class LiveTemplateClient {
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
+      this.handleFailedRequest(message.action, submission);
     }
+  }
+
+  /**
+   * Ends the wait for a request that got no reply, as a refusal of the server
+   * does: the form opens and keeps its text. Without a submission, no form waits.
+   */
+  private handleFailedRequest(action: string, submission: number | undefined): void {
+    if (submission === undefined) return;
+    const meta: ResponseMetadata = {
+      success: false,
+      errors: { _general: "The request failed. Please try again." },
+      action,
+    };
+    this.formLifecycleManager.handleFailedRequest(submission, meta);
+    this.dispatchUpdated(meta, { y: [], z: [] });
   }
 
   /**
@@ -1437,14 +1464,20 @@ export class LiveTemplateClient {
    * responsible for setting the "lvt-action" entry; this method will
    * not mutate the passed FormData. Redacted fields are replaced in a copy.
    */
-  sendHTTPMultipart(form: HTMLFormElement, action: string, formData: FormData): void {
-    this.doSendHTTPMultipart(form, action, formData);
+  sendHTTPMultipart(
+    form: HTMLFormElement,
+    action: string,
+    formData: FormData,
+    submission?: number
+  ): void {
+    this.doSendHTTPMultipart(form, action, formData, submission);
   }
 
   private async doSendHTTPMultipart(
     form: HTMLFormElement,
     action: string,
-    formData: FormData
+    formData: FormData,
+    submission?: number
   ): Promise<void> {
     try {
       const liveUrl = this.getLiveUrl();
@@ -1469,6 +1502,7 @@ export class LiveTemplateClient {
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP multipart request:", error);
+      this.handleFailedRequest(action, submission);
     }
   }
 
@@ -1919,14 +1953,17 @@ export class LiveTemplateClient {
       this.setDocumentTitle(update.title);
     }
     if (record) this.sendRecord(record.message(rules), overSocket);
+    this.dispatchUpdated(update.meta, rules);
+  }
 
+  private dispatchUpdated(meta: ResponseMetadata | undefined, rules: UpdateRules): void {
     this.messageCount++;
     this.wrapperElement?.dispatchEvent(
       new CustomEvent("lvt:updated", {
         detail: {
           messageCount: this.messageCount,
-          action: update.meta?.action,
-          success: update.meta?.success,
+          action: meta?.action,
+          success: meta?.success,
           rules,
         },
       })

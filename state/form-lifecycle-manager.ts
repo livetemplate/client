@@ -13,6 +13,7 @@ export class FormLifecycleManager {
   private activeFieldset: HTMLFieldSetElement | null = null;
   private activeButton: HTMLButtonElement | null = null;
   private originalButtonText: string | null = null;
+  private submission = 0;
 
   constructor() {}
 
@@ -29,11 +30,12 @@ export class FormLifecycleManager {
     }
   };
 
+  /** Returns the number of this submission, for {@link handleFailedRequest}. */
   setActiveSubmission(
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
     originalButtonText: string | null
-  ): void {
+  ): number {
     // The same lvt-form:disable-with button submitted again while its earlier submission is
     // still tracked. The caller has already locked and relabelled it, so the restore below
     // must leave it alone, and the text to restore later is the earlier original — what the
@@ -66,6 +68,12 @@ export class FormLifecycleManager {
       }
       form.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
     }
+    return ++this.submission;
+  }
+
+  /** Opens the form of a submission whose request failed, if it still waits. */
+  handleFailedRequest(submission: number, meta: ResponseMetadata): void {
+    if (submission === this.submission) this.handleResponse(meta);
   }
 
   handleResponse(meta: ResponseMetadata): void {
