@@ -199,7 +199,7 @@ function morphOnce(
     },
     onBeforeNodeDiscarded: (node: Node) => {
       lostPlace ||= movedDeeper(node); // it moved, and goes after all
-      return options.onBeforeNodeDiscarded?.(node) ?? true;
+      return true;
     },
   });
   for (const node of parentOf.keys()) {

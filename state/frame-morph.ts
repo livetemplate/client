@@ -18,7 +18,7 @@ export type Frames = Map<Node, Frame>;
 const KEYED = [...KEY_ATTRIBUTES.map((attr) => `[${attr}]`), "input", "textarea"].join(",");
 
 /** What can change or ask in an element that looks the same: see updateDOM. */
-const NEEDS_A_LOOK = "[data-lvt-force-update],[lvt-guard],input,textarea,select";
+const NEEDS_A_LOOK = "[lvt-guard],input,textarea,select";
 
 function needsALook(n: ChildNode): boolean {
   if (n.nodeType !== Node.ELEMENT_NODE) return false;
@@ -42,7 +42,6 @@ function needsALook(n: ChildNode): boolean {
  * what changes: morphdom needs a key to name one element.
  */
 export function planFrames(
-  wrapper: Element,
   newWrapper: Element,
   frames: Frames,
   options: any
@@ -205,18 +204,9 @@ function keysIn(node: ChildNode, options: any): string[] {
   return keys;
 }
 
-/** Remove a node, with the hooks that morphdom runs: its own and its keyed ones. */
-function discard(node: ChildNode, options: any): void {
-  options.onBeforeNodeDiscarded(node);
-  for (const el of within(node, KEYED)) {
-    if (options.getNodeKey(el)) options.onBeforeNodeDiscarded(el);
-  }
-  node.remove();
-}
-
 function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
   const { frames, pairs, same, unpaired, options } = plan;
-  for (const n of unpaired.get(frame) ?? []) discard(n, options);
+  for (const n of unpaired.get(frame) ?? []) n.remove();
   let before: ChildNode | null = null;
   for (const to of Array.from(toParent.childNodes)) {
     const rows = frame.rows.get(to);
@@ -258,7 +248,6 @@ function updateFrame(frame: Frame, to: Element, plan: Plan): void {
   for (const { namespaceURI: ns, localName } of Array.from(live.attributes)) {
     if (!to.hasAttributeNS(ns, localName)) live.removeAttributeNS(ns, localName);
   }
-  options.onElUpdated(live);
   const select = live.closest("select");
   if (to instanceof HTMLSelectElement && !to.multiple) unpickDefault(to);
   keepChoice(select, () => updateChildren(frame, to, plan));

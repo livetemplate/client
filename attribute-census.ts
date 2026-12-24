@@ -32,7 +32,6 @@ export const CORE_CLAIMS: readonly string[] = [
   "lvt-form:",
   "lvt-nav:",
   "lvt-key",
-  "lvt-no-intercept",
   "lvt-autofocus",
   "lvt-focus-trap",
   // Reactive attributes and their DOM-event triggers.
@@ -45,10 +44,6 @@ export const CORE_CLAIMS: readonly string[] = [
   // were removed in v0.8.13 for lvt-on:: a leftover never sends its action, so
   // they stay unclaimed and warn.
   "lvt-debounce",
-  // Lifecycle hooks, run by the DOM patcher.
-  "lvt-mounted",
-  "lvt-updated",
-  "lvt-destroyed",
   // Infinite-scroll observer.
   "lvt-scroll-sentinel",
 ];

@@ -13,11 +13,7 @@ import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
 import { expandStaticsTable } from "./state/statics-table";
 import { FocusManager } from "./dom/focus-manager";
-import {
-  setupToastClickOutside,
-  teardownFxLifecycleListeners,
-  setupFxLifecycleListeners,
-} from "./dom/directives";
+import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
 import { LinkInterceptor } from "./dom/link-interceptor";
 import { ObserverManager } from "./dom/observer-manager";
@@ -68,10 +64,8 @@ import type {
   TreeNode,
   UpdateResponse,
   UpdateRules,
-  UpdateResult,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
-export { loadAndApplyUpdate, compareHTML } from "./utils/testing";
 export { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 
 // The public attribute-handler API. `registerAttribute` MUST be a module-level
@@ -143,7 +137,6 @@ export class LiveTemplateClient {
   private directiveTouchedThisRender: boolean = false;
   private readonly focusManager: FocusManager;
   private readonly logger: Logger;
-  private lvtId: string | null = null;
 
   // Transport properties
   private webSocketManager: WebSocketManager;
@@ -166,7 +159,6 @@ export class LiveTemplateClient {
   // false the delegator leaves form submits to the browser (see
   // EventDelegationContext.hasTransport).
   private transportChosen: boolean = false;
-  private sessionCookie: string | null = null; // For HTTP mode session tracking
 
   // Rate limiting: cache of debounced/throttled handlers per element+eventType
   private rateLimitedHandlers: WeakMap<Element, Map<string, Function>> =
@@ -348,10 +340,8 @@ export class LiveTemplateClient {
     this.treeRenderer = new TreeRenderer(this.logger.child("TreeRenderer"));
     this.rangeDomApplier = new RangeDomApplier({
       logger: this.logger.child("RangeDomApplier"),
-      renderItem: (item, idx, statics, sp) =>
-        this.treeRenderer.renderRangeItem(item, idx, statics, sp),
+      renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      executeLifecycleHook: (el, hook) => this.executeLifecycleHook(el, hook),
       itemLookup: (rangePath, key) => {
         // O(N) linear scan over range.d. For one `u` op per render this is
         // ~50µs at N=10k — acceptable. For a render with many u ops on
@@ -464,8 +454,7 @@ export class LiveTemplateClient {
         canSendNavigate: () =>
           !this.useHTTP &&
           this.webSocketManager.getReadyState() === 1 /* WebSocket.OPEN */,
-      },
-      this.logger.child("LinkInterceptor")
+      }
     );
 
     this.observerManager = new ObserverManager(
@@ -864,9 +853,6 @@ export class LiveTemplateClient {
       setupInvokerPolyfill();
       setupHashLink();
 
-      // Set up lifecycle listeners for lvt-fx:*:on:{lifecycle} attributes
-      setupFxLifecycleListeners(this.wrapperElement);
-
       // Initialize focus tracking
       this.focusManager.attach(this.wrapperElement);
 
@@ -930,9 +916,6 @@ export class LiveTemplateClient {
       for (const handler of this.instanceHandlers) {
         teardownHandler(handler, this.wrapperElement);
       }
-      // Connect-time, not per-render: setupFxLifecycleListeners is wired once
-      // in connect(), so it is not a registry entry and needs its own teardown.
-      teardownFxLifecycleListeners(this.wrapperElement);
     }
     detachRegistryRoot(this.registryRoot);
 
@@ -955,18 +938,13 @@ export class LiveTemplateClient {
   }
 
   // resetSessionState clears all per-session manager state. Called by both
-  // disconnect() (with additional transport/event teardown) and reset().
+  // disconnect() (with additional transport/event teardown) and
+  // performVisibilityReconnect().
   // Essential for cross-handler SPA navigation: without treeRenderer.reset(),
   // accumulated tree state from the old handler merges into the new one.
   //
-  // Note on isInitialized: setting this to false is intentional and is
-  // a behavioral change from the prior reset() which left it sticky.
-  // The prior behavior was an inconsistency — "reset" that didn't
-  // actually put the client in a pre-init state. After reset, the next
-  // payload is treated as an initial render: loading indicator shows,
-  // forms are enabled, data-lvt-loading is removed. This matches the
-  // post-disconnect contract and the documented "useful for testing"
-  // intent — tests can observe the init transition a second time.
+  // isInitialized becomes false, so the next payload is an initial render: the
+  // loading indicator shows, forms are enabled, data-lvt-loading is removed.
   private resetSessionState(reconnects = false): void {
     this.treeRenderer.reset();
     this.rangeDomApplier.endUpdate();
@@ -978,7 +956,6 @@ export class LiveTemplateClient {
     else this.formLifecycleManager.reset();
     this.loadingIndicator.hide();
     this.formDisabler.enable(this.wrapperElement);
-    this.lvtId = null;
     this.isInitialized = false;
   }
 
@@ -1892,54 +1869,6 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Apply an update to the current state and reconstruct HTML
-   * @param update - Tree update object from LiveTemplate server
-   * @returns Reconstructed HTML and whether anything changed
-   */
-  applyUpdate(update: TreeNode): UpdateResult {
-    return this.treeRenderer.applyUpdate(update);
-  }
-
-  /**
-   * Apply updates to existing HTML using morphdom for efficient DOM updates
-   * @param existingHTML - Current full HTML document
-   * @param update - Tree update object from LiveTemplate server
-   * @returns Updated HTML content
-   */
-  applyUpdateToHTML(existingHTML: string, update: TreeNode): string {
-    // Apply the update to our internal state
-    const result = this.applyUpdate(update);
-
-    // Extract lvt-id from existing HTML if we don't have it
-    if (!this.lvtId) {
-      const match = existingHTML.match(/data-lvt-id="([^"]+)"/);
-      if (match) {
-        this.lvtId = match[1];
-      }
-    }
-
-    // The new tree includes complete HTML structure, so we can reconstruct properly
-    const innerContent = result.html;
-
-    // Find where to insert the reconstructed content
-    const bodyMatch = existingHTML.match(/<body>([\s\S]*?)<\/body>/);
-    if (!bodyMatch) {
-      return existingHTML;
-    }
-
-    // Replace the body content with our reconstructed HTML
-    // We need to preserve the wrapper div with data-lvt-id
-    const wrapperStart = `<div data-lvt-id="${this.lvtId || "lvt-unknown"}">`;
-    const wrapperEnd = "</div>";
-    const newBodyContent = wrapperStart + innerContent + wrapperEnd;
-
-    return existingHTML.replace(
-      /<body>[\s\S]*?<\/body>/,
-      `<body>${newBodyContent}</body>`
-    );
-  }
-
-  /**
    * Applies a server update: the tree to the page, then the title to the
    * tab. Every transport goes through here, so none can drop the title. The
    * server sends a title only when a <title> built from template data
@@ -2178,8 +2107,7 @@ export class LiveTemplateClient {
     const activeEl = document.activeElement;
     if (
       activeEl instanceof HTMLInputElement &&
-      activeEl.list instanceof HTMLDataListElement &&
-      !this.forcesUpdate(tempWrapper, result)
+      activeEl.list instanceof HTMLDataListElement
     ) {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
       this.domBehindState = true;
@@ -2190,7 +2118,7 @@ export class LiveTemplateClient {
 
     // Build morphdom options once so the applier's `u` op (which morphdoms
     // a single row) uses the same callback set — focus skip, lvt-ignore,
-    // checkbox preservation, lifecycle hooks all stay consistent.
+    // checkbox preservation all stay consistent.
     //
     // A named form control pairs by its name (utils/control-key.ts) when that
     // key occurs once in both trees. Unkeyed siblings pair by position, so an
@@ -2231,8 +2159,7 @@ export class LiveTemplateClient {
         if (
           fromEl.nodeType === Node.ELEMENT_NODE &&
           toEl.nodeType === Node.ELEMENT_NODE &&
-          (fromEl as Element).hasAttribute("lvt-guard") &&
-          !(toEl as Element).hasAttribute("data-lvt-force-update")
+          (fromEl as Element).hasAttribute("lvt-guard")
         ) {
           // One question for one update, also when the page is compared again.
           const allowed =
@@ -2299,12 +2226,10 @@ export class LiveTemplateClient {
         // lvt-ignore: morphdom skips this element and its entire subtree.
         // Equivalent to Phoenix LiveView's phx-update="ignore".
         // Checked on fromEl (live DOM) so both server templates and
-        // client JS can add/remove it. Use data-lvt-force-update on
-        // the server's version to bypass and resume diffing.
+        // client JS can add/remove it.
         if (
           fromEl.nodeType === Node.ELEMENT_NODE &&
-          (fromEl as Element).hasAttribute("lvt-ignore") &&
-          !(toEl as Element).hasAttribute("data-lvt-force-update")
+          (fromEl as Element).hasAttribute("lvt-ignore")
         ) {
           return false;
         }
@@ -2313,12 +2238,10 @@ export class LiveTemplateClient {
         // Copies fromEl's missing attributes onto toEl so morphdom keeps
         // them. Server-set attributes still win (toEl value used when
         // both sides have the same attr). Checked on fromEl for
-        // consistency with lvt-ignore; use data-lvt-force-update to
-        // bypass.
+        // consistency with lvt-ignore.
         if (
           fromEl.nodeType === Node.ELEMENT_NODE &&
           (fromEl as Element).hasAttribute("lvt-ignore-attrs") &&
-          !(toEl as Element).hasAttribute("data-lvt-force-update") &&
           toEl.nodeType === Node.ELEMENT_NODE
         ) {
           const fromAttrs = (fromEl as Element).attributes;
@@ -2335,10 +2258,7 @@ export class LiveTemplateClient {
         // focused. Native datalist dropdowns are dismissed if the element
         // is touched — unlike checkbox state, dropdown-open state has no
         // DOM representation and cannot be copied to the new element.
-        if (
-          fromEl instanceof HTMLDataListElement &&
-          !(toEl as Element).hasAttribute('data-lvt-force-update')
-        ) {
+        if (fromEl instanceof HTMLDataListElement) {
           const active = document.activeElement;
           if (
             active instanceof HTMLInputElement &&
@@ -2351,8 +2271,7 @@ export class LiveTemplateClient {
         // Copy `open` onto toEl so morphdom's attr sync won't strip it (preserves top-layer state).
         if (
           fromEl instanceof HTMLDialogElement &&
-          fromEl.hasAttribute('open') &&
-          !(toEl as Element).hasAttribute('data-lvt-force-update')
+          fromEl.hasAttribute('open')
         ) {
           (toEl as Element).setAttribute('open', '');
         }
@@ -2363,8 +2282,7 @@ export class LiveTemplateClient {
         // expanded folder) would re-open after the user collapsed it. Syncing
         // toEl's `open` to fromEl's live state before morphdom's attr diff keeps
         // the disclosure where the user left it: the server sets the initial
-        // default on insert (no fromEl yet), the user owns it thereafter, and
-        // data-lvt-force-update lets the server reassert control. Bare <details>
+        // default on insert (no fromEl yet), the user owns it thereafter. Bare <details>
         // (no opt-in) keep the default server-wins behaviour.
         //
         // Ordering: we don't rely on lvt-ignore-attrs to suppress the `open`
@@ -2374,8 +2292,7 @@ export class LiveTemplateClient {
         if (
           fromEl instanceof HTMLDetailsElement &&
           toEl instanceof HTMLDetailsElement &&
-          fromEl.hasAttribute('lvt-ignore-attrs') &&
-          !toEl.hasAttribute('data-lvt-force-update')
+          fromEl.hasAttribute('lvt-ignore-attrs')
         ) {
           if (fromEl.open) {
             toEl.setAttribute('open', '');
@@ -2386,7 +2303,6 @@ export class LiveTemplateClient {
 
         // Skip open popovers entirely (top-layer state has no DOM representation).
         if (
-          !(toEl as Element).hasAttribute("data-lvt-force-update") &&
           fromEl instanceof HTMLElement &&
           fromEl.hasAttribute("popover") &&
           safeMatchesPopoverOpen(fromEl)
@@ -2397,15 +2313,13 @@ export class LiveTemplateClient {
         // Preserve checkbox/radio checked state across morphdom updates.
         // User selection wins by default — these controls lose focus on
         // click so the focusManager never protects them, and their checked
-        // state is user input that must survive scan-loop refreshes. Use
-        // data-lvt-force-update to let the server override the user state.
+        // state is user input that must survive scan-loop refreshes.
         //
         // Exception: a control with an lvt-on:click handler routes its own
         // toggle to the server, which echoes back the authoritative state.
         // There is no pending local-only selection to protect, so the server's
         // rendered checked attribute must win — otherwise a server-driven
-        // toggle never reflects in the DOM. This makes lvt-on:click checkboxes
-        // server-authoritative without needing an explicit data-lvt-force-update.
+        // toggle never reflects in the DOM.
         //
         // A control also takes the server's state when the server renders a
         // DIFFERENT checked value than it did last time: the server changed it
@@ -2418,14 +2332,13 @@ export class LiveTemplateClient {
         // Known limitation: forcing one radio can uncheck a sibling that was
         // already processed earlier in the same morphdom pass, since browser
         // mutual exclusion fires synchronously mid-loop. To safely reset a
-        // radio group, make the server send the authoritative state (or
-        // data-lvt-force-update) on ALL radios in the group, not just one.
+        // radio group, make the server send the authoritative state on ALL
+        // radios in the group, not just one.
         if (
           fromEl instanceof HTMLInputElement &&
           toEl instanceof HTMLInputElement &&
           (fromEl.type === "checkbox" || fromEl.type === "radio")
         ) {
-          const explicitForce = toEl.hasAttribute("data-lvt-force-update");
           const rendered = toEl.hasAttribute("checked");
           const serverChanged =
             rendered !== renderedChecked(fromEl) &&
@@ -2433,16 +2346,11 @@ export class LiveTemplateClient {
               !userPicked(fromEl));
           lastRenderedChecked.set(fromEl, rendered);
           const serverAuthoritative =
-            explicitForce || toEl.hasAttribute("lvt-on:click") || serverChanged;
+            toEl.hasAttribute("lvt-on:click") || serverChanged;
           if (serverAuthoritative) {
             fromEl.checked = toEl.checked;
             if (fromEl.type === "checkbox") {
               fromEl.indeterminate = toEl.indeterminate;
-            }
-            // data-lvt-force-update is a one-shot signal; strip it so it does
-            // not persist. lvt-on:click is a durable handler — leave it.
-            if (explicitForce) {
-              fromEl.removeAttribute("data-lvt-force-update");
             }
           } else {
             const picked = fromEl.checked;
@@ -2460,8 +2368,7 @@ export class LiveTemplateClient {
         }
 
         // Skip update entirely for focused form elements to preserve user
-        // input. This also skips attribute updates (class, disabled, aria-*)
-        // and the lvt-updated hook — use data-lvt-force-update to override.
+        // input. This also skips attribute updates (class, disabled, aria-*).
         if (this.focusManager.shouldSkipUpdate(fromEl)) {
           return keepElement(fromEl, "focus");
         }
@@ -2471,53 +2378,22 @@ export class LiveTemplateClient {
         // user typed, even when its other attributes change (aria-invalid or
         // an error class on a failed submit). morphdom copies toEl's value
         // onto the live field, so give toEl the user's value. A changed value
-        // attribute or data-lvt-force-update still takes the server's. For a
+        // attribute still takes the server's. For a
         // textarea, see onBeforeElChildrenUpdated.
         if (
           fromEl instanceof HTMLInputElement &&
           toEl instanceof HTMLInputElement &&
           !UNTYPED_INPUTS.has(fromEl.type) &&
-          !toEl.hasAttribute("data-lvt-force-update") &&
           fromEl.getAttribute("value") === toEl.getAttribute("value")
         ) {
           toEl.value = fromEl.value;
         }
 
-        // Only update if content actually changed — but honour
-        // data-lvt-force-update which means the server wants morphdom
-        // to process this element or one of its descendants
-        // unconditionally (e.g. resetting a checkbox whose checked
-        // property differs from the attribute).
-        // Note: querySelector is a defensive fallback — in steady state
-        // the attr is stripped after each render, so isEqualNode returns
-        // false and normal diffing reaches the descendant. The scan only
-        // matters on the first render of a newly inserted subtree.
-        if (fromEl.isEqualNode(toEl)) {
-          if (
-            !toEl.hasAttribute("data-lvt-force-update") &&
-            (toEl.children.length === 0 ||
-              toEl.querySelector("[data-lvt-force-update]") === null)
-          ) {
-            return false;
-          }
-          // Ancestor itself didn't change — only traversing for a
-          // descendant's force-update. Skip the lvt-updated hook.
-          return true;
-        }
-        // Execute lvt-updated lifecycle hook
-        this.executeLifecycleHook(fromEl, "lvt-updated");
+        if (fromEl.isEqualNode(toEl)) return false;
         return true;
       },
-      onElUpdated: (el: any) => {
-        // Strip data-lvt-force-update from the live DOM after each
-        // render. If the server stops sending it, preservation resumes;
-        // if the server keeps including it, each render force-resets.
-        if (el instanceof HTMLElement && el.hasAttribute("data-lvt-force-update")) {
-          el.removeAttribute("data-lvt-force-update");
-        }
-      },
       // The text of a textarea is the server's, and its value is the user's. A
-      // changed text or data-lvt-force-update replaces the value too. morphdom
+      // changed text replaces the value too. morphdom
       // mixes the two: it writes the value into the text, or drops a text that
       // was empty before. The next update then takes the text for changed, and
       // replaces what the user typed.
@@ -2525,12 +2401,10 @@ export class LiveTemplateClient {
         if (fromEl instanceof HTMLSelectElement && !fromEl.multiple) {
           // morphdom has no choice for a select without a mark, and it marks the
           // option that a browser shows by default.
-          const force = toEl.hasAttribute("data-lvt-force-update");
           unpickDefault(toEl);
           keepChoice(
             fromEl,
-            () => morphdom(fromEl, toEl, { ...morphdomOptions, childrenOnly: true }),
-            force
+            () => morphdom(fromEl, toEl, { ...morphdomOptions, childrenOnly: true })
           );
           return false;
         }
@@ -2539,7 +2413,7 @@ export class LiveTemplateClient {
         const changed = fromEl.defaultValue !== text;
         // The value first: this puts the caret at the end, and a new default
         // text leaves it at the start.
-        if ((changed || toEl.hasAttribute("data-lvt-force-update")) && fromEl.value !== text) {
+        if (changed && fromEl.value !== text) {
           fromEl.value = text;
         }
         if (changed) fromEl.defaultValue = text;
@@ -2550,21 +2424,9 @@ export class LiveTemplateClient {
         if (node instanceof HTMLTextAreaElement) {
           node.value = node.textContent ?? "";
         }
-        if (node instanceof HTMLElement && node.hasAttribute("data-lvt-force-update")) {
-          node.removeAttribute("data-lvt-force-update");
-        }
-        // Execute lvt-mounted lifecycle hook
         if (node.nodeType === Node.ELEMENT_NODE) {
-          this.executeLifecycleHook(node as Element, "lvt-mounted");
           this.nodesAddedThisRender++;
         }
-      },
-      onBeforeNodeDiscarded: (node: any) => {
-        // Execute lvt-destroyed lifecycle hook
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          this.executeLifecycleHook(node as Element, "lvt-destroyed");
-        }
-        return true;
       },
     };
 
@@ -2690,9 +2552,8 @@ export class LiveTemplateClient {
     //
     // A handler's category decides whether it runs on a render that changed
     // nothing structural (see attribute-registry.ts). `wire-idempotent`
-    // handlers walk every descendant to attach listeners; at 80k descendants
-    // that walk costs ~150-200ms and finds nothing new, so they are skipped
-    // unless morphdom added a node or touched a directive attribute.
+    // handlers only attach listeners, and find nothing new on a page with the
+    // same elements, so they are skipped unless morphdom added a node or touched a directive attribute.
     const domChanged =
       this.nodesAddedThisRender > 0 || this.directiveTouchedThisRender;
     const roots = {
@@ -2732,73 +2593,10 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Whether the update has an element that must change now. Parses the whole
-   * page, but only while a field with a datalist has focus.
-   */
-  private forcesUpdate(tempWrapper: Element, result: UpdateResult): boolean {
-    const selector = "[data-lvt-force-update]";
-    if (tempWrapper.querySelector(selector)) return true;
-    // The rows that are updated in place are not in tempWrapper.
-    if (!result.targetedOps?.length) return false;
-    const page = document.createElement("template");
-    page.innerHTML = this.treeRenderer.renderState();
-    return page.content.querySelector(selector) !== null;
-  }
-
-  /**
-   * Execute lifecycle hook on an element
-   * @param element - Element with lifecycle hook attribute
-   * @param hookName - Name of the lifecycle hook attribute (e.g., 'lvt-mounted')
-   */
-  private executeLifecycleHook(element: Element, hookName: string): void {
-    const hookValue = element.getAttribute(hookName);
-    if (!hookValue) {
-      return;
-    }
-
-    try {
-      // Create a function from the hook value and execute it
-      // The function has access to 'this' (the element) and 'event'
-      const hookFunction = new Function("element", hookValue);
-      hookFunction.call(element, element);
-    } catch (error) {
-      this.logger.error(`Error executing ${hookName} hook:`, error);
-    }
-  }
-
-  /**
-   * Reset client state (useful for testing).
-   *
-   * Puts the client back into its pre-initialization state: tree state,
-   * focus state, observers, change auto-wirer, form lifecycle, loading
-   * indicator, form disabler, lvtId, AND isInitialized are all cleared.
-   *
-   * Behavioral note: `isInitialized` is set to false here. Prior to the
-   * introduction of `resetSessionState()`, `reset()` left this flag sticky,
-   * which was an inconsistency — a "reset" that didn't actually put the
-   * client in a pre-init state. After calling reset(), the next payload
-   * is treated as an initial render: the loading indicator will briefly
-   * appear, forms are re-enabled, and `data-lvt-loading` is cleared. If
-   * callers of reset() expected the prior sticky behavior, they should
-   * not rely on init-only side effects firing exactly once per client
-   * lifetime.
-   */
-  reset(): void {
-    this.resetSessionState();
-  }
-
-  /**
    * Get current tree state (for debugging)
    */
   getTreeState(): TreeNode {
     return this.treeRenderer.getTreeState();
-  }
-
-  /**
-   * Get the static structure if available
-   */
-  getStaticStructure(): string[] | null {
-    return this.treeRenderer.getStaticStructure();
   }
 }
 

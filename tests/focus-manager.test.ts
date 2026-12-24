@@ -179,16 +179,6 @@ describe("FocusManager", () => {
       expect(manager.shouldSkipUpdate(input)).toBe(false);
     });
 
-    it("returns false for focused element with data-lvt-force-update", () => {
-      const input = document.createElement("input");
-      input.type = "text";
-      input.setAttribute("data-lvt-force-update", "");
-      document.body.appendChild(input);
-      input.focus();
-
-      expect(manager.shouldSkipUpdate(input)).toBe(false);
-    });
-
     it("returns false for focused button", () => {
       const button = document.createElement("button");
       document.body.appendChild(button);

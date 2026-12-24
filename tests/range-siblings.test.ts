@@ -112,7 +112,9 @@ function open(first: any): Page {
   let hits = 0;
   const wrapper = document.body.firstElementChild as HTMLElement;
   const client = new LiveTemplateClient();
-  (client as any).focusManager.attach(wrapper); // connect() does this
+  // connect() does these two
+  (client as any).wrapperElement = wrapper;
+  (client as any).focusManager.attach(wrapper);
   const state = new TreeRenderer(createLogger({ level: "silent" }));
   const want = document.createElement("div");
   const update = (u: any) => {
@@ -393,36 +395,28 @@ describe("what is beside the rows changes in the same update", () => {
     expect(row(page, "a").querySelector("input")).not.toBe(null);
   });
 
-  it("runs the hooks of elements that come and go beside the rows", () => {
-    const g = window as any;
-    g.seen = [];
-    const page = open({
-      s: ["<main>", "", "</main>"],
-      "0": "",
-      "1": range("a"),
-    });
-    const hook = (n: string) => `lvt-${n}="window.seen.push('${n}')"`;
+  it("connects the attributes of an element that comes beside the rows", () => {
+    const page = open({ s: ["<main>", "", "</main>"], "0": "", "1": range("a", "b") });
     page.update({
-      "0": { s: [`<h1 ${hook("mounted")} ${hook("destroyed")}><b ${hook("mounted")}>t</b></h1>`] },
-      "1": append("b"),
+      "0": { s: ['<h1 lvt-el:addClass:on:mouseenter="hot"><b lvt-el:addClass:on:mouseenter="hot">t</b></h1>'] },
+      "1": [["r", "b"]],
     });
-    page.update({ "0": "", "1": append("c") });
-    expect(g.seen).toEqual(["mounted", "mounted", "destroyed"]);
-    delete g.seen;
+    expect(page.hits()).toBe(1);
+    for (const el of page.wrapper.querySelectorAll("h1, b")) {
+      el.dispatchEvent(new Event("mouseenter"));
+      expect(el.className).toBe("hot");
+    }
   });
 });
 
 describe("keyed elements and fields that move", () => {
-  const field = { s: ['<input name="title" lvt-destroyed="window.gone.push(1)">'] };
+  const field = { s: ['<input name="title">'] };
   const wrapped = { s: ['<div class="err"><input name="title"><em>bad</em></div>'] };
   const bold = { s: ['<b data-key="K">k</b>'] };
   const buttons = (...keys: string[]) => ({
     ...range(...keys),
     s: ['<p data-key="', '">', "<button>x</button></p>"],
   });
-
-  beforeEach(() => ((window as any).gone = []));
-  afterEach(() => delete (window as any).gone);
 
   it("keeps the text of a field that gets a wrapper", () => {
     const page = open({ s: ["<main>", "", "</main>"], "0": field, "1": range("a") });
@@ -431,15 +425,18 @@ describe("keyed elements and fields that move", () => {
     expect(page.wrapper.querySelector("input")!.value).toBe("typed");
   });
 
-  it("does not run the destroy hook of a field that moves elsewhere", () => {
+  it("moves a field to another place with its text", () => {
     const page = open({
       s: ["<main>", "", "</main><footer>", "</footer>"],
       "0": field,
       "1": range("a"),
       "2": "",
     });
+    const input = page.wrapper.querySelector("input")!;
+    input.value = "typed";
     page.update({ "0": "", "1": append("b"), "2": field });
-    expect((window as any).gone).toEqual([]);
+    expect(page.wrapper.querySelector("footer")!.firstChild).toBe(input);
+    expect(input.value).toBe("typed");
   });
 
   it("moves a keyed element into the container", () => {
@@ -483,17 +480,6 @@ describe("keyed elements and fields that move", () => {
     button.focus();
     page.update({ "0": "", "1": append("c"), "2": bold });
     expect(document.activeElement).toBe(button);
-  });
-
-  it("runs the destroy hook of a keyed element inside a removed sibling", () => {
-    const page = open({
-      s: ["<main>", "", "</main>"],
-      "0": { s: ['<section><b data-key="K" lvt-destroyed="window.gone.push(2)">k</b></section>'] },
-      "1": range("a"),
-    });
-    page.update({ "0": "", "1": append("b") });
-    expect((window as any).gone).toEqual([2]);
-    expect(page.hits()).toBe(1);
   });
 
   it.each([
@@ -726,18 +712,6 @@ describe("rows that need care", () => {
     page.update({ "0": append("c") });
     page.update({ "0": append("d") });
     expect(page.hits()).toBe(1);
-  });
-
-  it("does not defer a forced update in a row while a datalist input has focus", () => {
-    const page = open({
-      s: ['<input list="l"><datalist id="l"><option value="q"></datalist><ul>', "</ul>"],
-      "0": { ...range("a", "b"), s: ['<li data-key="', '">', "</li>"] },
-    });
-    page.wrapper.querySelector("input")!.focus();
-    const forced = { s: ["<b data-lvt-force-update>", "</b>"], "0": "new" };
-    expect(() => page.update({ "0": [["u", "a", { "1": forced }]] })).toThrow(); // the mark is taken off
-    expect(page.hits()).toBe(1);
-    expect(row(page, "a").innerHTML).toBe("<b>new</b>");
   });
 });
 
@@ -1129,14 +1103,13 @@ describe("lists with the same keys", () => {
     expect(keysOf(page.wrapper.lastElementChild!.children)).toEqual(["b", "a"]);
   });
 
-  it("counts a list inside a row and one that shows in an else", () => {
+  it("counts a list inside a row", () => {
     const page = open({
-      s: ["", "", "<main>", "</main>"],
+      s: ["", "<main>", "</main>"],
       "0": { s: ['<div data-key="', '">', "</div>"], d: [{ "0": "r", "1": range("a", "b") }], m: { idKey: "0" } },
-      "1": { ...range(), else: { s: ["<nav>", "</nav>"], "0": range("a", "b") } },
-      "2": range("a", "b"),
+      "1": range("a", "b"),
     });
-    page.update({ "2": append("c") });
+    page.update({ "1": append("c") });
     expect(page.hits()).toBe(1);
   });
 
@@ -1170,20 +1143,6 @@ describe("lists with the same keys", () => {
     } });
     expect(button.parentElement).toBe(div);
     expect(button.isConnected).toBe(true);
-  });
-
-  it("updates the others in place when one shows its else", () => {
-    const page = open({
-      s: ["<ul>", "</ul><ul>", "</ul><ol>", "</ol>"],
-      "0": { ...range("d"), else: { s: ["<i>none</i>"] } },
-      "1": range("b", "f"),
-      "2": range("a", "d"),
-    });
-    page.update({ "0": [["r", "d"]], "2": append("f") });
-    expect(page.hits()).toBe(1);
-    const all = { "0": { ...range("d"), else: { s: ["<i>none</i>"] } }, "1": range("f"), "2": range("a", "d") };
-    page.update(all);
-    page.update({ ...all, "0": { ...range(), else: { s: ["<i>none</i>"] } } });
   });
 
   it.each([
@@ -1294,10 +1253,15 @@ describe("focus after an update", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("stays where a hook put it during the update", () => {
+  it("stays where a script of the page put it during the update", () => {
+    customElements.define("takes-focus", class extends HTMLElement {
+      connectedCallback() {
+        this.focus();
+      }
+    });
     const page = open({ s: ["<main>", "", "</main>"], "0": fields("a"), "1": "" });
     row(page, "a").querySelector("button")!.focus();
-    page.update({ "1": { s: ['<button id="new" lvt-mounted="this.focus()">n</button>'] } });
+    page.update({ "1": { s: ['<takes-focus id="new" tabindex="0">n</takes-focus>'] } });
     expect(document.activeElement!.id).toBe("new");
   });
 });
@@ -1320,7 +1284,6 @@ describe("random updates", () => {
     ['<p tabindex="-1" data-key="', '">', "</p>\n", "\n"],
     ['\r\n<p tabindex="-1" data-key="', '">', "</p>&nbsp;\r\n"],
   ];
-  const none = { s: ["<em>none</em>"] };
   const layouts: string[][] = [
     ["<ul>", "</ul><ul>", "</ul><i>", "</i>", ""],
     ["<main>", "", "<i>", "</i>", "</main>"],
@@ -1363,7 +1326,6 @@ describe("random updates", () => {
       d: keys[r].map(item),
       s: rows[pick(rows.length)],
       m: { idKey: "0" },
-      ...(pick(2) && { else: none }),
     });
     const order = orders[pick(orders.length)];
     // Each slot has its own keys: a key is on the page once.

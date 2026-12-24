@@ -62,7 +62,7 @@ const LIFECYCLE_SET = new Set<string>(LIFECYCLE_EVENTS);
  * click-away is a synthetic interaction handled by setupClickAwayDelegation.
  * Everything else that's not a lifecycle state is treated as a native DOM event.
  */
-export const SYNTHETIC_TRIGGERS = new Set(["click-away"]);
+const SYNTHETIC_TRIGGERS = new Set(["click-away"]);
 
 // Lowercase method names → canonical ReactiveAction
 const METHOD_MAP: Record<string, ReactiveAction> = {

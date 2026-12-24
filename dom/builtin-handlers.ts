@@ -15,8 +15,7 @@
  *
  * `selectors` is descriptive here: the loop dispatches by calling `setup()`,
  * never by reading the array. It documents what the handler claims, for a human
- * and for the duplicate-registration warning. Two entries below legitimately
- * walk every descendant and say so.
+ * and for the duplicate-registration warning.
  *
  * REGISTRATION ORDER IS BEHAVIOUR. These register in exactly the order the
  * hardcoded post-render sequence called them, because a handler that flashes a
@@ -28,12 +27,8 @@ import {
   handleAnimateDirectives,
   handleHighlightDirectives,
   handleScrollDirectives,
-  handleShadowRootHydration,
   handleToastDirectives,
-  setupFxDOMEventTriggers,
-  teardownFxDOMEventTriggers,
 } from "./directives";
-import { setupScrollAway, teardownScrollAway } from "./scroll-away";
 
 /**
  * Every built-in, in the order the hardcoded post-render sequence called them.
@@ -72,35 +67,6 @@ const builtinHandlers: AttributeHandler[] = [
     claims: [],
     selectors: ["[data-toast-trigger]", "[data-lvt-toast-stack]"],
     setup: ({ scanRoot }) => handleToastDirectives(scanRoot),
-  },
-
-  {
-    // A platform bridge, not an app feature: it activates Declarative Shadow
-    // DOM that morphdom inserted via DOM APIs, which don't auto-hydrate.
-    name: "shadow-root-hydration",
-    claims: [],
-    selectors: ["template[shadowrootmode]"],
-    setup: ({ scanRoot }) => handleShadowRootHydration(scanRoot),
-  },
-  {
-    name: "lvt-scroll-away",
-    selectors: ["[lvt-scroll-away]"],
-    setup: ({ scanRoot }) => setupScrollAway(scanRoot),
-    teardown: (root) => teardownScrollAway(root),
-  },
-  {
-    // Walks every descendant to attach direct listeners for
-    // lvt-fx:<effect>:on:<domevent>, so it earns the wire-idempotent skip:
-    // at 80k descendants the walk costs ~150-200ms and re-running on an
-    // unchanged DOM finds nothing new.
-    name: "lvt-fx:*:on:*",
-    // The census reports `lvt-fx:highlight:on:click` as `lvt-fx:highlight`,
-    // which the effect's own handler claims; this walker claims nothing more.
-    claims: [],
-    selectors: ["*"],
-    category: "wire-idempotent",
-    setup: ({ scanRoot, wrapperRoot }) => setupFxDOMEventTriggers(scanRoot, wrapperRoot),
-    teardown: (root) => teardownFxDOMEventTriggers(root),
   },
 ];
 

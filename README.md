@@ -270,8 +270,7 @@ client/
 │   └── websocket.ts
 ├── utils/                       # Utilities
 │   ├── logger.ts
-│   ├── rate-limit.ts
-│   └── testing.ts
+│   └── rate-limit.ts
 └── tests/                       # Test suite
 ```
 

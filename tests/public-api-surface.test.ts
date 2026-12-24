@@ -103,4 +103,38 @@ describe("browser bundle public surface", () => {
     }
     expect(entry).toContain('export { registerAttribute } from "./attribute-registry"');
   });
+
+  it("has the names that stay on the client, and no other", () => {
+    (0, eval)(bundle + "\n;globalThis.__lvtBundleGlobal = LiveTemplateClient;");
+    const ns = (globalThis as any).__lvtBundleGlobal;
+    const client = Object.getOwnPropertyNames(ns.LiveTemplateClient.prototype);
+    for (const name of ["connect", "disconnect", "getTreeState", "isReady", "send", "updateDOM"]) {
+      expect(client).toContain(name);
+    }
+    for (const name of ["applyUpdate", "applyUpdateToHTML", "getStaticStructure", "reset"]) {
+      expect(client).not.toContain(name);
+    }
+    expect(Object.keys(ns)).not.toEqual(expect.arrayContaining(["loadAndApplyUpdate"]));
+    expect(Object.keys(ns)).not.toEqual(expect.arrayContaining(["compareHTML"]));
+  });
+
+  it("holds none of the names that M4 removed", () => {
+    const removed = [
+      "data-lvt-force-update",
+      "lvt-mounted",
+      "lvt-updated",
+      "lvt-destroyed",
+      "lvt-scroll-away",
+      "emit-submitter",
+      "lvt-no-intercept",
+      "shadowrootmode",
+      "<root>",
+      "applyDifferentialOperations",
+      "loadAndApplyUpdate",
+      "compareHTML",
+      "applyUpdateToHTML",
+      "getStaticStructure",
+    ];
+    expect(removed.filter((name) => bundle.includes(name))).toEqual([]);
+  });
 });

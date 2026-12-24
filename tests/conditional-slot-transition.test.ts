@@ -12,13 +12,14 @@
  * layer.
  */
 
-import { LiveTemplateClient } from "../livetemplate-client";
+import { TreeRenderer } from "../state/tree-renderer";
+import { createLogger } from "../utils/logger";
 
 describe("conditional slot structural transition", () => {
-  let client: LiveTemplateClient;
+  let renderer: TreeRenderer;
 
   beforeEach(() => {
-    client = new LiveTemplateClient();
+    renderer = new TreeRenderer(createLogger({ level: "silent" }));
   });
 
   it("slot transitioning from empty string to sub-tree with statics renders the statics", () => {
@@ -29,7 +30,7 @@ describe("conditional slot structural transition", () => {
       0: "ok",
       1: "",
     };
-    const r1 = client.applyUpdate(initialTree);
+    const r1 = renderer.applyUpdate(initialTree);
     expect(r1.html).toContain("status: ok");
     expect(r1.html).not.toContain("<mark>");
 
@@ -42,7 +43,7 @@ describe("conditional slot structural transition", () => {
         0: "something broke",
       },
     };
-    const r2 = client.applyUpdate(update);
+    const r2 = renderer.applyUpdate(update);
 
     // The rendered HTML MUST include the <mark> tag from the sub-tree's
     // statics. Before the fix, r2.html was "<p>status: ok error: </p>"
@@ -64,12 +65,12 @@ describe("conditional slot structural transition", () => {
         0: "something broke",
       },
     };
-    const r1 = client.applyUpdate(initialTree);
+    const r1 = renderer.applyUpdate(initialTree);
     expect(r1.html).toContain("<mark>something broke</mark>");
 
     // Update: error clears, slot 1 goes back to empty string.
     const update = { 1: "" };
-    const r2 = client.applyUpdate(update);
+    const r2 = renderer.applyUpdate(update);
 
     expect(r2.html).not.toContain("<mark>");
     expect(r2.html).not.toContain("something broke");
@@ -80,28 +81,28 @@ describe("conditional slot structural transition", () => {
       s: ["<div>", "</div>"],
       0: "",
     };
-    client.applyUpdate(initialTree);
+    renderer.applyUpdate(initialTree);
 
     // Empty → sub-tree
-    const r1 = client.applyUpdate({
+    const r1 = renderer.applyUpdate({
       0: { s: ["<b>", "</b>"], 0: "bold" },
     });
     expect(r1.html).toContain("<b>bold</b>");
 
     // Sub-tree → different sub-tree
-    const r2 = client.applyUpdate({
+    const r2 = renderer.applyUpdate({
       0: { s: ["<em>", "</em>"], 0: "italic" },
     });
     expect(r2.html).toContain("<em>italic</em>");
     expect(r2.html).not.toContain("<b>");
 
     // Sub-tree → empty
-    const r3 = client.applyUpdate({ 0: "" });
+    const r3 = renderer.applyUpdate({ 0: "" });
     expect(r3.html).not.toContain("<em>");
     expect(r3.html).not.toContain("<b>");
 
     // Empty → sub-tree again
-    const r4 = client.applyUpdate({
+    const r4 = renderer.applyUpdate({
       0: { s: ["<b>", "</b>"], 0: "back" },
     });
     expect(r4.html).toContain("<b>back</b>");

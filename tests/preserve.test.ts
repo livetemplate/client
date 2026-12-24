@@ -5,7 +5,7 @@
  * lvt-ignore-attrs skips attribute diffing but still diffs children.
  *
  * Both are checked on fromEl (the live DOM), so they're usable by both
- * server templates and client JS. Use data-lvt-force-update to bypass.
+ * server templates and client JS.
  *
  * Equivalent attributes in other frameworks:
  *   - Phoenix LiveView: phx-update="ignore"
@@ -128,7 +128,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect((cards[1] as HTMLElement).classList.contains("current")).toBe(true);
   });
 
-  it("lvt-ignore is sticky on fromEl — server omitting it alone does not resume diffing", () => {
+  it("lvt-ignore is sticky on fromEl — the server leaving it out does not resume diffing", () => {
     const initialTree = {
       s: [`<div lvt-ignore class="widget">`, `</div>`],
       0: "server-initial",
@@ -148,20 +148,9 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const widgetStill = wrapper.querySelector(".widget") as HTMLElement;
     expect(widgetStill.textContent).toBe("client-modified");
     expect(widgetStill.hasAttribute("lvt-ignore")).toBe(true);
-
-    // data-lvt-force-update bypasses the guard and lets morphdom diff.
-    const forceTree = {
-      s: [`<div data-lvt-force-update class="widget">`, `</div>`],
-      0: "server-updated",
-    };
-    client.updateDOM(wrapper, forceTree);
-
-    const widgetAfter = wrapper.querySelector(".widget") as HTMLElement;
-    expect(widgetAfter.textContent).toBe("server-updated");
-    expect(widgetAfter.hasAttribute("lvt-ignore")).toBe(false);
   });
 
-  it("lvt-ignore-attrs is sticky — data-lvt-force-update needed to remove it", () => {
+  it("lvt-ignore-attrs is sticky too", () => {
     const initialTree = {
       s: [
         `<details lvt-ignore-attrs class="picker"><summary>Pick</summary>`,
@@ -188,20 +177,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const detailsStill = wrapper.querySelector("details") as HTMLDetailsElement;
     expect(detailsStill.hasAttribute("lvt-ignore-attrs")).toBe(true);
     expect(detailsStill.open).toBe(true);
-
-    // data-lvt-force-update bypasses the guard.
-    const forceTree = {
-      s: [
-        `<details data-lvt-force-update class="picker"><summary>Pick</summary>`,
-        `</details>`,
-      ],
-      0: `<a class="card">item</a>`,
-    };
-    client.updateDOM(wrapper, forceTree);
-
-    const detailsAfter = wrapper.querySelector("details") as HTMLDetailsElement;
-    expect(detailsAfter.hasAttribute("lvt-ignore-attrs")).toBe(false);
-    expect(detailsAfter.open).toBe(false);
   });
 
   it("preserves checkbox checked state across morphdom updates", () => {
@@ -236,8 +211,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     // server-authoritative: the click is dispatched and the server echoes back
     // the new state. At morph time the live control's checked is still false
     // (the toggle is owned by the server, not local optimistic state), and the
-    // server's re-render carries the checked attribute. Server must win without
-    // needing an explicit data-lvt-force-update — issue tinkerdown#292.
+    // server's re-render carries the checked attribute. Server must win: issue tinkerdown#292.
     // Slot 1 is a co-rendered label that changes each push, so every update is
     // a real morphdom pass (an identical tree short-circuits in updateDOM).
     const uncheckedTree = {
@@ -498,144 +472,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(cbAfter.indeterminate).toBe(true);
   });
 
-  it("data-lvt-force-update overrides checkbox preservation", () => {
-    // Parent content differs between renders (v1 → v2) so morphdom
-    // reaches the checkbox via normal diffing, not via the isEqualNode
-    // subtree bypass (which the next test covers separately).
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="w"><span>v1</span><input type="checkbox" data-lvt-force-update value="f"></div>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const cb = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    cb.checked = true;
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="w"><span>v2</span><input type="checkbox" data-lvt-force-update value="f"></div>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const cbAfter = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(cbAfter.checked).toBe(false);
-  });
-
-  it("data-lvt-force-update overrides radio preservation", () => {
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="r"><span>v1</span>` +
-         `<input type="radio" name="fg" data-lvt-force-update value="a">` +
-         `<input type="radio" name="fg" value="b"></div>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const radios = wrapper.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-    radios[1].checked = true;
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="r"><span>v2</span>` +
-         `<input type="radio" name="fg" data-lvt-force-update value="a" checked>` +
-         `<input type="radio" name="fg" value="b"></div>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const afterUpdate = wrapper.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-    expect(afterUpdate[0].checked).toBe(true);
-    expect(afterUpdate[1].checked).toBe(false);
-  });
-
-  it("data-lvt-force-update is one-shot and self-clears after the render", () => {
-    const forceTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="lc"><span>v1</span><input type="checkbox" data-lvt-force-update value="lc"></div>`,
-    };
-    client.updateDOM(wrapper, forceTree);
-
-    const cb = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    cb.checked = true;
-
-    // Server sends force-update to reset the checkbox.
-    const resetTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="lc"><span>v2</span><input type="checkbox" data-lvt-force-update value="lc"></div>`,
-    };
-    client.updateDOM(wrapper, resetTree);
-
-    const afterReset = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(afterReset.checked).toBe(false);
-    // Attribute should be auto-stripped after processing.
-    expect(afterReset.hasAttribute("data-lvt-force-update")).toBe(false);
-
-    // User checks again.
-    afterReset.checked = true;
-
-    // Server sends a normal update (no data-lvt-force-update) — user
-    // state should now be preserved since the attribute self-cleared.
-    const normalTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="lc"><span>v3</span><input type="checkbox" value="lc"></div>`,
-    };
-    client.updateDOM(wrapper, normalTree);
-
-    const afterNormal = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(afterNormal.checked).toBe(true);
-  });
-
-  it("data-lvt-force-update on newly added node is stripped after first render", () => {
-    // When a node with data-lvt-force-update is first inserted via
-    // onNodeAdded, the attribute is stripped from the live DOM. If the
-    // server keeps sending it, each render still force-resets the state.
-    const tree = {
-      s: [`<form>`, `</form>`],
-      0: `<div class="stable"><input type="checkbox" data-lvt-force-update value="x"></div>`,
-    };
-    client.updateDOM(wrapper, tree);
-
-    const cb = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    // Attribute should be stripped after the initial render.
-    expect(cb.hasAttribute("data-lvt-force-update")).toBe(false);
-
-    cb.checked = true;
-
-    // Server sends same tree again — since the attr was stripped from
-    // fromEl, morphdom sees a diff and processes normally. The checkbox
-    // block sees data-lvt-force-update on toEl and force-resets.
-    client.updateDOM(wrapper, tree);
-
-    const cbAfter = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(cbAfter.checked).toBe(false);
-  });
-
-  it("data-lvt-force-update resets checked state even when checkbox is focused", () => {
-    // The checkbox preservation block runs BEFORE the focus guard, so
-    // force-update resets the checked property even on a focused element.
-    // The focus guard then skips the rest of the update (attributes, etc).
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="fc"><span>v1</span><input type="checkbox" data-lvt-force-update class="fc" value="fc"></div>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const cb = wrapper.querySelector<HTMLInputElement>('input.fc')!;
-    cb.checked = true;
-    cb.focus();
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<div data-key="fc"><span>v2</span><input type="checkbox" data-lvt-force-update class="fc" value="fc"></div>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const cbAfter = wrapper.querySelector<HTMLInputElement>('input.fc')!;
-    expect(cbAfter.checked).toBe(false);
-    // Attribute must be stripped even though onElUpdated didn't fire
-    // (focus guard returned false). Eager strip in onBeforeElUpdated
-    // prevents the attribute from getting stuck on focused elements.
-    expect(cbAfter.hasAttribute("data-lvt-force-update")).toBe(false);
-  });
-
   it("preserves datalist when its connected input is focused", () => {
     const initialTree = {
       s: [`<form>`, `</form>`],
@@ -663,30 +499,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
 
     const datalistAfter = wrapper.querySelector('#opts') as HTMLDataListElement;
     expect(datalistAfter.querySelectorAll('option').length).toBe(3);
-  });
-
-  it("data-lvt-force-update overrides datalist preservation while focused", () => {
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="force-opts" data-key="fi">` +
-         `<datalist id="force-opts"><option value="a"><option value="b"></datalist>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const input = wrapper.querySelector('input[list="force-opts"]') as HTMLInputElement;
-    input.focus();
-    expect(document.activeElement).toBe(input);
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="force-opts" data-key="fi">` +
-         `<datalist id="force-opts" data-lvt-force-update><option value="a"><option value="b"><option value="c"></datalist>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const datalist = wrapper.querySelector('#force-opts') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(3);
-    expect(datalist.hasAttribute('data-lvt-force-update')).toBe(false);
   });
 
   it("updates datalist when its connected input is not focused", () => {
@@ -776,28 +588,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(dialog.querySelector('p')!.textContent).toBe("changed");
   });
 
-  it("server closes dialog via data-lvt-force-update", () => {
-    const tree = {
-      s: [`<div>`, `</div>`],
-      0: `<dialog id="srv-close" data-key="srv-close"><p>content</p></dialog>`,
-    };
-    client.updateDOM(wrapper, tree);
-
-    const dialog = wrapper.querySelector('#srv-close') as HTMLDialogElement;
-    dialog.setAttribute('open', '');
-
-    const closeTree = {
-      s: [`<div>`, `</div>`],
-      0: `<dialog id="srv-close" data-lvt-force-update data-key="srv-close"><p>updated</p></dialog>`,
-    };
-    client.updateDOM(wrapper, closeTree);
-
-    const dialogAfter = wrapper.querySelector('#srv-close') as HTMLDialogElement;
-    expect(dialogAfter.hasAttribute('open')).toBe(false);
-    expect(dialogAfter.querySelector('p')!.textContent).toBe("updated");
-    expect(dialogAfter.hasAttribute('data-lvt-force-update')).toBe(false);
-  });
-
   it("updates dialog children while preserving open state", () => {
     const tree = {
       s: [`<div>`, `</div>`],
@@ -854,28 +644,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
 
     const dialogAfter = wrapper.querySelector('#closed-dialog') as HTMLDialogElement;
     expect(dialogAfter.hasAttribute('open')).toBe(false);
-  });
-
-  it("data-lvt-force-update overrides dialog open preservation", () => {
-    const tree = {
-      s: [`<div>`, `</div>`],
-      0: `<dialog id="force-dlg" open data-key="force-dlg"><p>content</p></dialog>`,
-    };
-    client.updateDOM(wrapper, tree);
-
-    const dialog = wrapper.querySelector('#force-dlg') as HTMLDialogElement;
-    expect(dialog.hasAttribute('open')).toBe(true);
-
-    const updateTree = {
-      s: [`<div>`, `</div>`],
-      0: `<dialog id="force-dlg" open data-lvt-force-update data-key="force-dlg"><p>updated</p></dialog>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const dialogAfter = wrapper.querySelector('#force-dlg') as HTMLDialogElement;
-    expect(dialogAfter.hasAttribute('open')).toBe(true);
-    expect(dialogAfter.querySelector('p')!.textContent).toBe("updated");
-    expect(dialogAfter.hasAttribute('data-lvt-force-update')).toBe(false);
   });
 
   it("applies server-sent validation errors inside open dialog", () => {
@@ -973,34 +741,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const after = wrapper.querySelector("details") as HTMLDetailsElement;
     expect(after.open).toBe(true); // stays open
     expect(wrapper.querySelector("a.file")!.className).toBe("file selected");
-  });
-
-  it("details lvt-ignore-attrs: data-lvt-force-update lets the server reassert open state", () => {
-    const initialTree = {
-      s: [
-        `<details lvt-ignore-attrs open data-key="d3"><summary>x</summary>`,
-        `</details>`,
-      ],
-      0: `<span>v1</span>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const details = wrapper.querySelector("details") as HTMLDetailsElement;
-    details.removeAttribute("open"); // user collapses
-    expect(details.open).toBe(false);
-
-    // Server force-updates to reassert open.
-    client.updateDOM(wrapper, {
-      s: [
-        `<details lvt-ignore-attrs open data-lvt-force-update data-key="d3"><summary>x</summary>`,
-        `</details>`,
-      ],
-      0: `<span>v2</span>`,
-    });
-
-    const after = wrapper.querySelector("details") as HTMLDetailsElement;
-    expect(after.open).toBe(true); // server wins under force-update
-    expect(after.hasAttribute("data-lvt-force-update")).toBe(false); // self-clears
   });
 
   it("bare <details> (no lvt-ignore-attrs) keeps default server-wins behaviour", () => {

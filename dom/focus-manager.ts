@@ -147,7 +147,7 @@ export class FocusManager {
 
   /**
    * Give focus back to the element that had it before the morph, such as a
-   * button, unless a hook set focus during the morph.
+   * button, unless a script of the page moved it during the morph.
    */
   private refocus(before: { el: HTMLElement; caret: CaretPosition | null } | null): void {
     if (!before || !this.wrapperElement?.contains(before.el)) return;
@@ -267,10 +267,6 @@ export class FocusManager {
 
   shouldSkipUpdate(el: Element): boolean {
     if (el !== document.activeElement) {
-      return false;
-    }
-
-    if (el.hasAttribute("data-lvt-force-update")) {
       return false;
     }
 

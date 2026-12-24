@@ -208,6 +208,16 @@ describe("TreeRenderer", () => {
     });
   });
 
+  describe("list operations", () => {
+    it.each([
+      ["at the top", { s: ["<p>", "</p>"], 0: "text" }, { 0: [["r", "a"]] }],
+      ["inside a part", { s: ["<p>", "</p>"], 0: { s: ["<b>", "</b>"], 0: "text" } }, { 0: { 0: [["r", "a"]] } }],
+    ])("throws for operations on a slot without a list, %s", (_, page, update) => {
+      renderer.applyUpdate(page as any);
+      expect(() => renderer.applyUpdate(update as any)).toThrow("holds no list");
+    });
+  });
+
   describe("render - values that look like template actions", () => {
     // A value is data, so text such as an .http file's {{host}} or a JSON
     // body's "{{payload}}" renders as sent, whatever its braces.

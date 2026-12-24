@@ -34,9 +34,6 @@ const EXPECTED_ORDER = [
   "lvt-fx:highlight",
   "lvt-fx:animate",
   "lvt-toast-stack",
-  "shadow-root-hydration",
-  "lvt-scroll-away",
-  "lvt-fx:*:on:*",
 ];
 
 beforeEach(() => {
@@ -68,13 +65,13 @@ describe("built-in registration", () => {
     expect(getRegisteredAttributes().filter((h) => h.needsServerChannel)).toEqual([]);
   });
 
-  it("keeps only the descendant walker on the wire-idempotent skip", () => {
-    // Everything else must run on every render: they react to a value changing
+  it("puts none of them on the wire-idempotent skip", () => {
+    // Each must run on every render: they react to a value changing
     // on an element that already exists, which a skip would swallow.
     const skippable = getRegisteredAttributes()
       .filter((h) => resolveCategory(h) === "wire-idempotent")
       .map((h) => h.name);
-    expect(skippable).toEqual(["lvt-fx:*:on:*"]);
+    expect(skippable).toEqual([]);
   });
 
   it("registers no two handlers claiming the same name", () => {

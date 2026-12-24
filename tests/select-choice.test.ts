@@ -47,15 +47,12 @@ describe("the choice of a select, in a full comparison", () => {
     expect(marked()).toEqual(["b"]);
   });
 
-  it("stays when another option changes, and goes back when the server insists", () => {
+  it("stays when another option changes", () => {
     client.updateDOM(wrapper, tree("", "", ""));
     select().value = "b";
     client.updateDOM(wrapper, { 1: " disabled" });
     expect(select().value).toBe("b");
     expect(marked()).toEqual([]);
-    const { s, ...slots } = tree(" selected", "", "");
-    client.updateDOM(wrapper, { s: [s[0].replace("<select>", `<select data-lvt-force-update>`), ...s.slice(1)], ...slots });
-    expect(select().value).toBe("");
   });
 
   it("takes an option that is left when the chosen one goes", () => {

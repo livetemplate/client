@@ -5,13 +5,14 @@
  * render as [object Object] instead of HTML.
  */
 
-import { LiveTemplateClient } from '../livetemplate-client';
+import { TreeRenderer } from '../state/tree-renderer';
+import { createLogger } from '../utils/logger';
 
 describe('Conditional Rendering Debug Tests', () => {
-  let client: LiveTemplateClient;
+  let renderer: TreeRenderer;
 
   beforeEach(() => {
-    client = new LiveTemplateClient();
+    renderer = new TreeRenderer(createLogger({ level: 'silent' }));
   });
 
   test('Simple conditional: false -> true transition', () => {
@@ -29,11 +30,11 @@ describe('Conditional Rendering Debug Tests', () => {
     console.log('Step 1: Apply initial tree (conditional = false)');
     console.log('Initial tree:', JSON.stringify(initialTree, null, 2));
 
-    const result1 = client.applyUpdate(initialTree);
+    const result1 = renderer.applyUpdate(initialTree);
 
     console.log('Result HTML:', result1.html);
     console.log('Result changed:', result1.changed);
-    console.log('Client treeState:', JSON.stringify(client.getTreeState(), null, 2));
+    console.log('Client treeState:', JSON.stringify(renderer.getTreeState(), null, 2));
 
     expect(result1.html).toContain('<h1>Title</h1>');
     expect(result1.html).not.toContain('Message is shown');
@@ -49,11 +50,11 @@ describe('Conditional Rendering Debug Tests', () => {
     console.log('\nStep 2: Apply update (conditional = true)');
     console.log('Update:', JSON.stringify(update, null, 2));
 
-    const result2 = client.applyUpdate(update);
+    const result2 = renderer.applyUpdate(update);
 
     console.log('Result HTML:', result2.html);
     console.log('Result changed:', result2.changed);
-    console.log('Client treeState after update:', JSON.stringify(client.getTreeState(), null, 2));
+    console.log('Client treeState after update:', JSON.stringify(renderer.getTreeState(), null, 2));
 
     // THIS IS THE BUG: The HTML should contain the message, not [object Object]
     console.log('\n=== CHECKING FOR BUG ===');
@@ -88,7 +89,7 @@ describe('Conditional Rendering Debug Tests', () => {
     };
 
     console.log('Step 1: Apply initial tree (has items)');
-    const result1 = client.applyUpdate(initialTree);
+    const result1 = renderer.applyUpdate(initialTree);
     console.log('Result HTML:', result1.html);
 
     expect(result1.html).toContain('First Todo');
@@ -113,10 +114,10 @@ describe('Conditional Rendering Debug Tests', () => {
     console.log('\nStep 2: Apply update (empty results + conditional message)');
     console.log('Update:', JSON.stringify(update, null, 2));
 
-    const result2 = client.applyUpdate(update);
+    const result2 = renderer.applyUpdate(update);
 
     console.log('Result HTML:', result2.html);
-    console.log('Client treeState:', JSON.stringify(client.getTreeState(), null, 2));
+    console.log('Client treeState:', JSON.stringify(renderer.getTreeState(), null, 2));
 
     // THIS IS THE BUG IN Search_Functionality
     console.log('\n=== CHECKING FOR BUG ===');
@@ -152,7 +153,7 @@ describe('Conditional Rendering Debug Tests', () => {
       "s": ["<div>", "</div>"]
     };
 
-    const result = client.applyUpdate(testTree);
+    const result = renderer.applyUpdate(testTree);
     console.log('Output HTML:', result.html);
 
     // Check if the conditional node was processed correctly
@@ -220,13 +221,13 @@ describe('Conditional Rendering Debug Tests', () => {
       console.log('Value:', JSON.stringify(testCase.value, null, 2));
 
       const tree = { "0": testCase.value, "s": ["<div>", "</div>"] };
-      const result = client.applyUpdate(tree);
+      const result = renderer.applyUpdate(tree);
 
       console.log('Result HTML:', result.html);
       console.log('Contains expected:', result.html.includes(testCase.expectedHTML.replace(/<[^>]*>/g, m => m)));
 
-      // Reset client for next test
-      client = new LiveTemplateClient();
+      // A new renderer for next test
+      renderer = new TreeRenderer(createLogger({ level: 'silent' }));
     });
   });
 });

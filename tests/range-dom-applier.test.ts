@@ -18,7 +18,6 @@ interface Fixture {
   container: Element;
   renderer: TreeRenderer;
   applier: RangeDomApplier;
-  hookCalls: Array<{ hook: string; key: string | null }>;
   rangePath: string;
   statics: string[];
   itemState: Map<string, any>;
@@ -53,14 +52,9 @@ function makeFixture(itemCount: number): Fixture {
     itemState.set(it._k, it);
   }
 
-  const hookCalls: Array<{ hook: string; key: string | null }> = [];
   const applier = new RangeDomApplier({
     logger,
-    renderItem: (item, idx, statics, sp) =>
-      renderer.renderRangeItem(item, idx, statics, sp),
-    executeLifecycleHook: (el, hook) => {
-      hookCalls.push({ hook, key: el.getAttribute("data-key") });
-    },
+    renderItem: (item, statics) => renderer.renderRangeItem(item, statics),
     itemLookup: (path, key) => {
       if (path === RANGE_PATH) return itemState.get(key);
       return undefined;
@@ -78,7 +72,6 @@ function makeFixture(itemCount: number): Fixture {
     container,
     renderer,
     applier,
-    hookCalls,
     rangePath: RANGE_PATH,
     statics: ROW_STATICS,
     itemState,
@@ -184,29 +177,6 @@ describe("RangeDomApplier - r (remove)", () => {
     expect(fx.container.querySelector('[data-key="row-2"]')).toBeNull();
   });
 
-  it("fires lvt-destroyed on the row before removal", () => {
-    const fx = makeFixture(3);
-    fx.container.querySelector('[data-key="row-1"]')!.setAttribute(
-      "lvt-destroyed",
-      "/* hook */"
-    );
-    applyOp(fx, makeTargetedOp([["r", "row-1"]]));
-    expect(fx.hookCalls).toEqual([
-      { hook: "lvt-destroyed", key: "row-1" },
-    ]);
-  });
-
-  it("fires lvt-destroyed on descendants too", () => {
-    const fx = makeFixture(3);
-    const row = fx.container.querySelector('[data-key="row-0"]')!;
-    const td = row.querySelector("td")!;
-    td.setAttribute("lvt-destroyed", "/* hook */");
-    applyOp(fx, makeTargetedOp([["r", "row-0"]]));
-    expect(
-      fx.hookCalls.some((c) => c.hook === "lvt-destroyed" && c.key === null)
-    ).toBe(true);
-  });
-
   it("is a no-op when key is missing (logs debug)", () => {
     const fx = makeFixture(3);
     expect(() =>
@@ -231,47 +201,6 @@ describe("RangeDomApplier - u (update)", () => {
     const row = fx.container.querySelector('[data-key="row-1"]')!;
     expect(row.textContent).toContain("updated-value");
     expect(fx.container.querySelectorAll("tr").length).toBe(3);
-  });
-
-  it("fires lvt-destroyed/lvt-mounted when called without morphdomOptions", () => {
-    const fx = makeFixture(3);
-    const oldRow = fx.container.querySelector(
-      '[data-key="row-1"]'
-    ) as Element;
-    oldRow.setAttribute("lvt-destroyed", "/* d */");
-    fx.itemState.set("row-1", {
-      _k: "row-1",
-      "0": "row-1",
-      "1": "v1-updated",
-    });
-    // Override renderItem to return HTML with lvt-mounted on the row.
-    const ctx = (fx.applier as any).ctx;
-    const origRender = ctx.renderItem;
-    ctx.renderItem = () =>
-      '<tr data-key="row-1" lvt-mounted="/* m */"><td>v1-updated</td></tr>';
-    // Reset hookCalls and count manual onNodeAdded notifications.
-    fx.hookCalls.length = 0;
-    let nodeAddedCalls = 0;
-    ctx.onNodeAdded = () => {
-      nodeAddedCalls++;
-    };
-    // Call apply WITHOUT passing morphdomOptions (third arg).
-    applyOp(
-      fx,
-      makeTargetedOp([["u", "row-1", { "1": "v1-updated" }]])
-    );
-    // Restore.
-    ctx.renderItem = origRender;
-    ctx.onNodeAdded = undefined;
-
-    // Both lifecycle hooks fired AND the host was notified about the new node.
-    expect(
-      fx.hookCalls.find((c) => c.hook === "lvt-destroyed")
-    ).toBeDefined();
-    expect(
-      fx.hookCalls.find((c) => c.hook === "lvt-mounted")
-    ).toBeDefined();
-    expect(nodeAddedCalls).toBe(1);
   });
 
   it("morphs the row with childrenOnly:false so root-element attrs are diffed", async () => {
@@ -354,10 +283,10 @@ describe("RangeDomApplier - u (update)", () => {
     const ctx = (fx.applier as any).ctx;
     const origRender = ctx.renderItem;
     let calls = 0;
-    ctx.renderItem = (item: any, idx: number, statics: string[]) => {
+    ctx.renderItem = (item: any, statics: string[]) => {
       calls++;
       if (calls === 2) return "<!--bad-->"; // parses to no element
-      return origRender(item, idx, statics);
+      return origRender(item, statics);
     };
     const items = [
       { _k: "row-a", "0": "row-a", "1": "va" },
@@ -379,10 +308,10 @@ describe("RangeDomApplier - u (update)", () => {
     const ctx = (fx.applier as any).ctx;
     const origRender = ctx.renderItem;
     let calls = 0;
-    ctx.renderItem = (item: any, idx: number, statics: string[]) => {
+    ctx.renderItem = (item: any, statics: string[]) => {
       calls++;
       if (calls === 2) return "<!--bad-->";
-      return origRender(item, idx, statics);
+      return origRender(item, statics);
     };
     const items = [
       { _k: "row-x", "0": "row-x", "1": "vx" },
@@ -513,18 +442,6 @@ describe("RangeDomApplier - i (insert after)", () => {
     expect(rows.length).toBe(4);
     expect(rows[2].getAttribute("data-key")).toBe("row-new");
   });
-
-  it("fires lvt-mounted on the inserted row + descendants", () => {
-    const fx = makeFixture(3);
-    const itemHtml = `<tr data-key="row-new" lvt-mounted="/* */"><td lvt-mounted="/* */">val-new</td></tr>`;
-    const ctx = (fx.applier as any).ctx;
-    ctx.renderItem = () => itemHtml;
-    applyOp(
-      fx,
-      makeTargetedOp([["i", "row-1", { _k: "row-new" }]])
-    );
-    expect(fx.hookCalls.filter((c) => c.hook === "lvt-mounted").length).toBe(2);
-  });
 });
 
 describe("RangeDomApplier - a (append)", () => {
@@ -590,29 +507,10 @@ describe("RangeDomApplier - o (reorder)", () => {
     expect(after).toEqual(["row-2", "row-0", "row-1"]);
   });
 
-  it("fires lvt-destroyed on dropped children (partial newKeyOrder)", () => {
+  it("removes the rows that the new order leaves out", () => {
     const fx = makeFixture(4);
-    // Tag two of the rows with lvt-destroyed so we can assert hooks fire.
-    fx.container
-      .querySelector('[data-key="row-1"]')!
-      .setAttribute("lvt-destroyed", "/* hook1 */");
-    fx.container
-      .querySelector('[data-key="row-3"]')!
-      .setAttribute("lvt-destroyed", "/* hook3 */");
-    fx.hookCalls.length = 0;
-    // newKeyOrder excludes row-1 and row-3 → both should be destroyed.
-    applyOp(
-      fx,
-      makeTargetedOp([["o", ["row-2", "row-0"]]])
-    );
-    const destroyedKeys = fx.hookCalls
-      .filter((c) => c.hook === "lvt-destroyed")
-      .map((c) => c.key)
-      .sort();
-    expect(destroyedKeys).toEqual(["row-1", "row-3"]);
-    const after = Array.from(fx.container.children).map((r) =>
-      r.getAttribute("data-key")
-    );
+    applyOp(fx, makeTargetedOp([["o", ["row-2", "row-0"]]]));
+    const after = Array.from(fx.container.children).map((r) => r.getAttribute("data-key"));
     expect(after).toEqual(["row-2", "row-0"]);
   });
 });
@@ -637,13 +535,10 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     fx.container.insertBefore(local, fx.container.children[2]);
     const item = { _k: "row-new", "0": "row-new", "1": "from-server" };
     fx.itemState.set("row-new", item);
-    fx.hookCalls.length = 0;
     applyOp(fx, makeTargetedOp([["i", "row-1", item]]), {});
     expect(keys(fx)).toEqual(["row-0", "row-1", "row-new", "row-2"]);
     expect(fx.container.children[2]).toBe(local);
     expect(local.textContent).toBe("from-server");
-    // An adopted row was not added, so it gets no lvt-mounted.
-    expect(fx.hookCalls.filter((c) => c.hook === "lvt-mounted")).toEqual([]);
   });
 
   it("i: moves an existing row that is out of place", () => {

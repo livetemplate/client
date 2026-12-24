@@ -79,17 +79,6 @@ describe("lvt-guard", () => {
     expect(wrapper.querySelector("b")!.textContent).toBe("two");
   });
 
-  it("data-lvt-force-update on the server's element skips the guard", () => {
-    client.updateDOM(wrapper, {
-      s: [`<p lvt-guard`, `><b>`, `</b></p>`],
-      0: "",
-      1: "one",
-    });
-    wrapper.addEventListener("lvt:before-update", (e) => e.preventDefault());
-    client.updateDOM(wrapper, { 0: " data-lvt-force-update", 1: "two" });
-    expect(wrapper.querySelector("b")!.textContent).toBe("two");
-  });
-
   it("guards by the live element: the render that drops the attribute is still asked", () => {
     client.updateDOM(wrapper, {
       s: [`<p`, `><b>`, `</b></p>`],

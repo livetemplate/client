@@ -57,7 +57,6 @@ const REAL_CORPUS = [
   "lvt-on:click",
   "lvt-on:click-away",
   "lvt-on:window:keydown",
-  "lvt-scroll-away",
   "lvt-scroll-sentinel",
   "lvt-upload",
   "lvt-upload-with",
@@ -138,12 +137,12 @@ describe("attribute census", () => {
   });
 
   it("warns for an lvt-fx: effect nothing implements", () => {
-    // The server reports lvt-fx:highlight:on:click as lvt-fx:highlight (it
-    // collapses at ":on:"), so a real effect is claimed by its own handler and
-    // an invented one is not — the namespace is deliberately not a prefix claim.
-    reportUnclaimedAttributes(["lvt-fx:highlight", "lvt-fx:bogus"], instanceHandlers);
-    expect(warnings()).toHaveLength(1);
+    // The namespace is deliberately not a prefix claim. An effect takes no
+    // trigger, so the server reports a name with one whole.
+    reportUnclaimedAttributes(["lvt-fx:highlight", "lvt-fx:bogus", "lvt-fx:highlight:on:click"], instanceHandlers);
+    expect(warnings()).toHaveLength(2);
     expect(warnings()[0]).toContain("lvt-fx:bogus");
+    expect(warnings()[1]).toContain("lvt-fx:highlight:on:click");
   });
 
   it("warns for dead attributes still present in real templates", () => {
@@ -155,11 +154,6 @@ describe("attribute census", () => {
     const names = [7, null, "lvt-x:bad"] as unknown as string[];
     expect(() => reportUnclaimedAttributes(names, instanceHandlers)).not.toThrow();
     expect(warnings()).toHaveLength(1);
-  });
-
-  it("claims the lifecycle hooks", () => {
-    reportUnclaimedAttributes(["lvt-mounted", "lvt-updated", "lvt-destroyed"], instanceHandlers);
-    expect(warnings()).toEqual([]);
   });
 
   it("warns for each of prereview's names when its bundle is not loaded", () => {

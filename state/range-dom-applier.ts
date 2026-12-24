@@ -32,23 +32,14 @@ function isBlank(n: Node): boolean {
   return n.nodeType !== Node.TEXT_NODE || n.nodeValue!.trim() === "";
 }
 
-type RenderItemFn = (
-  item: any,
-  itemIdx: number,
-  statics: string[],
-  statePath?: string
-) => string;
-
-type LifecycleHookFn = (el: Element, hookName: string) => void;
 type NodeAddedFn = (el: Element) => void;
 type ItemLookupFn = (rangePath: string, key: string) => any;
 
 export interface RangeDomApplierContext {
   logger: Logger;
-  renderItem: RenderItemFn;
+  renderItem: (item: any, statics: string[]) => string;
   /** The HTML of one slot of an item, for rows that end with a slot. */
   renderSlot?: (item: any, slot: number) => string;
-  executeLifecycleHook: LifecycleHookFn;
   /**
    * Look up the current item state for the given range path + key, as the op
    * has it (not decoded). Used by
@@ -149,17 +140,7 @@ export class RangeDomApplier {
       return no("y3", "no statics");
     }
 
-    const allStatics: string[][] = [rangeStructure.s];
-    if (rangeStructure.sm && typeof rangeStructure.sm === "object") {
-      for (const sm of Object.values(rangeStructure.sm)) {
-        if (Array.isArray(sm)) {
-          allStatics.push(sm as string[]);
-        }
-      }
-    }
-
-    const keyOnRow = allStatics.every((arr) => this.firstTagHasKey(arr));
-    if (!keyOnRow) {
+    if (!this.firstTagHasKey(rangeStructure.s)) {
       return no("y4", "no data-key attribute on the row itself");
     }
 
@@ -174,7 +155,7 @@ export class RangeDomApplier {
     if (new Set(keys).size !== onPage.size) {
       return no("y9", "two keys are one on the page");
     }
-    const slots = Math.max(...allStatics.map((s) => s.length)) - 1;
+    const slots = rangeStructure.s.length - 1;
     const end = rowEnd(rangeStructure.s);
     for (const [i, item] of items.entries()) {
       if (end && (i === 0 || !end.fixed) && end(this.slotOf(item)).includes("<")) {
@@ -189,9 +170,9 @@ export class RangeDomApplier {
       keys.length > 0
         ? this.findRows(wrapper, keys, sent[0], alone, rangeStructure, listsWith) ??
           (alone
-            ? this.changedByPage(wrapper, keys, rangeStructure, rangePath)
+            ? this.changedByPage(wrapper, keys, rangeStructure)
             : undefined)
-        : this.emptiedRange(wrapper, rangePath, rangeStructure);
+        : this.emptiedRange(wrapper, rangePath);
     if (!range) return no("y6", "rows not found in DOM for certain");
     const { container } = range;
 
@@ -291,8 +272,7 @@ export class RangeDomApplier {
   private changedByPage(
     wrapper: Element,
     keys: string[],
-    { d: items, s: statics }: any,
-    rangePath: string
+    { d: items, s: statics }: any
   ): LiveRange | undefined {
     const known = new Set<string | null>(keys);
     let container: Element | null = null;
@@ -304,19 +284,15 @@ export class RangeDomApplier {
     if (!container || container === wrapper) return undefined;
     const range = this.childrenAsRows(container);
     // Without a key on every child, a row must be one element for certain.
-    return range && this.renderAndParse(range, items[0], 0, statics, rangePath)
+    return range && this.renderAndParse(range, items[0], statics)
       ? range
       : undefined;
   }
 
   /** An empty list whose last row an earlier in-place update removed. */
-  private emptiedRange(
-    wrapper: Element,
-    rangePath: string,
-    rangeStructure: any
-  ): LiveRange | undefined {
+  private emptiedRange(wrapper: Element, rangePath: string): LiveRange | undefined {
     const container = this.emptied.get(rangePath);
-    return container && wrapper.contains(container) && !rangeStructure.else
+    return container && wrapper.contains(container)
       ? this.childrenAsRows(container)
       : undefined;
   }
@@ -503,7 +479,7 @@ export class RangeDomApplier {
         if (alone) this.emptied.set(rangePath, container);
       }
     }
-    return planFrames(wrapper, newWrapper, frames, morphdomOptions);
+    return planFrames(newWrapper, frames, morphdomOptions);
   }
 
   // --- per-op implementations -----------------------------------------------
@@ -523,7 +499,6 @@ export class RangeDomApplier {
       range.before = range.rows[0].previousSibling;
     }
     for (const row of gone) {
-      this.fireHookOnSubtree(row, "lvt-destroyed");
       range.gapBefore.add(row.nextElementSibling);
       row.remove();
     }
@@ -541,7 +516,7 @@ export class RangeDomApplier {
     const item = this.ctx.itemLookup(rangePath, key);
     if (!row || !item) return false;
     const i = range.rows.indexOf(row);
-    const newRow = this.renderAndParse(range, item, i, statics, rangePath);
+    const newRow = this.renderAndParse(range, item, statics);
     if (!newRow) return false;
     range.gapBefore.add(row.nextElementSibling); // the slot at its end can change
     const morphed = this.morphRow(row, newRow, morphdomOptions);
@@ -569,15 +544,10 @@ export class RangeDomApplier {
       );
     } else {
       // No morphdom options provided — fall back to wholesale replacement.
-      // morphdom's onNodeAdded / onBeforeNodeDiscarded callbacks would
-      // normally fire lvt-mounted/lvt-destroyed hooks for us; here we have
-      // to fire them manually on both sides AND notify the host so its
-      // nodesAddedThisRender counter sees the new subtree (otherwise the
-      // post-render directive scans would skip wiring listeners on it).
-      this.fireHookOnSubtree(row, "lvt-destroyed");
+      // Notify the host, so its nodesAddedThisRender counter sees the new
+      // subtree (otherwise the post-render directive scans would skip it).
       row.replaceWith(newRow);
       this.ctx.onNodeAdded?.(newRow);
-      this.fireHookOnSubtree(newRow, "lvt-mounted");
       return newRow;
     }
   }
@@ -586,8 +556,7 @@ export class RangeDomApplier {
    * Render N items and place them, in order, after a row, or as the range's
    * first or last rows. Every item is rendered before the live DOM changes: on
    * a failed render no mutation happens and the caller falls back to a full
-   * rebuild — this avoids `lvt-mounted` firing on items that morphdom is then
-   * about to re-add (which would double-fire the hook).
+   * rebuild.
    *
    * A page may make a row before the server confirms it (an editor adds the
    * line on Enter, a list adds the item on submit). When an item's key already
@@ -599,17 +568,15 @@ export class RangeDomApplier {
     range: LiveRange,
     items: any | any[],
     after: Element | "first" | "last",
-    { statics, rangePath }: TargetedRangeOp,
+    { statics }: TargetedRangeOp,
     placeholder: Element | undefined,
     morphdomOptions?: any
   ): boolean {
     const { rows } = range;
     const list = Array.isArray(items) ? items : [items];
-    const baseIdx =
-      after === "first" ? 0 : after === "last" ? rows.length : rows.indexOf(after) + 1;
     const rendered: Element[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const newRow = this.renderAndParse(range, list[i], baseIdx + i, statics, rangePath);
+    for (const item of list) {
+      const newRow = this.renderAndParse(range, item, statics);
       if (!newRow) return false;
       rendered.push(newRow);
     }
@@ -647,7 +614,6 @@ export class RangeDomApplier {
         }
       } else {
         this.ctx.onNodeAdded?.(rendered[i]);
-        this.fireHookOnSubtree(rendered[i], "lvt-mounted");
       }
     }
     return true;
@@ -712,7 +678,7 @@ export class RangeDomApplier {
 
   /**
    * Put the rows in the order of `newKeyOrder`. The server sends every key. A
-   * row whose key is missing is removed, with its `lvt-destroyed` hooks.
+   * row whose key is missing is removed.
    */
   private applyReorder(range: LiveRange, newKeyOrder: string[]): boolean {
     if (!Array.isArray(newKeyOrder)) return false;
@@ -842,12 +808,9 @@ export class RangeDomApplier {
   private renderAndParse(
     { container }: LiveRange,
     item: any,
-    itemIdx: number,
-    statics: string[],
-    rangePath: string
+    statics: string[]
   ): Element | null {
-    const html = this.ctx.renderItem(item, itemIdx, statics, rangePath);
-    return this.parseSingleRow(html, container);
+    return this.parseSingleRow(this.ctx.renderItem(item, statics), container);
   }
 
   /**
@@ -899,15 +862,5 @@ export class RangeDomApplier {
     if (!node || typeof node !== "object" || Array.isArray(node)) return false;
     if (Array.isArray(node.d) && Array.isArray(node.s)) return true;
     return Object.entries(node).some(([key, v]) => !key.startsWith("_") && this.hasRange(v));
-  }
-
-  private fireHookOnSubtree(root: Element, hookName: string): void {
-    if (root.hasAttribute(hookName)) {
-      this.ctx.executeLifecycleHook(root, hookName);
-    }
-    const descendants = root.querySelectorAll(`[${hookName}]`);
-    descendants.forEach((el) =>
-      this.ctx.executeLifecycleHook(el, hookName)
-    );
   }
 }

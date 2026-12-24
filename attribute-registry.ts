@@ -28,8 +28,7 @@
  * `attribute` is authoritative: it is a plain name, the framework owns the
  * scan, and comparing it against the server's attribute census is a string
  * match. A low-level handler's `selectors` is NOT authoritative — it is
- * author-supplied prose that the loop never reads, and two built-ins
- * (`setupFxDOMEventTriggers`, the `lvt-el:` delegator) legitimately scan
+ * author-supplied prose that the loop never reads, and a handler can scan
  * `querySelectorAll("*")` and so claim no attribute at all. Low-level handlers
  * are therefore excluded from the attribute-census comparison that Phase 3
  * ships, and from the duplicate-registration warning below.
@@ -378,9 +377,8 @@ function handlerName(h: AttributeHandler): string {
  * claims nothing checkable.
  *
  * Never `selectors`: that field is descriptive (the loop dispatches by calling
- * `setup()` and never reads it), and two built-ins legitimately scan
- * `querySelectorAll("*")`, so keying the warning on it would make the registry
- * warn about its own core handlers on every page load.
+ * `setup()` and never reads it), and two handlers can both scan
+ * `querySelectorAll("*")` with no clash.
  */
 function claimKey(h: AttributeHandler): string | null {
   if (isDeclarative(h)) return h.attribute.toLowerCase();

@@ -203,8 +203,7 @@ function reapplyOverlay(fromEl: Element, toEl: Element): void {
  * This is a separate record from the overlay above because the rules differ:
  *
  *   - The overlay retires an entry when the server agrees with it. A hold never retires on its
- *     own: it lasts until `releaseAttr`, whatever the server renders in between (including a
- *     `data-lvt-force-update` render).
+ *     own: it lasts until `releaseAttr`, whatever the server renders in between.
  *   - The overlay never restores anything. A hold remembers the value the server last rendered
  *     and `releaseAttr` puts it back, so a `disabled` the server emitted mid-request is not lost.
  *

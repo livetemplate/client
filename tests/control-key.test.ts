@@ -195,8 +195,6 @@ describe("typed values survive an insert", () => {
       expect(note.value).toBe("ab");
       expect(note.defaultValue).toBe("a");
     }
-    client.updateDOM(wrapper, { 0: `c4" data-lvt-force-update="` });
-    expect(note.value).toBe("a");
   });
 
   it("takes the server's value for a hidden input, as before", () => {
@@ -219,17 +217,6 @@ describe("typed values survive an insert", () => {
     field("email").value = "typed";
     client.updateDOM(wrapper, { 0: { s: [`<p>warn</p>`] }, 1: "new@example.com" });
     expect(field("email").value).toBe("new@example.com");
-  });
-
-  it("lets data-lvt-force-update win on a moved field", () => {
-    client.updateDOM(wrapper, {
-      s: [`<form>\n`, `<label><input name="email"`, `></label></form>`],
-      0: "",
-      1: "",
-    });
-    field("email").value = "typed";
-    client.updateDOM(wrapper, { 0: { s: [`<p>warn</p>`] }, 1: ` data-lvt-force-update` });
-    expect(field("email").value).toBe("");
   });
 
   it("pairs repeated names by position, as before", () => {

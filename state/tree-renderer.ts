@@ -37,11 +37,6 @@ export interface KeyedList {
 
 export type ListsWith = (sentKey: string, tag: string) => KeyedList[];
 
-interface RangeStateEntry {
-  items: any[];
-  statics: any[];
-}
-
 /**
  * Deep clone an object. Uses structuredClone if available (Node 17+, modern browsers),
  * falls back to JSON.parse/stringify for older environments.
@@ -199,6 +194,11 @@ function shouldFullReplace(existing: any, update: any): boolean {
   return false;
 }
 
+/** The server sent changes of a list that the client does not have. */
+function noList(path: string): Error {
+  return new Error(`list operations for slot ${path}, which holds no list`);
+}
+
 /** The paths of the changed lists in the parts of a slot, but not in a row. */
 function listsIn(node: any, path: string): string[] {
   if (isDiffOps(node)) return [path];
@@ -213,8 +213,6 @@ function listsIn(node: any, path: string): string[] {
  */
 export class TreeRenderer {
   private treeState: TreeNode = {};
-  private rangeState: Record<string, RangeStateEntry> = {};
-  private rangeIdKeys: Record<string, string> = {};
 
   constructor(private readonly logger: Logger) {}
 
@@ -250,19 +248,14 @@ export class TreeRenderer {
               idKey: existing.m?.idKey,
               range: existing,
             });
-            // With its last row gone the range shows its {{else}}, if it has
-            // one. Without a placeholder the caller renders the whole page.
-            if (existing.d.length > 0 || !existing["else"]) {
-              placeholders.set(key, this.rangePlaceholder(key, rowTag, existing));
-            }
+            placeholders.set(key, this.rangePlaceholder(key, rowTag, existing));
           } else {
             // Apply differential operations to a clone (defensive, fallback path)
             this.treeState[key] = deepClone(existing);
             this.applyDifferentialOpsToRange(this.treeState[key], value, key);
           }
         } else {
-          // No existing range, store operations directly (will use rangeState later)
-          this.treeState[key] = value;
+          throw noList(key);
         }
         changed = true;
       } else {
@@ -281,7 +274,6 @@ export class TreeRenderer {
 
     const html = this.reconstructFromTree(
       this.treeState,
-      "",
       placeholders.size > 0 ? placeholders : undefined
     );
     const result: UpdateResult = { html, changed, lists };
@@ -314,9 +306,6 @@ export class TreeRenderer {
       if (!isRangeNode(range)) continue;
       const rowTag = leadingTag(String(range.s[0]));
       const alone = slotFillsParent(this.treeState.s ?? [], Number(key));
-      // A list that now shows its {{else}} has no rows to update.
-      const removed = range.else ? value.filter((op) => op[0] === "r").length : -1;
-      if (removed === value.length && removed >= range.d.length) continue;
       const { ok, rule, reason } =
         rowTag === undefined
           ? { ok: false, rule: "y3", reason: "" }
@@ -350,7 +339,6 @@ export class TreeRenderer {
         }
         return;
       }
-      if (node.d.length === 0) visit(node.else);
       const isTag = leadingTag(String(node.s[0]))?.toLowerCase() === tag;
       for (const item of node.d) {
         if (isTag && rangeItemKey(item, node.m?.idKey) === key) {
@@ -365,16 +353,10 @@ export class TreeRenderer {
 
   reset(): void {
     this.treeState = {};
-    this.rangeState = {};
-    this.rangeIdKeys = {};
   }
 
   getTreeState(): TreeNode {
     return { ...this.treeState };
-  }
-
-  getStaticStructure(): string[] | null {
-    return this.treeState.s || null;
   }
 
   /**
@@ -384,7 +366,7 @@ export class TreeRenderer {
    * authoritative, so a full rebuild + morphdom pass restores consistency.
    */
   renderState(): string {
-    return this.reconstructFromTree(this.treeState, "");
+    return this.reconstructFromTree(this.treeState);
   }
 
   private deepMergeTreeNodes(
@@ -461,6 +443,7 @@ export class TreeRenderer {
       ) {
         merged[key] = this.deepMergeTreeNodes(merged[key], value, fieldPath);
       } else {
+        if (isDifferentialOps) throw noList(fieldPath);
         merged[key] = value;
       }
     }
@@ -494,24 +477,8 @@ export class TreeRenderer {
 
     const currentItems = rangeStructure.d;
 
-    // Ensure rangeState is synchronized
-    if (!this.rangeState[statePath]) {
-      this.rangeState[statePath] = {
-        items: currentItems,
-        statics: rangeStructure.s,
-      };
-    }
-    // Also check for idKey metadata
-    if (
-      rangeStructure.m &&
-      typeof rangeStructure.m === "object" &&
-      typeof rangeStructure.m.idKey === "string"
-    ) {
-      this.rangeIdKeys[statePath] = rangeStructure.m.idKey;
-    }
-
     this.logger.debug(
-      `[applyDiffOpsToRange] path=${statePath}, idKey=${this.rangeIdKeys[statePath]}, items=${currentItems.length}, ops=${operations.length}`
+      `[applyDiffOpsToRange] path=${statePath}, idKey=${rangeStructure.m?.idKey}, items=${currentItems.length}, ops=${operations.length}`
     );
 
     for (const operation of operations) {
@@ -524,7 +491,7 @@ export class TreeRenderer {
       switch (opType) {
         case "r": {
           const key = operation[1];
-          const removeIndex = indexOfItemKey(currentItems, key, this.rangeIdKeys[statePath]);
+          const removeIndex = indexOfItemKey(currentItems, key, rangeStructure.m?.idKey);
           this.logger.debug(
             `[applyDiffOpsToRange] Remove: key=${key}, index=${removeIndex}, total=${currentItems.length}`
           );
@@ -537,7 +504,7 @@ export class TreeRenderer {
           break;
         }
         case "u": {
-          const updateIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
+          const updateIndex = indexOfItemKey(currentItems, operation[1], rangeStructure.m?.idKey);
           const changes = operation[2];
           if (updateIndex >= 0 && changes) {
             currentItems[updateIndex] = this.mergeRangeItem(
@@ -560,13 +527,6 @@ export class TreeRenderer {
           if (operation[3]?.idKey) {
             rangeStructure.m = operation[3];
           }
-          if (
-            operation[3] &&
-            typeof operation[3] === "object" &&
-            operation[3].idKey
-          ) {
-            this.rangeIdKeys[statePath] = operation[3].idKey;
-          }
           break;
         }
         case "p": {
@@ -580,7 +540,7 @@ export class TreeRenderer {
           break;
         }
         case "i": {
-          const targetIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
+          const targetIndex = indexOfItemKey(currentItems, operation[1], rangeStructure.m?.idKey);
           if (targetIndex >= 0) {
             const itemsToInsert = Array.isArray(operation[2])
               ? operation[2]
@@ -594,7 +554,7 @@ export class TreeRenderer {
           const reorderedItems: any[] = [];
           const itemsByKey = new Map<string, any>();
 
-          rangeItemKeys(currentItems, this.rangeIdKeys[statePath]).forEach((itemKey, i) => {
+          rangeItemKeys(currentItems, rangeStructure.m?.idKey).forEach((itemKey, i) => {
             if (itemKey !== undefined) itemsByKey.set(itemKey, currentItems[i]);
           });
 
@@ -613,400 +573,48 @@ export class TreeRenderer {
           break;
       }
     }
-
-    // Update rangeState to reflect the changes
-    this.rangeState[statePath] = {
-      items: currentItems,
-      statics: rangeStructure.s,
-    };
   }
 
-  private reconstructFromTree(
-    node: TreeNode,
-    statePath: string,
-    placeholders?: Map<string, string>
-  ): string {
-    if (node.s && Array.isArray(node.s)) {
-      let html = "";
-
-      for (let i = 0; i < node.s.length; i++) {
-        const staticSegment = node.s[i];
-        html += staticSegment;
-
-        if (i < node.s.length - 1) {
-          const dynamicKey = i.toString();
-          if (node[dynamicKey] !== undefined) {
-            const newStatePath = statePath
-              ? `${statePath}.${dynamicKey}`
-              : dynamicKey;
-
-            const placeholder = placeholders?.get(newStatePath);
-            if (placeholder !== undefined) {
-              html += placeholder;
-              continue;
-            }
-
-            html += this.renderValue(
-              node[dynamicKey],
-              dynamicKey,
-              newStatePath
-            );
-          }
-        }
-      }
-
-      html = html.replace(/<root>/g, "").replace(/<\/root>/g, "");
-      return html;
+  /** The HTML of a node. A slot with a placeholder gets this in place of its value. */
+  private reconstructFromTree(node: TreeNode, placeholders?: Map<string, string>): string {
+    const statics = node.s;
+    if (!Array.isArray(statics)) return this.renderValue(node);
+    let html = statics[0] ?? "";
+    for (let i = 0; i < statics.length - 1; i++) {
+      html += placeholders?.get(String(i)) ?? this.renderValue(node[i]);
+      html += statics[i + 1];
     }
-
-    return this.renderValue(node, "", statePath);
+    return html;
   }
 
-  private renderValue(
-    value: any,
-    fieldKey?: string,
-    statePath?: string
-  ): string {
-    if (value === null || value === undefined) {
-      return "";
+  private renderValue(value: any): string {
+    if (value === null || value === undefined) return "";
+    if (typeof value !== "object") return String(value);
+    if (Array.isArray(value.s)) {
+      return Array.isArray(value.d)
+        ? value.d.map((item: any) => this.renderRangeItem(item, value.s)).join("")
+        : this.reconstructFromTree(value);
     }
-
-    if (typeof value === "object" && !Array.isArray(value)) {
-      if (
-        value.d &&
-        Array.isArray(value.d) &&
-        value.s &&
-        Array.isArray(value.s)
-      ) {
-        const stateKey = statePath || fieldKey || "";
-        if (stateKey) {
-          this.rangeState[stateKey] = {
-            items: value.d,
-            statics: value.s,
-          };
-          if (
-            value.m &&
-            typeof value.m === "object" &&
-            typeof value.m.idKey === "string"
-          ) {
-            this.rangeIdKeys[stateKey] = value.m.idKey;
-          }
-        }
-        return this.renderRangeStructure(value, fieldKey, statePath);
-      }
-
-      if ("s" in value && Array.isArray((value as TreeNode).s)) {
-        return this.reconstructFromTree(value as TreeNode, statePath || "");
-      }
-
-      // Handle objects with only numeric keys (dynamics without statics)
-      // This occurs when server sends partial updates for nested TreeNodes
-      const keys = Object.keys(value);
-      const numericKeys = keys.filter((k) => /^\d+$/.test(k)).sort((a, b) => parseInt(a) - parseInt(b));
-      if (numericKeys.length > 0 && numericKeys.length === keys.length) {
-        // All keys are numeric - render each dynamic value in order
-        return numericKeys
-          .map((k) => {
-            const itemStatePath = statePath ? `${statePath}.${k}` : k;
-            return this.renderValue((value as Record<string, unknown>)[k], k, itemStatePath);
-          })
-          .join("");
-      }
-    }
-
-    if (Array.isArray(value)) {
-      if (
-        value.length > 0 &&
-        Array.isArray(value[0]) &&
-        typeof value[0][0] === "string"
-      ) {
-        return this.applyDifferentialOperations(value, statePath);
-      }
-
-      return value
-        .map((item, idx) => {
-          const itemKey = idx.toString();
-          const itemStatePath = statePath ? `${statePath}.${itemKey}` : itemKey;
-          if (typeof item === "object" && item && (item as TreeNode).s) {
-            return this.reconstructFromTree(item as TreeNode, itemStatePath);
-          }
-          return this.renderValue(item, itemKey, itemStatePath);
-        })
-        .join("");
-    }
-
-    if (typeof value === "object") {
-      // Plain data objects (without tree structure) are state values that shouldn't be rendered.
-      // This happens when state contains objects like EditingItem that are used by server-side
-      // templates but aren't meant to be rendered directly in the DOM.
-      // Skip them silently instead of converting to "[object Object]".
-      this.logger.debug(
-        "Skipping plain object value (not a tree node) - this is normal for state-only data"
-      );
-      return "";
-    }
-
-    return String(value);
-  }
-
-  private renderRangeStructure(
-    rangeNode: any,
-    fieldKey?: string,
-    statePath?: string
-  ): string {
-    const { d: dynamics, s: statics } = rangeNode;
-
-    if (!dynamics || !Array.isArray(dynamics)) {
-      return "";
-    }
-
-    if (dynamics.length === 0) {
-      if (rangeNode["else"]) {
-        const elseKey = "else";
-        const elseStatePath = statePath ? `${statePath}.else` : "else";
-        return this.renderValue(rangeNode["else"], elseKey, elseStatePath);
-      }
-      return "";
-    }
-
-    if (statics && Array.isArray(statics)) {
-      return dynamics
-        .map((item: any, itemIdx: number) =>
-          this.renderRangeItem(item, itemIdx, statics, statePath)
-        )
-        .join("");
-    }
-
-    return dynamics
-      .map((item: any, idx: number) => {
-        const itemKey = idx.toString();
-        const itemStatePath = statePath ? `${statePath}.${itemKey}` : itemKey;
-        return this.renderValue(item, itemKey, itemStatePath);
-      })
-      .join("");
+    this.logger.debug("Skipping a value that is no part of the page", value);
+    return "";
   }
 
   /**
-   * Renders a single range item to HTML by interleaving its dynamic slots
-   * with the range's statics.
-   *
-   * Used by `renderRangeStructure` and `renderItemsWithStatics` for full
-   * range rendering, and by `range-dom-applier` to render a single new
-   * or updated item for targeted DOM mutations.
+   * The HTML of one row: its slots between the statics of the list. The
+   * `range-dom-applier` uses it too, for a new or a changed row.
    */
-  renderRangeItem(
-    item: any,
-    itemIdx: number,
-    statics: string[],
-    statePath?: string
-  ): string {
+  renderRangeItem(item: any, statics: string[]): string {
     let html = statics[0] ?? "";
-
     for (let i = 0; i < statics.length - 1; i++) {
-      const value = item[i];
-      if (value !== null && typeof value === "object") {
-        // Only a nested node needs its path, and building one costs time.
-        const path = statePath ? `${statePath}.${itemIdx}.${i}` : `${itemIdx}.${i}`;
-        html += this.renderValue(value, String(i), path);
-      } else {
-        html += this.renderValue(value);
-      }
+      html += this.renderValue(item[i]);
       html += statics[i + 1];
     }
-
     return html;
   }
 
   /** The HTML of one slot of a range item. */
   renderSlot(item: any, slot: number): string {
     return this.renderValue(item[slot]);
-  }
-
-  private applyDifferentialOperations(
-    operations: any[],
-    statePath?: string
-  ): string {
-    if (!statePath || !this.rangeState[statePath]) {
-      return "";
-    }
-
-    const rangeData = this.rangeState[statePath];
-    const currentItems = [...rangeData.items];
-    const statics = rangeData.statics;
-
-    for (const operation of operations) {
-      if (!Array.isArray(operation) || operation.length < 2) {
-        continue;
-      }
-
-      const opType = operation[0];
-
-      switch (opType) {
-        case "r": {
-          const removeIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
-          if (removeIndex >= 0) {
-            currentItems.splice(removeIndex, 1);
-          }
-          break;
-        }
-        case "u": {
-          const updateIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
-          const changes = operation[2];
-          if (updateIndex >= 0 && changes) {
-            currentItems[updateIndex] = this.mergeRangeItem(
-              currentItems[updateIndex],
-              changes,
-              statePath || ""
-            );
-          }
-          break;
-        }
-        case "a": {
-          this.addItemsToRange(
-            currentItems,
-            operation[1],
-            operation[2],
-            rangeData,
-            false
-          );
-          if (
-            operation[3] &&
-            typeof operation[3] === "object" &&
-            operation[3].idKey
-          ) {
-            this.rangeIdKeys[statePath] = operation[3].idKey;
-          }
-          break;
-        }
-        case "p": {
-          this.addItemsToRange(
-            currentItems,
-            operation[1],
-            operation[2],
-            rangeData,
-            true
-          );
-          break;
-        }
-        case "i": {
-          const targetIndex = indexOfItemKey(currentItems, operation[1], this.rangeIdKeys[statePath]);
-          if (targetIndex >= 0) {
-            const itemsToInsert = Array.isArray(operation[2])
-              ? operation[2]
-              : [operation[2]];
-            currentItems.splice(targetIndex + 1, 0, ...itemsToInsert);
-          }
-          break;
-        }
-        case "o": {
-          const newOrder = operation[1] as string[];
-          const reorderedItems: any[] = [];
-          const itemsByKey = new Map<string, any>();
-
-          rangeItemKeys(currentItems, this.rangeIdKeys[statePath]).forEach((itemKey, i) => {
-            if (itemKey !== undefined) itemsByKey.set(itemKey, currentItems[i]);
-          });
-
-          for (const orderedKey of newOrder) {
-            const item = itemsByKey.get(orderedKey);
-            if (item) {
-              reorderedItems.push(item);
-            }
-          }
-
-          currentItems.length = 0;
-          currentItems.push(...reorderedItems);
-          break;
-        }
-        default:
-          break;
-      }
-    }
-
-    this.rangeState[statePath] = {
-      items: currentItems,
-      statics: rangeData.statics,
-    };
-
-    this.treeState[statePath] = {
-      d: currentItems,
-      s: rangeData.statics,
-    };
-
-    const rangeStructure = this.getCurrentRangeStructure(statePath);
-    if (rangeStructure && rangeStructure.s) {
-      return this.renderItemsWithStatics(
-        currentItems,
-        rangeStructure.s,
-        statePath
-      );
-    }
-
-    return currentItems.map((item) => this.renderValue(item)).join("");
-  }
-
-  private getCurrentRangeStructure(stateKey: string): any {
-    if (this.rangeState[stateKey]) {
-      return {
-        d: this.rangeState[stateKey].items,
-        s: this.rangeState[stateKey].statics,
-      };
-    }
-
-    const fieldValue = this.treeState[stateKey];
-    if (
-      fieldValue &&
-      typeof fieldValue === "object" &&
-      (fieldValue as TreeNode).s
-    ) {
-      return fieldValue;
-    }
-
-    return null;
-  }
-
-  private renderItemsWithStatics(
-    items: any[],
-    statics: string[],
-    statePath?: string
-  ): string {
-    const result = items
-      .map((item: any, itemIdx: number) =>
-        this.renderRangeItem(item, itemIdx, statics, statePath)
-      )
-      .join("");
-
-    if (this.logger.isDebugEnabled()) {
-      this.logger.debug("[renderItemsWithStatics] statics:", statics);
-      this.logger.debug("[renderItemsWithStatics] items count:", items.length);
-      this.logger.debug(
-        "[renderItemsWithStatics] result snippet:",
-        result.substring(0, 200)
-      );
-    }
-
-    return result;
-  }
-
-  private addItemsToRange(
-    currentItems: any[],
-    items: any,
-    statics: any[] | undefined,
-    rangeData: RangeStateEntry,
-    prepend: boolean
-  ): void {
-    if (statics) {
-      rangeData.statics = statics;
-    }
-
-    if (!items) return;
-
-    const itemsArray = Array.isArray(items) ? items : [items];
-    if (prepend) {
-      currentItems.unshift(...itemsArray);
-    } else {
-      currentItems.push(...itemsArray);
-    }
   }
 
   /**

@@ -1,6 +1,6 @@
 /**
  * Action-name comparison for scoped triggers
- * (`lvt-el:{method}:on:{action}:{lifecycle}`, `lvt-fx:{effect}:on:{action}:{lifecycle}`).
+ * (`lvt-el:{method}:on:{action}:{lifecycle}`).
  *
  * The action in a scoped trigger is part of an attribute name, and the HTML
  * parser lowercases attribute names: `on:saveDraft:pending` reaches the client

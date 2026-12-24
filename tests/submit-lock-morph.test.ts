@@ -106,16 +106,6 @@ describe("submit lock survives morphdom", () => {
       expect(titleInput().disabled).toBe(true);
       expect(button().disabled).toBe(false);
     });
-
-    it("holds the lock against a data-lvt-force-update render", () => {
-      new FormDisabler().disable(wrapper);
-      const forced = statics();
-      forced[0] = forced[0].replace(`<input name="title"`, `<input name="title" data-lvt-force-update`);
-
-      client.updateDOM(wrapper, { s: forced, 0: "b" });
-
-      expect(titleInput().disabled).toBe(true);
-    });
   });
 
   describe("FormLifecycleManager", () => {

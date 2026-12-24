@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`lvt:updated` also comes after an HTTP answer, and says why.** Before, it came only after a message of the WebSocket. Now it also comes after an action, an upload or a failed request over HTTP. `detail.rules` names the rules that the client used to change the page. `action` and `success` are absent when the update answers no action of this page.
 - **A row key has one form in messages: the text as the HTML source has it.** A key `a&b` comes as `a&amp;b`, in the rows and in the operations. The client compares keys in its tree as text, and decodes a key only when it looks for the row on the page, as the browser decodes an attribute. Before, a list with keys such as `data-key="row-{{.ID}}"` lost each row whose key holds `&`, `"`, `'`, `<` or `>` when the list was sorted. This client needs the core version that names it. With an older core, a list with such keys can lose rows.
 
+### Removed
+
+No app that we know uses one of these.
+
+- **`data-lvt-force-update`.** The server's value wins by the usual rules, for example when it renders another `checked` than last time. An open `<dialog>` stays open until the user or a successful form closes it.
+- **`lvt-mounted`, `lvt-updated` and `lvt-destroyed`.** Register an attribute with `registerAttribute` instead. The client no longer runs JavaScript from an attribute of the page.
+- **`lvt-fx:{effect}:on:{trigger}`.** The effects run after every update. For a DOM event or a state of an action, use a class with `lvt-el:addClass:on:{trigger}`.
+- **`lvt-scroll-away` and `lvt-form:emit-submitter`.**
+- **`lvt-no-intercept`.** Use `lvt-form:no-intercept` or `lvt-nav:no-intercept`.
+- **A `<template shadowrootmode>` in an update** no longer becomes a shadow root. One in the first page still does, because the browser makes it.
+- **Six names of the npm package:** `loadAndApplyUpdate`, `compareHTML`, and the methods `applyUpdate`, `applyUpdateToHTML`, `reset` and `getStaticStructure` of the client. Use `updateDOM` and `getTreeState`.
+- **Data that no server sends:** an `else` or an `sm` in a list, and values that are arrays. List operations for a slot without a list are now an error. Before, the client kept them as the text of the slot.
+
 ## [v0.39.8] - 2026-12-21
 
 ### Added
