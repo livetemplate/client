@@ -9,7 +9,7 @@ import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/m
 
 const PAGE =
   `<button type="button" name="other">Other</button>` +
-  `<form name="save"><fieldset><input name="note"><button>Save</button></fieldset></form><p>`;
+  `<form name="save"><fieldset><input name="note"><button lvt-form:disable-with="Saving">Save</button></fieldset></form><p>`;
 
 describe("a form that waits for its reply", () => {
   let client: LiveTemplateClient;
@@ -58,7 +58,8 @@ describe("a form that waits for its reply", () => {
 
   async function submit(text = "typed"): Promise<void> {
     input().value = text;
-    form().dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const submitter = form().querySelector("button");
+    form().dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }));
     await jest.advanceTimersByTimeAsync(1);
   }
 
@@ -116,30 +117,97 @@ describe("a form that waits for its reply", () => {
       expect(events).toEqual(refused("save"));
     });
 
-    it("tells the app of the failure also when the socket dropped first", async () => {
-      let fail!: (reason: unknown) => void;
-      fetchMock.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
-      await submit();
-      wrapper.dispatchEvent(new Event("lvt:disconnected"));
-      expect(events).toEqual([]);
-      fail(new TypeError("Failed to fetch"));
-      await jest.advanceTimersByTimeAsync(1);
-      expectOpenWithText();
-      expect(events).toEqual(refused("save"));
+    describe("when the socket drops before the answer", () => {
+      let answer!: (response: unknown) => void;
+
+      function expectLocked(): void {
+        expect(form().getAttribute("aria-busy")).toBe("true");
+        expect(form().querySelector("fieldset")!.disabled).toBe(true);
+        expect(form().querySelector("button")!.disabled).toBe(true);
+        expect(input().value).toBe("typed");
+        expect(events).toEqual([]);
+      }
+
+      beforeEach(async () => {
+        fetchMock.mockImplementation((_url, options) =>
+          options?.method === "HEAD"
+            ? Promise.resolve(new Response(null, { headers: { "X-LiveTemplate-WebSocket": "enabled" } }))
+            : new Promise((resolve) => (answer = resolve))
+        );
+        await submit();
+        wrapper.dispatchEvent(new Event("lvt:disconnected"));
+        expectLocked();
+
+        const reconnecting = (client as any).performVisibilityReconnect();
+        await jest.advanceTimersByTimeAsync(0);
+        mockSockets[mockSockets.length - 1].simulateOpen();
+        await reconnecting;
+        receive({ tree: { s: [PAGE, "</p>"], 0: "two" }, meta: { success: true, errors: {} } });
+        expect(wrapper.querySelector("p")!.textContent).toBe("two");
+        expectLocked();
+      });
+
+      it("opens with its text after a failure", async () => {
+        answer({ ok: false, status: 500 });
+        await jest.advanceTimersByTimeAsync(1);
+        expect(form().hasAttribute("aria-busy")).toBe(false);
+        expect(form().querySelector("fieldset")!.disabled).toBe(false);
+        expect(input().value).toBe("typed");
+        expect(events).toEqual(refused("save"));
+      });
+
+      it("opens without its text after a success", async () => {
+        answer({ ok: true, json: async () => ({ tree: {}, meta: { success: true, errors: {}, action: "save" } }) });
+        await jest.advanceTimersByTimeAsync(1);
+        expect(form().hasAttribute("aria-busy")).toBe(false);
+        expect(input().value).toBe("");
+        expect(events.map((e) => e.split(" ")[0])).toEqual(["lvt:done", "lvt:success"]);
+      });
     });
 
-    it("goes to the page of a redirect", async () => {
+    it("opens a form when the app disconnects", async () => {
+      fetchMock.mockImplementation(() => new Promise(() => {}));
+      await submit();
+      client.disconnect();
+      expect(form().hasAttribute("aria-busy")).toBe(false);
+      expect(events).toEqual([]);
+    });
+
+    const page = (url: string, type: string, body: unknown) => ({
+      ok: true,
+      redirected: true,
+      url,
+      headers: new Map([["Content-Type", type]]),
+      json: async () => {
+        if (type === "text/html") throw new SyntaxError();
+        return body;
+      },
+    });
+    const firstTree = { tree: { s: ["<h1>Done</h1>"] }, meta: { success: true, errors: {} } };
+
+    it.each([
+      ["a plain page", page("https://app.test/done", "text/html", null)],
+      ["another live page", page("https://app.test/done", "application/json", firstTree)],
+    ])("goes to %s after a redirect", async (_, answer) => {
       const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
-      fetchMock.mockResolvedValue({
-        ok: true,
-        redirected: true,
-        url: "https://app.test/done",
-        headers: new Map([["Content-Type", "text/html"]]),
-        json: () => Promise.reject(new SyntaxError()),
-      });
+      fetchMock.mockResolvedValue(answer);
       await submit();
       expect(goTo).toHaveBeenCalledWith("https://app.test/done");
+      expect(wrapper.querySelector("p")!.textContent).toBe("one");
       expect(events).toEqual([]);
+    });
+
+    it.each([
+      ["a redirect to the same page", () => page(new URL("/test", location.href).href, "application/json", { ...firstTree, tree: { 0: "two" } })],
+      // A server or a proxy can send the post on to another address, with status 307 or 308.
+      ["an answer from another address", () => page("https://app.test/test/", "application/json", { tree: { 0: "two" }, meta: { success: true, errors: {}, action: "save" } })],
+    ])("applies %s", async (_, answer) => {
+      const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
+      fetchMock.mockResolvedValue(answer());
+      await submit();
+      expect(goTo).not.toHaveBeenCalled();
+      expect(wrapper.querySelector("p")!.textContent).toBe("two");
+      expect(events.map((e) => e.split(" ")[0])).toEqual(["lvt:done", "lvt:success"]);
     });
 
     it("keeps waiting when the request of another element fails", async () => {

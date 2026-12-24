@@ -154,6 +154,8 @@ export class LiveTemplateClient {
   // Messages sent while connect() is still choosing a transport. Handlers arm
   // on the SSR'd markup before the handshake, so a click can land before there
   // is anywhere to send it; null outside that window.
+  // The form submission whose HTTP answer is applied now.
+  private answered: number | undefined;
   private pendingSends: { message: unknown; submission?: number }[] | null = null;
   // Bumped by each connect() and by disconnect(). A connect() whose generation
   // is stale when its handshake returns was superseded or torn down, so it
@@ -949,14 +951,15 @@ export class LiveTemplateClient {
   // forms are enabled, data-lvt-loading is removed. This matches the
   // post-disconnect contract and the documented "useful for testing"
   // intent — tests can observe the init transition a second time.
-  private resetSessionState(): void {
+  private resetSessionState(reconnects = false): void {
     this.treeRenderer.reset();
     this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
     this.focusManager.reset();
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
-    this.formLifecycleManager.reset();
+    if (reconnects) this.formLifecycleManager.connectionLost();
+    else this.formLifecycleManager.reset();
     this.loadingIndicator.hide();
     this.formDisabler.enable(this.wrapperElement);
     this.lvtId = null;
@@ -1081,7 +1084,7 @@ export class LiveTemplateClient {
 
       this.webSocketManager.disconnect();
       this.ws = null;
-      this.resetSessionState();
+      this.resetSessionState(true);
 
       const result = await this.webSocketManager.connect();
 
@@ -1421,6 +1424,7 @@ export class LiveTemplateClient {
     body: () => BodyInit,
     headers: Record<string, string> = {}
   ): Promise<void> {
+    if (submission !== undefined) this.formLifecycleManager.waitForRequest(submission);
     try {
       const response = await fetch(this.getLiveUrl(), {
         method: "POST",
@@ -1432,15 +1436,27 @@ export class LiveTemplateClient {
       if (!response.ok) {
         throw new Error(`HTTP request failed: ${response.status}`);
       }
-      // The action redirected to a page that is not LiveTemplate, such as a login page.
-      if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
+      const isJSON =
+        !response.redirected || !!response.headers.get("Content-Type")?.includes("json");
+      const update: UpdateResponse | null = isJSON ? await response.json() : null;
+      // The action redirected to another page. An update of this page, or the answer to
+      // this action from another address, stays here.
+      if (
+        response.redirected &&
+        update?.meta?.action !== action &&
+        (!update || new URL(this.getLiveUrl(), location.href).href !== response.url)
+      ) {
         this.performFullNavigation(response.url);
         return;
       }
 
-      const updateResponse: UpdateResponse = await response.json();
-      if (this.wrapperElement) {
-        this.applyServerResponse(this.wrapperElement, updateResponse);
+      if (update && this.wrapperElement) {
+        this.answered = submission;
+        try {
+          this.applyServerResponse(this.wrapperElement, update);
+        } finally {
+          this.answered = undefined;
+        }
       }
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
@@ -2032,7 +2048,7 @@ export class LiveTemplateClient {
       decide("z1");
       this.record?.endOfMorph();
       if (meta) {
-        this.formLifecycleManager.handleResponse(meta);
+        this.formLifecycleManager.handleResponse(meta, this.answered);
       }
       return rules;
     }
@@ -2687,7 +2703,7 @@ export class LiveTemplateClient {
     this.changeAutoWirer.wireElements();
 
     if (meta) {
-      this.formLifecycleManager.handleResponse(meta);
+      this.formLifecycleManager.handleResponse(meta, this.answered);
     }
     return rules;
   }

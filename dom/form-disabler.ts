@@ -17,10 +17,11 @@ export class FormDisabler {
 
   /**
    * Unlock the controls. A control this class locked goes back to what the server last rendered
-   * for it; any other control is enabled.
+   * for it; any other control is enabled. A form that waits for its answer stays locked.
    */
   enable(wrapper: Element | null): void {
     this.eachControl(wrapper, (control) => {
+      if (control.closest('form[aria-busy="true"]')) return;
       if (!releaseAttr(control, "disabled")) {
         control.removeAttribute("disabled");
       }

@@ -14,7 +14,8 @@ export class FormLifecycleManager {
   private activeButton: HTMLButtonElement | null = null;
   private originalButtonText: string | null = null;
   private submission = 0;
-  private submittedForm: HTMLFormElement | null = null;
+  // The submission that waits for the answer to its own HTTP request.
+  private request: number | undefined;
 
   constructor() {}
 
@@ -27,11 +28,21 @@ export class FormLifecycleManager {
   private readonly onDisconnected = (event: Event): void => {
     const wrapper = event.target;
     if (this.activeForm && wrapper instanceof Node && wrapper.contains(this.activeForm)) {
-      this.restoreFormState();
+      this.connectionLost();
     }
   };
 
-  /** Returns the number of this submission, for {@link handleFailedRequest}. */
+  /** Unlocks the form, but not when it waits for the answer to an HTTP request. */
+  connectionLost(): void {
+    if (this.request === undefined) this.restoreFormState();
+  }
+
+  /** From now on only the answer to this submission's own HTTP request opens the form. */
+  waitForRequest(submission: number): void {
+    if (submission === this.submission) this.request = submission;
+  }
+
+  /** Returns the number of this submission. */
   setActiveSubmission(
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
@@ -69,21 +80,17 @@ export class FormLifecycleManager {
       }
       form.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
     }
-    this.submittedForm = form;
     return ++this.submission;
   }
 
-  /**
-   * Opens the form of a submission whose request failed, if no later one took its place.
-   * A socket that dropped has already opened the form, but the app still waits for the events.
-   */
+  /** Opens the form of a submission whose request failed, if no later one took its place. */
   handleFailedRequest(submission: number, meta: ResponseMetadata): void {
-    if (submission !== this.submission) return;
-    this.activeForm ??= this.submittedForm;
-    this.handleResponse(meta);
+    if (submission === this.submission) this.handleResponse(meta, submission);
   }
 
-  handleResponse(meta: ResponseMetadata): void {
+  /** submission is set for the answer to an HTTP request of a form. */
+  handleResponse(meta: ResponseMetadata, submission?: number): void {
+    if (this.request !== undefined && this.request !== submission) return;
     if (this.activeForm) {
       this.activeForm.dispatchEvent(
         new CustomEvent("lvt:done", { detail: meta })
@@ -100,7 +107,6 @@ export class FormLifecycleManager {
       }
     } finally {
       this.restoreFormState();
-      this.submittedForm = null;
     }
   }
 
@@ -175,6 +181,7 @@ export class FormLifecycleManager {
       this.activeButton.textContent = this.originalButtonText;
     }
 
+    this.request = undefined;
     this.activeForm = null;
     this.activeControls = [];
     this.activeFieldset = null;
