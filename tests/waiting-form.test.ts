@@ -105,6 +105,22 @@ describe("a form that waits for its reply", () => {
       expect(events).toEqual(refused("save"));
     });
 
+    // A page can put its own function in place of client.send, for example to open
+    // another page after a delete.
+    it("opens after a failure, also when the page has replaced client.send", async () => {
+      const seen: any[] = [];
+      const send = client.send.bind(client);
+      client.send = (message) => {
+        seen.push(message.action);
+        send(message);
+      };
+      fetchMock.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+      wrapper.querySelector<HTMLButtonElement>("button[name=other]")!.click();
+      await submit();
+      expect(seen).toEqual(["other", "save"]);
+      expectOpenWithText();
+    });
+
     it("opens when the post of its file fails", async () => {
       const file = document.createElement("input");
       file.type = "file";

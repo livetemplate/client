@@ -191,6 +191,12 @@ export class LiveTemplateClient {
   private instanceHandlers: AttributeHandler[];
 
   /**
+   * The form that waits for the reply to a message. A page can replace `send`
+   * and pass on only the message, so the number is not a parameter of it.
+   */
+  private readonly submissions = new WeakMap<object, number>();
+
+  /**
    * One `send` for the client's whole life, so the per-render dispatch does not
    * allocate a closure on every render. It delegates to `this.send`, which
    * resolves the transport at call time — so a context holding this stays
@@ -417,7 +423,10 @@ export class LiveTemplateClient {
         getWrapperElement: () => this.wrapperElement,
         getRateLimitedHandlers: () => this.rateLimitedHandlers,
         parseValue: (value: string) => this.parseValue(value),
-        send: (message: any, submission?: number) => this.sendFor(message, submission),
+        send: (message: any, submission?: number) => {
+          if (submission !== undefined) this.submissions.set(message, submission);
+          this.send(message);
+        },
         sendHTTPMultipart: (
           form: HTMLFormElement,
           action: string,
@@ -1280,7 +1289,7 @@ export class LiveTemplateClient {
    * @param message - Message to send (will be JSON stringified)
    */
   send(message: any): void {
-    this.sendFor(message);
+    this.sendFor(message, this.submissions.get(message));
   }
 
   /** submission is the form that waits for the reply, if there is one. */
