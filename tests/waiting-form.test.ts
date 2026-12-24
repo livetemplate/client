@@ -185,6 +185,17 @@ describe("a form that waits for its reply", () => {
       expect(wrapper.querySelector("p")!.textContent).toBe("one");
     });
 
+    it("changes the page and tells the app when an upload failed", async () => {
+      await submit();
+      receive({
+        tree: { 0: "The disk is full." },
+        meta: { success: false, errors: { _general: "The disk is full." }, action: "upload_photo_complete" },
+      });
+      expect(wrapper.querySelector("p")!.textContent).toBe("The disk is full.");
+      expectOpenWithText();
+      expect(events.map((e) => e.split(" ")[0])).toEqual(["lvt:done", "lvt:error"]);
+    });
+
     it("waits through an update without meta, which changes the page", async () => {
       await submit();
       receive({ tree: { 0: "two" } });
