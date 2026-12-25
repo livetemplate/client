@@ -1,4 +1,5 @@
 import { debounce, throttle } from "../utils/rate-limit";
+import { buttonAction, elementPath, isCancelled, listenLast } from "./cancelled";
 import { redactActionData } from "./redact";
 import { holdAttr } from "./client-owned-state";
 import { lvtSelector } from "../utils/lvt-selector";
@@ -87,6 +88,9 @@ export function keyFilterMatches(
   }
   return { matched: true, combo: true };
 }
+
+// The client reads these itself. They are not data of an action.
+const CLIENT_DATA = new Set(["data-key", "data-lvt-id", "data-lvt-redact", "data-confirm"]);
 
 const DRAG_EVENTS = new Set([
   "dragstart",
@@ -213,11 +217,8 @@ export class EventDelegator {
     if (!wrapperId) return;
     for (const eventType of delegatedEventTypes()) {
       const listenerKey = `__lvt_delegated_${eventType}_${wrapperId}`;
-      const existingListener = (document as any)[listenerKey];
-      if (existingListener) {
-        document.removeEventListener(eventType, existingListener, false);
-        delete (document as any)[listenerKey];
-      }
+      (document as any)[listenerKey]?.();
+      delete (document as any)[listenerKey];
     }
   }
 
@@ -225,12 +226,15 @@ export class EventDelegator {
     if (button.value) {
       data.value = this.context.parseValue(button.value);
     }
-    Array.from(button.attributes).forEach((attr) => {
-      if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-redact") {
-        const key = attr.name.slice(5);
-        data[key] = this.context.parseValue(attr.value);
+    this.extractDataAttributes(button, data);
+  }
+
+  private extractDataAttributes(element: Element, data: Record<string, any>): void {
+    for (const { name, value } of Array.from(element.attributes)) {
+      if (name.startsWith("data-") && !CLIENT_DATA.has(name)) {
+        data[name.slice(5)] = this.context.parseValue(value);
       }
-    });
+    }
   }
 
   setupEventDelegation(): void {
@@ -243,42 +247,27 @@ export class EventDelegator {
 
     eventTypes.forEach((eventType) => {
       const listenerKey = `__lvt_delegated_${eventType}_${wrapperId}`;
-      const existingListener = (document as any)[listenerKey];
-      if (existingListener) {
-        document.removeEventListener(eventType, existingListener, false);
-      }
+      (document as any)[listenerKey]?.();
+      const canBeCancelled = eventType === "click" || eventType === "submit";
 
       const listener = (e: Event) => {
-        // First, because the code below mutates the form
-        // (disable-with) and a native submit sends the form as it stands.
-        if (eventType === "submit" && !this.context.hasTransport()) return;
-
         const currentWrapper = this.context.getWrapperElement();
         if (!currentWrapper) return;
 
-        const target = e.target as Element;
-
         this.logger.debug("Event listener triggered:", eventType, e.target);
 
-        if (!target) return;
+        const path = elementPath(e, currentWrapper);
+        if (!path.length) return;
 
-        let element: Element | null = target;
-        let inWrapper = false;
+        if (canBeCancelled && isCancelled(e)) return;
 
-        while (element) {
-          if (element === currentWrapper) {
-            inWrapper = true;
-            break;
-          }
-          element = element.parentElement;
-        }
-
-        if (!inWrapper) return;
+        // Before the code below mutates the form (disable-with), because a
+        // native submit sends the form as it stands.
+        if (eventType === "submit" && !this.context.hasTransport()) return;
 
         const attrName = `lvt-on:${eventType}`;
-        element = target;
 
-        while (element && element !== currentWrapper.parentElement) {
+        for (const element of path) {
           let action = element.getAttribute(attrName);
           let actionElement = element;
           let isOrphanButton = false;
@@ -289,19 +278,8 @@ export class EventDelegator {
           //   1. lvt-on:click attribute (Tier 2 — already checked above)
           //   2. Orphan button name (Tier 1 — checked here)
           if (!action && eventType === "click") {
-            const btn = element instanceof HTMLButtonElement ? element : null;
-            if (
-              btn &&
-              btn.name &&
-              !btn.disabled &&
-              btn.type !== "reset" &&
-              btn.form === null &&
-              !btn.hasAttribute("commandfor")
-            ) {
-              action = btn.name;
-              actionElement = btn;
-              isOrphanButton = true;
-            }
+            action = buttonAction(element, e) ?? action;
+            isOrphanButton = !!action;
           }
 
           // Auto-intercept forms (progressive complexity).
@@ -339,7 +317,7 @@ export class EventDelegator {
 
               // Dialog support: forms with method="dialog" inside <dialog>
               // close the dialog AND route the action to the server.
-              const dialog = element.closest("dialog");
+              const dialog = elementPath(e).find((el) => el instanceof HTMLDialogElement);
               if (dialog && element.getAttribute("method")?.toLowerCase() === "dialog") {
                 (element as any).__lvtCloseDialog = dialog;
               }
@@ -406,7 +384,6 @@ export class EventDelegator {
                   keyFilter
                 );
                 if (!matched) {
-                  element = element.parentElement;
                   continue;
                 }
                 if (combo) keyboardEvent.preventDefault();
@@ -497,16 +474,8 @@ export class EventDelegator {
                 this.extractButtonData(actionElement as HTMLButtonElement, message.data);
               }
 
-              // Extract standard data-* attributes from the action element.
-              // Exclude data-key (list reconciliation) and data-lvt-id (internal framework ID)
-              // since these are LiveTemplate internals, not user-provided action data.
               if (!(targetElement instanceof HTMLFormElement) && !isOrphanButton) {
-                Array.from(actionElement.attributes).forEach((attr) => {
-                  if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-id" && attr.name !== "data-lvt-redact") {
-                    const key = attr.name.slice(5);
-                    message.data[key] = this.context.parseValue(attr.value);
-                  }
-                });
+                this.extractDataAttributes(actionElement, message.data);
               }
 
               // Drop carries the source key (stashed in DataTransfer on
@@ -707,12 +676,15 @@ export class EventDelegator {
 
             return;
           }
-          element = element.parentElement;
         }
       };
 
-      (document as any)[listenerKey] = listener;
-      document.addEventListener(eventType, listener, false);
+      if (canBeCancelled) {
+        (document as any)[listenerKey] = listenLast(eventType, listener);
+      } else {
+        document.addEventListener(eventType, listener);
+        (document as any)[listenerKey] = () => document.removeEventListener(eventType, listener);
+      }
       this.logger.debug(
         "Registered event listener:",
         eventType,
@@ -786,14 +758,7 @@ export class EventDelegator {
           }
 
           const message: any = { action, data: {} };
-
-          // Extract standard data-* attributes from element
-          Array.from(element.attributes).forEach((attr) => {
-            if (attr.name.startsWith("data-") && attr.name !== "data-key" && attr.name !== "data-lvt-id" && attr.name !== "data-lvt-redact") {
-              const key = attr.name.slice(5);
-              message.data[key] = this.context.parseValue(attr.value);
-            }
-          });
+          this.extractDataAttributes(element, message.data);
 
           const throttleValue = element.getAttribute("lvt-mod:throttle");
           const debounceValue = element.getAttribute("lvt-mod:debounce");

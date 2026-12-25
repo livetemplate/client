@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A click or a submit that a script of the page cancelled sends nothing.** After `event.preventDefault()`, or `return false` in `onclick` or `onsubmit`, the client still sent the action. So the answer No in `onclick="return confirm('Delete?')"` deleted the record, if the button was outside a form. Now the client sends no action, starts no upload, locks no form and follows no link. It also does not run the `command` of a button, and the address stays. A listener of `document` counts also if the page added it after the client started. A listener of `window` counts only in the capture phase. The listeners of the page for `click` and `submit` on `document` now always run before the client, so one that empties a field empties it before the client reads the form. Keys, drags and other events send as before.
+  - **If your page cancels a click and still needs the action, change it.** Three repairs:
+    - The script only stops a jump, for example on `<a href="#" lvt-on:click="save">`: remove the `preventDefault()`. The client stops the jump itself. Or use a `<button>`.
+    - The script asks first, for example in a dialog of the page: after Yes, call `form.requestSubmit(button)` with the button that the user clicked (`event.submitter`), and let this submit pass.
+    - The script must cancel for a different reason: send the action from it, with `liveTemplateClient.send({ action: "save", data: { id: 7 } })`.
+  - **If a listener on `document` reads `event.defaultPrevented` to see that the client took the event, move it to `window`.** On `document`, it now runs before the client and reads `false`. For example, a loading screen for page loads would then also start for an action, and stay. This works: `window.addEventListener("submit", (e) => { if (!e.defaultPrevented) showLoading(); })`.
+  - **If a listener on `document` disables the clicked button, do it later.** A disabled button outside a form sends no action, and the browser also does not submit a form with a disabled button. Disable it in a `setTimeout`.
+  - **If a listener on `document` calls `stopImmediatePropagation()`, use `stopPropagation()`.** The first one now always stops the client too. Then `data-confirm` does not ask, and the browser posts the form or follows the link.
+- **An action is not lost if a script of the page removes or replaces the clicked element first.** For example, a listener closes the menu around the button. Or it puts "Please wait" in the place of the icon. The browser still does not submit a form whose submit button is gone.
+- **Ctrl, Cmd, Shift or Alt with a click on a link does what the browser does.** The client opened the link in the same tab. Now Ctrl or Cmd opens a new tab.
+- **A question of the browser does not use up `lvt-mod:throttle`.** An open `confirm()` stops the timers of the page. So a click after a long answer was lost, although the time of the throttle was over.
 - **A sort keeps a row with an empty key.** The page kept the row, but the client's tree lost it, so a later update removed it from the page.
 - **A second list with the same keys does not take a row of the first.** When an empty list got a row whose key another list on the page has, the row moved there, and the other list lost it.
 - **Old elements go when a row moves into the list before it.** What stood after the row stayed on the page. The client now sees this and compares the page again. A listener for `lvt:before-update` is still asked one time for an update.
@@ -27,8 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A small change beside a large list with forms is quick.** With 10,000 rows, each with a form, and a script that reads the forms, such a change took 14 seconds in Chrome. It now takes 0.2 seconds.
 - **A message of an unknown kind changes nothing.** The client took it for an update, and stopped in the middle of it.
 
+### Added
+
+- **`data-confirm="Delete this item?"` asks before a click or a submit.** It uses `window.confirm`, and works on a link, on an element that sends an action, on a submit button and on a form. It also works on a button with `command`, for example one that closes a dialog. After No, nothing goes to the server. The browser does not post the form, follow the link or run the command. It also works before the client is connected, and on a page with a strict Content-Security-Policy.
+
 ### Changed
 
+- **`data-confirm` is not data any more.** Its text came to the server as `confirm`. If your action reads `confirm`, use a different name, such as `data-confirmed`. If a script of your page already asks with `data-confirm`, remove it, because the user then gets two questions.
 - **The value of a form field goes to the server as text, as the user typed it.** `10` came as a number and `true` as a bool, so core had to guess the text again. Spaces at the ends stay too. A checkbox is still a bool, and several with the same name are a list. The value of a button and of a `data-*` attribute is still a number or a bool when its text looks like one. An app must use the core version that names this client: an older core reads 0 from ` 10 ` with `GetInt`.
 - **Each action over the WebSocket has a number, `n`.** Core repeats it as `answers` in the reply, and in the later results of the action. So the client knows which of its actions still wait for their answer.
 - **`updateDOM` says if the update failed.** Its result has `ok`, and after an error also `failed` with the `stage` and the reason. It throws no error. An app that gives it the messages of its own connection must then send it the full tree.
