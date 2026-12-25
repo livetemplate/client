@@ -515,11 +515,9 @@ describe("regressions", () => {
   // Reported on PR #159. The natural declarative shape — wire on add, clean up
   // on remove — derives `wire-idempotent`, so gating the SWEEP on the category
   // meant an element that lost its attribute kept its listeners until some
-  // later render happened to add a node. Worse than it first looked: the
-  // morphdom hook that sets `directiveTouchedThisRender` only inspects the NEW
-  // element's attributes (livetemplate-client.ts), so it detects an attribute
-  // being ADDED and never one being REMOVED — the exact render this handler
-  // shape cares about is the one that cannot set the flag.
+  // later render happened to add a node. Worse than it first looked: the client
+  // notes an attribute that is added and never one that is removed, so the exact
+  // render this handler shape cares about is the one that cannot set the flag.
   it("fires onElementRemoved on a render that added nothing", () => {
     const removed = jest.fn();
     registerAttribute({

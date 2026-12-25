@@ -194,6 +194,17 @@ at connect, and one registered later runs against the live DOM immediately.
 - Once the client has loaded, `window.lvtAttributes` only supports `push`; it is
   no longer an array.
 
+**Elements that a script adds.** `lvt-on:*` works on such an element at once. The
+other `lvt-*` attributes work after the next update of the page.
+
+**Attributes that a script sets.** Two kinds do not work when your script sets them
+on an element that is already in the page:
+
+- `lvt-el:` with an event of the browser, such as `mouseenter`
+- an attribute that you registered with `attribute`
+
+Put them in the template, or add the listener in your script.
+
 **Attribute census.** The server tells the client every `lvt-*` attribute the
 template uses. After the window `load` event, the client warns once for each
 name nothing claims. That attribute does nothing, usually because the script

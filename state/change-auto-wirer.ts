@@ -1,6 +1,8 @@
+import { cssEscape } from "../utils/css-escape";
 import { debounce } from "../utils/rate-limit";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import type { TreeNode } from "../types";
+import type { Changes } from "./changes";
 import type { Logger } from "../utils/logger";
 import { redactedKeys } from "../dom/redact";
 
@@ -17,6 +19,12 @@ export interface ChangeAutoWirerContext {
 }
 
 /**
+ * A form whose fields the client does not watch. With a selector, a script does not
+ * hold each form: see utils/lvt-el-elements.ts.
+ */
+export const OWN_FORM = "form[lvt-change], form[lvt-form\\:no-intercept]";
+
+/**
  * Analyzes template statics to detect form fields with dynamic values,
  * then auto-wires debounced input event listeners when the server
  * declares "change" capability.
@@ -24,7 +32,8 @@ export interface ChangeAutoWirerContext {
 export class ChangeAutoWirer {
   private boundFields: Map<string, BindingType> = new Map();
   private enabled: boolean = false;
-  private wiredElements: Set<Element> = new Set();
+  /** An element that did not change can need a listener now. */
+  private wireAll = false;
   private elementCleanups: Map<Element, () => void> = new Map();
 
   constructor(
@@ -33,7 +42,9 @@ export class ChangeAutoWirer {
   ) {}
 
   setCapabilities(capabilities: string[]): void {
-    this.enabled = capabilities.includes("change");
+    const enabled = capabilities.includes("change");
+    if (enabled && !this.enabled) this.wireAll = true;
+    this.enabled = enabled;
     this.logger.debug(
       "Capabilities received, change auto-wiring:",
       this.enabled ? "enabled" : "disabled"
@@ -44,6 +55,7 @@ export class ChangeAutoWirer {
     const prevSize = this.boundFields.size;
     this.walkTree(treeState);
     if (this.boundFields.size > prevSize) {
+      this.wireAll = true;
       this.logger.debug(
         `Detected ${this.boundFields.size} bound field(s):`,
         Array.from(this.boundFields.keys())
@@ -51,73 +63,42 @@ export class ChangeAutoWirer {
     }
   }
 
-  wireElements(): void {
+  wireElements(changes?: Changes): void {
     if (!this.enabled) return;
 
     const wrapper = this.context.getWrapperElement();
     if (!wrapper) return;
 
     // Evict stale entries for elements removed by morphdom so they can be re-wired
-    for (const el of this.elementCleanups.keys()) {
+    for (const [el, cleanup] of this.elementCleanups) {
       if (!el.isConnected) {
-        this.elementCleanups.get(el)!();
+        cleanup();
         this.elementCleanups.delete(el);
-        this.wiredElements.delete(el);
       }
     }
 
-    for (const [fieldName, bindingType] of this.boundFields) {
-      const escapedName = this.escapeCSSSelector(fieldName);
-      const elements = wrapper.querySelectorAll(`[name="${escapedName}"]`);
-
-      for (const el of elements) {
-        if (this.wiredElements.has(el)) continue;
-        if (el.hasAttribute("lvt-input") || el.hasAttribute("lvt-change"))
-          continue;
-        if (el.hasAttribute("data-lvt-redact")) continue;
-
-        const parentForm = el.closest("form");
-        if (parentForm) {
-          if (parentForm.hasAttribute("lvt-change")) continue;
-          if (parentForm.hasAttribute("lvt-form:no-intercept")) continue;
-        }
-
-        if (el instanceof HTMLInputElement) {
-          if (
-            el.type === "hidden" ||
-            el.type === "submit" ||
-            el.type === "button"
-          )
-            continue;
-        }
-        if (el instanceof HTMLButtonElement) continue;
-
-        this.attachListener(el as HTMLElement, fieldName, bindingType);
-        this.wiredElements.add(el);
-      }
-    }
-
-    // Auto-wire all named selects when Change() is enabled.
     // Select bindings live on child <option> tags ({{if eq ...}}selected{{end}}),
     // so they aren't detected by static analysis. A named select always submits a value.
-    const selects = wrapper.querySelectorAll("select[name]");
-    for (const el of selects) {
-      if (this.wiredElements.has(el)) continue;
-      if (el.hasAttribute("lvt-input") || el.hasAttribute("lvt-change"))
-        continue;
-      if (el.hasAttribute("data-lvt-redact")) continue;
+    const selector = [
+      ...Array.from(this.boundFields.keys(), (name) => `[name="${cssEscape(name)}"]`),
+      "select[name]",
+    ].join(",");
+    const elements =
+      changes && !this.wireAll ? changes.find(selector) : wrapper.querySelectorAll(selector);
 
-      const parentForm = el.closest("form");
-      if (parentForm) {
-        if (parentForm.hasAttribute("lvt-change")) continue;
-        if (parentForm.hasAttribute("lvt-form:no-intercept")) continue;
-      }
+    for (const el of elements) {
+      if (this.elementCleanups.has(el)) continue;
+      if (el.hasAttribute("lvt-input") || el.hasAttribute("lvt-change")) continue;
+      if (el.hasAttribute("data-lvt-redact")) continue;
+      if (el.closest(OWN_FORM)) continue;
+      if (el instanceof HTMLButtonElement) continue;
+      if (el instanceof HTMLInputElement && ["hidden", "submit", "button"].includes(el.type)) continue;
 
       const name = el.getAttribute("name");
       if (!name) continue;
-      this.attachListener(el as HTMLElement, name, "value");
-      this.wiredElements.add(el);
+      this.attachListener(el as HTMLElement, name, this.boundFields.get(name) ?? "value");
     }
+    this.wireAll = false;
   }
 
   teardown(): void {
@@ -125,7 +106,6 @@ export class ChangeAutoWirer {
       cleanup();
     }
     this.elementCleanups.clear();
-    this.wiredElements.clear();
     this.boundFields.clear();
     this.enabled = false;
   }
@@ -195,16 +175,6 @@ export class ChangeAutoWirer {
     }
 
     return null;
-  }
-
-  private escapeCSSSelector(value: string): string {
-    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-      return CSS.escape(value);
-    }
-    // Fallback for jsdom test environment only. Browsers always have CSS.escape.
-    // This handles the common cases; field names with brackets/dots would need
-    // CSS.escape which is not available in jsdom.
-    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   }
 
   /**

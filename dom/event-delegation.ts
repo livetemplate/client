@@ -1,8 +1,10 @@
 import { debounce, throttle } from "../utils/rate-limit";
 import { redactActionData } from "./redact";
 import { holdAttr } from "./client-owned-state";
+import { lvtElElements } from "../utils/lvt-el-elements";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
+import type { Changes } from "../state/changes";
 import type { Logger } from "../utils/logger";
 import { registeredDelegatedEvents } from "../attribute-registry";
 
@@ -898,8 +900,8 @@ export class EventDelegator {
    * Sets up event listeners for lvt-el:*:on:{event} attributes where {event}
    * is a native DOM event (not a lifecycle state or synthetic trigger).
    *
-   * Scans scanRoot (or the full wrapper if omitted) for elements with these
-   * attributes. Attaches direct listeners for non-bubbling events (mouseenter,
+   * Looks for these attributes on the elements in `changes`, or in the full
+   * wrapper. Attaches direct listeners for non-bubbling events (mouseenter,
    * mouseleave) and delegated listeners on the wrapper for bubbling events
    * (click, focusin, focusout, etc.).
    *
@@ -908,11 +910,8 @@ export class EventDelegator {
    * event bubbling and prevents unintended double-firing in nested structures.
    *
    * Called during connect and after each DOM update to handle new elements.
-   *
-   * @param scanRoot - Subtree to scan for new attributes. Defaults to full wrapper.
-   *                   Pass the updated element after a DOM patch to avoid a full rescan.
    */
-  setupDOMEventTriggerDelegation(scanRoot?: Element): void {
+  setupDOMEventTriggerDelegation(changes?: Changes): void {
     const wrapperElement = this.context.getWrapperElement();
     if (!wrapperElement) return;
 
@@ -930,9 +929,6 @@ export class EventDelegator {
         (entry: { el: Element }) => entry.el.isConnected
       );
 
-    // Scan the provided subtree (or full wrapper) for lvt-el:*:on:{event} attributes.
-    // Process root then descendants (avoids spreading NodeList into array).
-    const root = scanRoot || wrapperElement;
     const processEl = (el: Element) => {
       const triggers = new Set<string>();
       for (const attr of el.attributes) {
@@ -982,8 +978,8 @@ export class EventDelegator {
         }
       }
     };
-    processEl(root);
-    root.querySelectorAll("*").forEach(processEl);
+    changes?.touched.forEach(processEl);
+    for (const root of changes?.places() ?? [wrapperElement]) lvtElElements(root).forEach(processEl);
 
     (wrapperElement as any)[listenersKey] = allListeners;
     (wrapperElement as any)[delegatedKey] = delegated;

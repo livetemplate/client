@@ -35,8 +35,7 @@ export interface RangeDomApplierContext {
   renderSlot?: (item: any, slot: number) => string;
   /**
    * Notification that the applier inserted a new element into the live DOM
-   * (i/a/p ops). Lets the caller track per-render DOM additions so it can
-   * decide whether the post-render directive scans need to walk the wrapper.
+   * (i/a/p ops), so that the caller looks for lvt-* attributes in it.
    */
   onNodeAdded?: NodeAddedFn;
 }
@@ -527,8 +526,7 @@ export class RangeDomApplier {
       );
     } else {
       // No morphdom options provided — fall back to wholesale replacement.
-      // Notify the host, so its nodesAddedThisRender counter sees the new
-      // subtree (otherwise the post-render directive scans would skip it).
+      // Notify the host, so that handlers see the new elements.
       row.replaceWith(newRow);
       this.ctx.onNodeAdded?.(newRow);
       return newRow;
