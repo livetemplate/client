@@ -8,7 +8,7 @@
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { keepChoice, unpickDefault } from "./utils/select-choice";
 import { NodeKeys } from "./utils/node-key";
-import { controlKey, countControlKeys } from "./utils/control-key";
+import { ControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
 import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
@@ -2204,7 +2204,8 @@ export class LiveTemplateClient {
     // The targeted row morphs below use these counts; keys are scoped by
     // the row's key, so a row's controls rarely share one. The main
     // morph counts again after them.
-    let controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
+    const controlKeys = new ControlKeys(this.nodeKeys);
+    controlKeys.read(element, tempWrapper);
     const guardAnswers = new Map<Node, boolean>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
@@ -2213,10 +2214,10 @@ export class LiveTemplateClient {
         if (node.nodeType === 1) {
           const key = this.nodeKeys.of(node);
           if (key) return key;
-          const control = controlKey(node, this.nodeKeys);
-          if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
+          return controlKeys.of(node);
         }
       },
+      beforeMorph: (to: Element) => controlKeys.readRow(to), // for morphByKey
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
         // lvt-guard: ask the page before replacing this element. A handler that holds
         // state the server has not seen yet (text typed into the element, say) cancels
@@ -2456,13 +2457,18 @@ export class LiveTemplateClient {
         // onto the live field, so give toEl the user's value. A changed value
         // attribute still takes the server's. For a
         // textarea, see onBeforeElChildrenUpdated.
-        if (
-          fromEl instanceof HTMLInputElement &&
-          toEl instanceof HTMLInputElement &&
-          !UNTYPED_INPUTS.has(fromEl.type) &&
-          fromEl.getAttribute("value") === toEl.getAttribute("value")
-        ) {
-          toEl.value = fromEl.value;
+        if (fromEl instanceof HTMLInputElement && toEl instanceof HTMLInputElement) {
+          if (
+            !UNTYPED_INPUTS.has(fromEl.type) &&
+            !UNTYPED_INPUTS.has(toEl.type) &&
+            fromEl.getAttribute("value") === toEl.getAttribute("value")
+          ) {
+            toEl.value = fromEl.value;
+          } else if (controlKeys.keepsFile(fromEl, toEl)) {
+            // A script cannot give toEl the files, and with another value
+            // morphdom empties the live input. So toEl only shows the value.
+            Object.defineProperty(toEl, "value", { value: fromEl.value });
+          }
         }
 
         if (fromEl.isEqualNode(toEl)) return false;
@@ -2536,7 +2542,7 @@ export class LiveTemplateClient {
         );
       if (applied) {
         // The ops changed the live DOM and tempWrapper, so count again.
-        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
+        controlKeys.read(element, tempWrapper);
         morphAroundRows = applier.planMorph(
           element,
           tempWrapper,
@@ -2553,7 +2559,7 @@ export class LiveTemplateClient {
         }
         applier.endUpdate();
         fill(tempWrapper, this.treeRenderer.render(result.tree));
-        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
+        controlKeys.read(element, tempWrapper);
       }
     }
 
@@ -2590,7 +2596,7 @@ export class LiveTemplateClient {
           decide("z8");
         }
         fill(tempWrapper, this.treeRenderer.render(result.tree));
-        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
+        controlKeys.read(element, tempWrapper);
         morph = morphAll;
       }
       this.rangeDomApplier.pruneEmptied();

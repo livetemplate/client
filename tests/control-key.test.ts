@@ -9,7 +9,7 @@
  */
 
 import { LiveTemplateClient } from "../livetemplate-client";
-import { controlKey, countControlKeys } from "../utils/control-key";
+import { controlKey, ControlKeys } from "../utils/control-key";
 import { NodeKeys } from "../utils/node-key";
 
 const keys = new NodeKeys();
@@ -255,12 +255,13 @@ describe("controlKey", () => {
     expect(controlKey(row.querySelector("input") as Element, keys)).toBe("lvt-ctl:r7|qty");
   });
 
-  it("counts each key once per root and keeps the highest count", () => {
+  it("has a key only for a control whose key is one time in each tree", () => {
     const a = el(`<div><input name="q"><input name="x"></div>`);
     const b = el(`<div><input name="q"><input name="q"></div>`);
-    const counts = countControlKeys(keys, a, b);
-    expect(counts.get("lvt-ctl:|q")).toBe(2);
-    expect(counts.get("lvt-ctl:|x")).toBe(1);
+    const controls = new ControlKeys(keys);
+    controls.read(a, b);
+    expect(controls.of(a.querySelector("[name=q]")!)).toBeUndefined();
+    expect(controls.of(a.querySelector("[name=x]")!)).toBe("lvt-ctl:|x");
   });
 });
 

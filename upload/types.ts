@@ -130,6 +130,8 @@ export interface UploadEntry {
   bytesUploaded: number;
   valid: boolean;
   done: boolean;
+  /** Its transfer runs or ran, also before the first progress. */
+  started?: boolean;
   error?: string;
   mode?: UploadMode;
   external?: ExternalUploadMeta;

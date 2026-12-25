@@ -15,6 +15,13 @@ export function formElements(form: HTMLFormElement): HTMLFormControlsCollection 
   return getter.call(form) as HTMLFormControlsCollection;
 }
 
+/** The file inputs of a form, also one outside it with form="...". */
+export function fileInputs(form: HTMLFormElement): HTMLInputElement[] {
+  return Array.from(formElements(form)).filter(
+    (el): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "file"
+  );
+}
+
 /**
  * Set one control back to its default, as form.reset() does for every
  * control of its form: the value or checked state the server rendered.
@@ -23,8 +30,8 @@ export function resetControl(el: Element): void {
   if (el instanceof HTMLInputElement) {
     if (el.type === "checkbox" || el.type === "radio") {
       el.checked = el.defaultChecked;
-    } else if (el.type !== "file") {
-      el.value = el.defaultValue;
+    } else {
+      el.value = el.type === "file" ? "" : el.defaultValue;
     }
   } else if (el instanceof HTMLTextAreaElement) {
     el.value = el.defaultValue;

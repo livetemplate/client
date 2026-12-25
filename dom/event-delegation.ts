@@ -2,6 +2,7 @@ import { debounce, throttle } from "../utils/rate-limit";
 import { buttonAction, elementPath, isCancelled, listenLast } from "./cancelled";
 import { redactActionData } from "./redact";
 import { holdAttr } from "./client-owned-state";
+import { fileInputs } from "./form-methods";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
 import type { Logger } from "../utils/logger";
@@ -514,11 +515,8 @@ export class EventDelegator {
                 eventType === "submit" &&
                 targetElement instanceof HTMLFormElement
               ) {
-                const tier1FileInputs = targetElement.querySelectorAll<HTMLInputElement>(
-                  'input[type="file"]:not([lvt-upload])'
-                );
-                const hasFiles = Array.from(tier1FileInputs).some(
-                  (input) => input.files && input.files.length > 0
+                const hasFiles = fileInputs(targetElement).some(
+                  (input) => !input.hasAttribute("lvt-upload") && input.files?.length
                 );
                 if (hasFiles) {
                   // Include the submitter's name/value so multi-button
@@ -576,10 +574,7 @@ export class EventDelegator {
                 );
 
                 // Trigger pending uploads for any file inputs in the form
-                const fileInputs = targetElement.querySelectorAll<HTMLInputElement>(
-                  'input[type="file"][lvt-upload]'
-                );
-                fileInputs.forEach((input) => {
+                fileInputs(targetElement).forEach((input) => {
                   const uploadName = input.getAttribute("lvt-upload");
                   if (uploadName) {
                     this.logger.debug("Triggering pending uploads for:", uploadName);

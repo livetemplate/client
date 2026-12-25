@@ -95,6 +95,7 @@ export class UploadHandler {
    * (no mode) fall back to the Direct path for backward compatibility.
    */
   private dispatchUpload(entry: UploadEntry): void {
+    entry.started = true;
     switch (entry.mode) {
       case "preview":
         this.uploadPreview(entry);
@@ -108,10 +109,7 @@ export class UploadHandler {
         } else {
           // Direct requires presign metadata; surface the misconfig instead of
           // silently abandoning the entry.
-          const msg = "direct upload mode requires presigned upload metadata";
-          entry.error = msg;
-          if (this.onError) this.onError(entry, msg);
-          this.cleanupEntries(entry.uploadName);
+          this.fail(entry, "direct upload mode requires presigned upload metadata");
         }
         return;
       case "volume":
@@ -151,6 +149,30 @@ export class UploadHandler {
     }
     this.clearFileInput(entry.uploadName);
     this.cleanupEntries(entry.uploadName);
+  }
+
+  /** An upload that started and did not arrive. */
+  private fail(entry: UploadEntry, message: string): void {
+    entry.error = message;
+    this.removeFromInput(entry.sourceInput, [entry.file]);
+    if (this.onError) this.onError(entry, message);
+    this.cleanupEntries(entry.uploadName);
+  }
+
+  /**
+   * Take files that will not arrive out of their input. A browser sends no change
+   * event for a file that the input still shows, so the user could not choose the
+   * same file again.
+   */
+  private removeFromInput(input: HTMLInputElement | undefined, files: File[]): void {
+    const shown = Array.from(input?.files ?? []);
+    const others = shown.filter((file) => !files.includes(file));
+    if (!input || others.length === shown.length) return;
+    input.value = "";
+    if (others.length === 0) return;
+    const rest = new DataTransfer();
+    for (const file of others) rest.items.add(file);
+    input.files = rest.files;
   }
 
   /**
@@ -262,6 +284,7 @@ export class UploadHandler {
   // pending set, so a startUpload that can't reach the server isn't silent.
   private failStart(uploadName: string, files: File[], message: string): void {
     this.pendingFiles.delete(uploadName);
+    this.removeFromInput(this.pendingInputs.get(uploadName), files);
     this.pendingInputs.delete(uploadName);
     const onError = this.onError;
     if (!onError) return;
@@ -317,6 +340,10 @@ export class UploadHandler {
     for (const file of files) {
       fileMap.set(file.name, file);
     }
+
+    // Too many files get one error for all of them, and only the first has an entry.
+    const accepted = new Set(entryInfos.filter((info) => info.valid).map((info) => fileMap.get(info.client_name)));
+    this.removeFromInput(sourceInput, files.filter((file) => !accepted.has(file)));
 
     // Create upload entries
     const entries: UploadEntry[] = [];
@@ -403,11 +430,10 @@ export class UploadHandler {
         if (!this.postUploadComplete) {
           // The bytes are already on the CDN, but a sendMessage over the dead
           // socket would silently drop the completion — surface it instead.
-          const msg =
-            "upload_complete unavailable: WebSocket is down and no HTTP transport configured";
-          entry.error = msg;
-          if (this.onError) this.onError(entry, msg);
-          this.cleanupEntries(entry.uploadName);
+          this.fail(
+            entry,
+            "upload_complete unavailable: WebSocket is down and no HTTP transport configured"
+          );
           return;
         }
         const httpComplete: UploadCompleteHTTPMessage = {
@@ -433,13 +459,7 @@ export class UploadHandler {
       }
       this.finishUpload(entry);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      entry.error = errorMsg;
-      if (this.onError) {
-        this.onError(entry, errorMsg);
-      }
-      // Schedule cleanup after error
-      this.cleanupEntries(entry.uploadName);
+      this.fail(entry, error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -453,11 +473,10 @@ export class UploadHandler {
    */
   private async uploadMultipart(entry: UploadEntry): Promise<void> {
     if (!this.postMultipartUpload) {
-      const msg =
-        "Multipart upload unavailable: no multipart transport configured";
-      entry.error = msg;
-      if (this.onError) this.onError(entry, msg);
-      this.cleanupEntries(entry.uploadName);
+      this.fail(
+        entry,
+        "Multipart upload unavailable: no multipart transport configured"
+      );
       return;
     }
 
@@ -483,12 +502,7 @@ export class UploadHandler {
       await this.postMultipartUpload(formData, entry.abortController.signal);
       this.finishUpload(entry);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      entry.error = errorMsg;
-      if (this.onError) {
-        this.onError(entry, errorMsg);
-      }
-      this.cleanupEntries(entry.uploadName);
+      this.fail(entry, error instanceof Error ? error.message : String(error));
     } finally {
       if (entry.abortController) this.pendingUploads.delete(entry.abortController);
       // Release the DOM reference once the upload is done — the entry may linger
@@ -733,13 +747,7 @@ export class UploadHandler {
       this.sendMessage(completeMessage);
       this.finishUpload(entry);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      entry.error = errorMsg;
-      if (this.onError) {
-        this.onError(entry, errorMsg);
-      }
-      // Schedule cleanup after error
-      this.cleanupEntries(entry.uploadName);
+      this.fail(entry, error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -803,8 +811,7 @@ export class UploadHandler {
     for (const entry of this.entries.values()) {
       if (
         entry.uploadName === uploadName &&
-        entry.progress === 0 &&
-        !entry.done &&
+        !entry.started &&
         !entry.error
       ) {
         pendingEntries.push(entry);

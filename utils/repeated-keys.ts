@@ -124,10 +124,12 @@ export const LOST_PLACE = new Error("an element moved into the one before it");
  * list, would take the element of the other list. So the new tree is searched
  * first. For the live tree, morphdom asks for the key of each element before it
  * changes anything. If one comes twice, the run stops there and starts again
- * with scoped keys. `options` are those of morphdom, and `nodeKeys`.
+ * with scoped keys. `options` are those of morphdom, `nodeKeys`, and `beforeMorph`,
+ * which gets the new tree while it is still complete.
  */
 export function morphByKey(from: Element, to: Element, options: any): Node {
   const nodeKeys: NodeKeys = options.nodeKeys;
+  options.beforeMorph?.(to);
   const keyOf: (node: Node) => string | undefined = options.getNodeKey ?? (() => undefined);
   if (!hasRepeatedKey(to, nodeKeys)) {
     try {
