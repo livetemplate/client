@@ -1,3 +1,5 @@
+import type { ChangedTags } from "./dom/page-tags";
+
 export interface TreeNode {
   [key: string]: any;
   s?: string[];
@@ -65,6 +67,11 @@ export interface UpdateResponse {
   meta?: ResponseMetadata;
   /** The page's new title text, sent only when a dynamic <title> changed. */
   title?: string;
+  /**
+   * The attributes of <html> and <body> that changed, for a tag with an action in it.
+   * With a full tree, all attributes of such a tag.
+   */
+  tags?: ChangedTags;
   /** The number of the message format, in each message with a full tree. */
   wire?: number;
   /**

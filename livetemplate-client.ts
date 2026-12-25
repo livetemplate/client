@@ -702,9 +702,9 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Changes the page, then the title of the tab. The server sends a title only when
-   * a <title> with an action changed. It is plain text, and document.title never
-   * parses it as HTML.
+   * Changes the page, then the title of the tab and the attributes of <html> and
+   * <body>. The server sends these only when a tag with an action changed. The title
+   * is plain text, and document.title never parses it as HTML.
    */
   private actOnPage(message: PageMessage, from: Origin): void {
     const { update } = message;
@@ -753,6 +753,7 @@ export class LiveTemplateClient {
     const done = replies.filter((r) => !again.includes(r));
     this.useReplies(done);
     if (typeof update.title === "string") this.setDocumentTitle(update.title);
+    if (update.tags && this.ownsPage) this.pageTags?.update(update.tags, "s" in update.tree);
     if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
     for (const { meta } of done) this.dispatchUpdated(meta, rules);
     for (const { message, submission } of again) this.actOnPage(message!, { submission, again: true });
@@ -830,7 +831,7 @@ export class LiveTemplateClient {
       );
     }
 
-    this.pageTags ??= new PageTags();
+    this.pageTags ??= new PageTags(this.wrapperElement);
     this.webSocketManager.disconnect();
 
     // Arm everything that sends before the handshake, not after it: on a

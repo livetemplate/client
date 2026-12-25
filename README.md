@@ -99,7 +99,7 @@ A page can embed a LiveTemplate app that is not the page itself, for example a w
 const client = new LiveTemplateClient({ wsUrl, liveUrl, updateDocumentTitle: false });
 ```
 
-The client then never changes `document.title`, neither for a live `<title>` in an update nor after a link navigation. The attributes of `<html>` and `<body>` stay too.
+The client then never changes `document.title`, neither for a live `<title>` in an update nor after a link navigation. It does not change the attributes of `<html>` and `<body>`.
 
 ### Debug mode
 

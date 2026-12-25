@@ -69,6 +69,15 @@ describe("LiveTemplateClient live title", () => {
     expect(document.head.querySelector("b")).toBeNull();
   });
 
+  it("gives <html> the attributes that an update changes", async () => {
+    document.documentElement.lang = "en";
+    await connected();
+    receive({ tags: { html: { lang: "de", "data-theme": "dark" } } });
+    receive({ tree: { 0: "y" }, tags: { html: { "data-theme": null } } });
+    expect([...document.documentElement.attributes].map((a) => `${a.name}=${a.value}`)).toEqual(["lang=de"]);
+    document.documentElement.removeAttribute("lang");
+  });
+
   it("sets the title from an action's HTTP response too", async () => {
     await connected();
     (globalThis.fetch as jest.Mock).mockImplementation(() =>
@@ -96,6 +105,12 @@ describe("LiveTemplateClient live title", () => {
       await connected({ updateDocumentTitle: false });
       receive({ title: "(3) Inbox" });
       expect(document.title).toBe("Inbox");
+    });
+
+    it("leaves the attributes of <html> alone", async () => {
+      await connected({ updateDocumentTitle: false });
+      receive({ tags: { html: { lang: "de" } } });
+      expect(document.documentElement.attributes).toHaveLength(0);
     });
 
     it("still applies the tree of that update", async () => {
