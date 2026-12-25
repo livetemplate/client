@@ -48,9 +48,10 @@ import {
   RANGE_PLACEHOLDER_ATTR,
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
-import { ChangeAutoWirer } from "./state/change-auto-wirer";
+import { ChangeAutoWirer, OWN_FORM } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions } from "./state/open-actions";
 import { FULL_PAGE, Repair, type Reply } from "./state/repair";
+import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
 import { UploadHandler } from "./upload/upload-handler";
@@ -177,8 +178,8 @@ export class LiveTemplateClient {
   private domBehindState = false;
   /** The stage of the update that runs now. */
   private stage: "merge" | "render" | "patch" = "merge";
-  private nodesAddedThisRender: number = 0;
-  private directiveTouchedThisRender: boolean = false;
+  /** Without it, the next look for lvt-* attributes reads the full page. */
+  private changes: Changes | undefined;
   private readonly focusManager: FocusManager;
   private readonly logger: Logger;
 
@@ -403,9 +404,7 @@ export class LiveTemplateClient {
       nodeKeys: this.nodeKeys,
       renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      onNodeAdded: () => {
-        this.nodesAddedThisRender++;
-      },
+      onNodeAdded: (row) => this.changes?.add(row),
     });
     this.focusManager = new FocusManager(this.logger.child("FocusManager"));
 
@@ -866,6 +865,8 @@ export class LiveTemplateClient {
     this.eventDelegator.setupWindowEventDelegation();
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
+    this.forgetChanges();
+    this.changes = new Changes(this.wrapperElement);
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
@@ -1022,6 +1023,7 @@ export class LiveTemplateClient {
     this.treeRenderer.reset();
     this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
+    this.forgetChanges();
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
     this.loadingIndicator.hide();
@@ -1994,6 +1996,7 @@ export class LiveTemplateClient {
       rules.ok = false;
       rules.failed = { stage: this.stage, because: String(error) };
       this.domBehindState = true;
+      this.forgetChanges();
       this.focusManager.restoreFocusedElement();
       return rules;
     } finally {
@@ -2009,20 +2012,9 @@ export class LiveTemplateClient {
   /** Merge, Render and Patch. Returns false when the page stays as it is. */
   private changePage(element: Element, update: TreeNode, rules: UpdateRules): boolean {
     this.stage = "merge";
-    // Reset per-render counters before applying the update.
-    // - nodesAddedThisRender: incremented by morphdom.onNodeAdded and the
-    //   applier's onNodeAdded callback for i/a/p ops.
-    // - directiveTouchedThisRender: set by morphdom.onBeforeElUpdated when
-    //   it processes an element carrying a directive attribute (lvt-fx:*,
-    //   lvt-on:*, lvt-el:*) — covers attribute-only morphs that don't add
-    //   nodes but do change directive bindings, so the post-render scans
-    //   still need to wire them.
-    // Either signal triggers the wrapper-wide directive scans below.
-    this.nodesAddedThisRender = 0;
     this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
+    if (this.changes?.element !== element) this.forgetChanges();
     const domBehindState = this.domBehindState;
-    // A failed update can leave new elements that no handler saw.
-    this.directiveTouchedThisRender = domBehindState;
 
     // Apply update to internal state and get reconstructed HTML.
     // A top-level list that canApplyTargeted accepts comes as targetedOps for the
@@ -2190,6 +2182,7 @@ export class LiveTemplateClient {
     }
 
     this.stage = "patch";
+    this.changes?.patch();
     this.nodeKeys.update(result.rowIds); // not for an update that waits
 
     // Build morphdom options once so the applier's `u` op (which morphdoms
@@ -2269,14 +2262,9 @@ export class LiveTemplateClient {
           reapplyClientOwnedState(f, t);
         }
 
-        // Track newly-introduced directive attributes so the post-render
-        // scan can wire any new lvt-fx:/lvt-on:/lvt-el: bindings even on
-        // renders that wouldn't otherwise trigger a wrapper-wide scan.
-        // Only flag when the directive attribute is NEW on toEl (not
-        // already present on fromEl) — otherwise high-frequency `u` ops
-        // on rows that ALREADY carry a directive (e.g. Todos rows with
-        // `lvt-fx:animate`) would trigger a wrapper-wide scan on every
-        // render even though no new binding needs wiring.
+        // An element that gets a new lvt-* attribute can need a handler. One
+        // whose empty attribute gets a value too, because the registry skips an
+        // empty one.
         if (
           toEl.nodeType === Node.ELEMENT_NODE &&
           fromEl.nodeType === Node.ELEMENT_NODE
@@ -2291,9 +2279,10 @@ export class LiveTemplateClient {
               n.charCodeAt(1) === 0x76 /* v */ &&
               n.charCodeAt(2) === 0x74 /* t */ &&
               n.charCodeAt(3) === 0x2d /* - */ &&
-              !fromElement.hasAttribute(n)
+              !fromElement.getAttribute(n) &&
+              (toAttrs[i].value !== "" || !fromElement.hasAttribute(n))
             ) {
-              this.directiveTouchedThisRender = true;
+              this.changes?.touched.add(fromElement);
               break;
             }
           }
@@ -2325,7 +2314,7 @@ export class LiveTemplateClient {
           for (let i = 0; i < fromAttrs.length; i++) {
             const attr = fromAttrs[i];
             if (!toElement.hasAttributeNS(attr.namespaceURI, attr.localName)) {
-              toElement.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+              toElement.setAttributeNode(attr.cloneNode() as Attr);
             }
           }
         }
@@ -2466,6 +2455,11 @@ export class LiveTemplateClient {
         }
 
         if (fromEl.isEqualNode(toEl)) return false;
+        if (toEl.hasAttribute("name")) this.changes?.named.add(fromEl);
+        // The client watches the fields in this form from now on.
+        if (fromEl.localName === "form" && fromEl.matches(OWN_FORM) && !toEl.matches(OWN_FORM)) {
+          this.changes?.add(fromEl);
+        }
         return true;
       },
       // The text of a textarea is the server's, and its value is the user's. A
@@ -2501,7 +2495,7 @@ export class LiveTemplateClient {
           node.value = node.textContent ?? "";
         }
         if (node.nodeType === Node.ELEMENT_NODE) {
-          this.nodesAddedThisRender++;
+          this.changes?.add(node);
         }
       },
     };
@@ -2547,6 +2541,7 @@ export class LiveTemplateClient {
       decide(!placed ? "z4" : !applied ? "z5" : !morphAroundRows ? "z6" : "z7");
       if (!morphAroundRows) {
         if (!applied) {
+          this.forgetChanges(); // an operation can stop before it notes its row
           this.logger.warn(
             "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from the new tree for a full morphdom sync"
           );
@@ -2586,6 +2581,7 @@ export class LiveTemplateClient {
           }
         }
         if (pass === 1) {
+          this.forgetChanges(); // the pass can stop before it notes an element
           Object.assign(rules.z[0], { applied: false, because: "an element lost its place" });
           decide("z8");
         }
@@ -2633,12 +2629,18 @@ export class LiveTemplateClient {
     // A handler's category decides whether it runs on a render that changed
     // nothing structural (see attribute-registry.ts). `wire-idempotent`
     // handlers only attach listeners, and find nothing new on a page with the
-    // same elements, so they are skipped unless morphdom added a node or touched a directive attribute.
-    const domChanged =
-      this.nodesAddedThisRender > 0 || this.directiveTouchedThisRender;
+    // same elements, so they are skipped unless an element was added or got a
+    // new lvt-* attribute.
+    const { changes } = this;
+    // Both note what a handler adds: this look for the handlers after it, and the
+    // next look for all.
+    changes?.watch();
+    this.changes = new Changes(element);
+    const domChanged = changes?.any ?? true;
     const roots = {
       scanRoot: element,
       wrapperRoot: this.wrapperElement || element,
+      changes,
     };
     runRegisteredHandlers(roots, this.boundSend, domChanged);
 
@@ -2647,7 +2649,7 @@ export class LiveTemplateClient {
       // (lvt-on:, lvt-mod:, lvt-key) must remain single-implementation, and a
       // second delegator would fork the protocol. Handlers extend the event
       // SET via `delegatedEvents`, never the routing.
-      this.eventDelegator.setupDOMEventTriggerDelegation(element);
+      this.eventDelegator.setupDOMEventTriggerDelegation(changes);
     }
 
     // Instance-bound built-ins: handlers that need a per-client object rather
@@ -2657,7 +2659,14 @@ export class LiveTemplateClient {
 
     // changeAutoWirer always runs: its eviction loop must process
     // wirings on removed elements too, regardless of additions.
-    this.changeAutoWirer.wireElements();
+    this.changeAutoWirer.wireElements(changes);
+    changes?.stop();
+  }
+
+  /** The next look for lvt-* attributes reads the full page. */
+  private forgetChanges(): void {
+    this.changes?.stop();
+    this.changes = undefined;
   }
 
   /**
