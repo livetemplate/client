@@ -1,0 +1,627 @@
+/** @jest-environment node */
+import { EditWorld } from "./helpers/edit-world";
+import * as rule from "../state/user-edits";
+import type { Action, Decision, Field, Update, Value } from "../state/user-edits";
+
+const click = (n: number): Action => ({ n, automatic: false });
+const automatic = (n: number): Action => ({ n, automatic: true });
+const reply = (action: Action, value?: Value, result: "accepted" | "refused" = "accepted"): Update => ({
+  from: action,
+  value,
+  ended: [{ n: action.n, result }],
+});
+const push = (value: Value): Update => ({ from: "push", value });
+
+/** Does the steps one after the other, and returns the last decision. */
+function after(server: Value, ...steps: ((f: Field) => Decision)[]): Decision {
+  return steps.reduce<Decision>(({ field }, step) => step(field), { field: rule.newField(server), keptBack: false, hold: [] });
+}
+const edits = (value: Value, last = 0) => (f: Field) => rule.userEdits(f, value, last);
+const saves = (action: Action, value: Value) => (f: Field) => rule.saveStarts(f, action, value);
+const gets = (u: Update) => (f: Field) => rule.update(f, u);
+
+describe.each<[string, Value, Value, Value]>([
+  ["a text", "old", "mine", "theirs"],
+  ["a tick", false, true, false],
+  ["a radio group without a choice", null, "red", "blue"],
+  ["a select", "a", "b", "c"],
+  ["a select with more than one choice", ["a"], ["a", "b"], []],
+])("the table, for %s", (_, old, mine, theirs) => {
+  // A tick has two values, so a third one is only possible for the others.
+  const hasThird = typeof old !== "boolean";
+  const isSaved = [edits(mine), saves(click(1), mine), gets(reply(click(1), mine))];
+
+  it("1: an accepted text stays if the first tree has the value from before the edit", () => {
+    const d = after(old, ...isSaved, gets({ from: "connect", value: old }));
+    expect(d.write).toBeUndefined();
+    expect(d.field.shown).toEqual(mine);
+  });
+
+  it("1: a text that the server did not accept stays, and a new value is kept back", () => {
+    const d = after(old, edits(mine), saves(click(1), mine), (f) => rule.saveEnds(f, { n: 1, result: "lost" }),
+      gets({ from: "connect", value: theirs }));
+    expect(d).toMatchObject({ keptBack: hasThird, field: { shown: mine } });
+    expect(d.write).toBeUndefined();
+  });
+
+  if (hasThird) {
+    it("1: a third value replaces an accepted text", () => {
+      expect(after(old, ...isSaved, gets({ from: "connect", value: theirs })).write).toEqual(theirs);
+    });
+
+    it("4: the second push with the same value writes nothing", () => {
+      const d = after(old, edits(mine), gets(push(theirs)), gets(push(theirs)));
+      expect(d.write).toBeUndefined();
+      expect(d.keptBack).toBe(true);
+    });
+  }
+
+  it("3: writes the value that it kept back when the server accepted the text", () => {
+    const other = hasThird ? theirs : old;
+    const steps = [edits(mine), saves(click(1), mine), gets(push(other)), gets(reply(click(1)))];
+    expect(after(hasThird ? old : null, ...steps).write).toEqual(other);
+  });
+
+  it("3: a refused save writes nothing", () => {
+    const d = after(old, edits(mine), saves(click(1), mine), gets(push(theirs)), gets(reply(click(1), undefined, "refused")));
+    expect(d.write).toBeUndefined();
+    expect(d.field.shown).toEqual(mine);
+  });
+
+  it("4: a value that did not change writes nothing", () => {
+    expect(after(old, edits(mine), saves(click(1), mine), gets(reply(click(1), old))).write).toBeUndefined();
+  });
+
+  it("5: writes a changed value if there is no edit", () => {
+    expect(after(old, gets(push(mine))).write).toEqual(mine);
+    expect(after(mine, gets(push(mine))).write).toBeUndefined();
+  });
+
+  it("6: the answer to an action that started after the edit writes", () => {
+    const start = hasThird ? old : null;
+    expect(after(start, edits(mine), gets(reply(click(1), theirs))).write).toEqual(theirs);
+    expect(after(start, edits(mine), gets({ from: click(1), value: theirs })).write).toEqual(theirs);
+  });
+
+  it("7: the answer to an action that started before the edit does not write", () => {
+    const d = after(hasThird ? old : null, edits(mine, 1), gets(reply(click(1), theirs)));
+    expect(d.write).toBeUndefined();
+    expect(d.keptBack).toBe(true);
+  });
+
+  it("8: a push replaces a text that the server accepted", () => {
+    expect(after(old, ...isSaved, gets(push(old))).write).toEqual(old);
+    // The app did not store it, so the page still shows the text of the user.
+    const d = after(hasThird ? old : null, edits(mine), saves(click(1), mine), gets(reply(click(1))), gets(push(theirs)));
+    expect(d.write).toEqual(theirs);
+  });
+});
+
+describe("2: lvt-on:click of a checkbox or a radio button", () => {
+  const clicks = (n: number, value: Value) => (f: Field) => rule.saveStarts(f, click(n), value, true);
+
+  it("shows the value of the server, also if it did not change", () => {
+    expect(after(false, clicks(1, true), edits(true, 1), gets(reply(click(1), undefined, "refused"))).write).toBe(false);
+    expect(after(null, clicks(1, "red"), edits("red", 1), gets(reply(click(1)))).write).toBeNull();
+  });
+
+  it("writes nothing for a lost action, a later edit or a later result", () => {
+    expect(after(false, clicks(1, true), (f) => rule.saveEnds(f, { n: 1, result: "lost" })).write).toBeUndefined();
+    expect(after("a", clicks(1, "b"), edits("c", 1), gets(reply(click(1)))).write).toBeUndefined();
+    expect(after(false, clicks(1, true), gets({ from: click(1) })).write).toBeUndefined();
+  });
+});
+
+describe("ctx.ResetField", () => {
+  it("shows the value of the server, also if it did not change", () => {
+    expect(after("", edits("mine"), gets({ from: "push", reset: true })).write).toBe("");
+    expect(after("", edits("mine"), gets({ ...reply(click(1)), reset: true })).write).toBe("");
+  });
+
+  it("leaves a text that the user typed after the action", () => {
+    const d = after("", edits("mine", 1), gets({ ...reply(click(1), "new"), reset: true }));
+    expect(d.write).toBeUndefined();
+    expect(d.keptBack).toBe(true);
+  });
+
+  it("removes a date that is typed in part, and waits for a composition", () => {
+    const part = after("", (f) => rule.userEdits(f, "", 0, true), gets({ from: "push", reset: true, focused: true }));
+    expect(part).toMatchObject({ write: "", hold: [] });
+    const composing = after("", rule.compositionStarts, edits("か"), gets({ from: "push", reset: true }));
+    expect(composing.write).toBeUndefined();
+    expect(rule.compositionEnds(composing.field).write).toBe("");
+  });
+});
+
+describe("a date that is typed in part", () => {
+  const typesPart = (f: Field) => rule.userEdits(f, "", 0, true);
+
+  it("keeps its attributes and its value until it is complete", () => {
+    const d = after("", typesPart, gets({ from: "push", value: "2024-01-01", focused: true }));
+    expect(d).toMatchObject({ keptBack: true, hold: ["value", "min", "max", "step"] });
+    expect(d.write).toBeUndefined();
+    expect(edits("2025-01-01")(d.field)).toMatchObject({ keptBack: true, hold: [], field: { shown: "2025-01-01" } });
+  });
+
+  it("gets the value when the user leaves it, but not if the user typed after the value came", () => {
+    const came = after("", typesPart, gets({ from: "push", value: "2024-01-01", focused: true }));
+    expect(rule.userLeaves(came.field)).toMatchObject({ write: "2024-01-01", hold: [] });
+    const later = rule.userLeaves(typesPart(came.field).field);
+    expect(later.write).toBeUndefined();
+    expect(later.hold).not.toEqual([]);
+  });
+
+  it("is found before an update, because the browser sends no event for it", () => {
+    const d = after("", (f) => rule.lookAtPart(f, true, 0), gets({ from: "push", value: "2024-01-01", focused: true }));
+    expect(d.write).toBeUndefined();
+    expect(rule.lookAtPart(d.field, false, 0).hold).toEqual([]);
+  });
+
+  it("never counts as sent", () => {
+    const d = after("", typesPart, saves(click(1), ""), gets(reply(click(1))), gets(push("2024-01-01")));
+    expect(d.write).toBeUndefined();
+  });
+});
+
+describe("a lost save of a text that the user changed after it", () => {
+  const isLost = (n: number) => (f: Field) => rule.saveEnds(f, { n, result: "lost" });
+  const full = gets({ from: "full", value: "ab" });
+
+  it("does not bring the old text back, if the text is the value of the server", () => {
+    expect(after("a", edits("ab"), saves(click(1), "ab"), isLost(1), edits("a", 1), full).write).toBeUndefined();
+  });
+
+  it("does not bring the old text back, if the server accepted the text before", () => {
+    const d = after("", edits("a"), saves(click(1), "a"), gets(reply(click(1), "a")),
+      edits("ab", 1), saves(click(2), "ab"), isLost(2), edits("a", 2), full);
+    expect(d.write).toBeUndefined();
+    const saved = [saves(click(3), "a"), gets(reply(click(3), "a")), gets(push("Z"))];
+    expect(saved.reduce((f, step) => step(f.field), d).write).toBe("Z");
+  });
+});
+
+describe("a value of a different person never takes the place of the text of the user", () => {
+  const tree = (value: Value) => gets({ from: "connect", value });
+  const isSaved = [edits("a"), saves(click(1), "a"), gets(reply(click(1)))];
+  const clicksRed = (f: Field) => rule.saveStarts(f, click(1), "red", true);
+
+  it.each<[string, Value, ((f: Field) => Decision)[]]>([
+    ["row 1", "", [...isSaved, tree("Z")]],
+    ["row 2", null, [clicksRed, gets(push("Z")), gets(reply(click(1)))]],
+    ["row 3", "", [edits("a"), saves(click(1), "a"), gets(push("Z")), gets(reply(click(1)))]],
+    ["row 3, from the answer to an earlier action", "", [
+      edits("a", 1), saves(click(2), "a"), gets(reply(click(1), "Z")), gets(reply(click(2))),
+    ]],
+    ["row 3, from the full page", "", [
+      edits("a"), saves(click(1), "a"), gets({ from: "full", value: "Z", held: [] }), gets(reply(click(1))),
+    ]],
+    ["row 8", "", [...isSaved, gets(push("Z"))]],
+  ])("%s: after a lost state, the field shows the server again", (_, first, steps) => {
+    const d = after(first, ...steps);
+    expect(d.write).toBe("Z");
+    expect(rule.update(d.field, { from: "connect", value: first }).write).toBe(first);
+    expect(rule.update(d.field, push("Y")).write).toBe("Y");
+  });
+
+  it("but the answer to the save does, also with ctx.ResetField", () => {
+    const d = after("", edits("ABC"), saves(click(1), "ABC"), gets({ ...reply(click(1), "abc"), reset: true }), tree(""));
+    expect(d.field.shown).toBe("abc");
+  });
+});
+
+describe("the saves that count", () => {
+  it("a lost save says nothing about a text that the user typed after the client wrote", () => {
+    const d = after("s", edits("ab"), saves(click(1), "ab"),
+      gets({ from: click(2), value: "Z", ended: [{ n: 1, result: "lost" }, { n: 2, result: "accepted" }] }),
+      edits("Zq", 2), edits("Z", 2), gets(push("Y")));
+    expect(d.write).toBe("Y");
+  });
+
+  it("a lost save says nothing after a later one was accepted", () => {
+    const d = after("", saves(click(1), ""), saves(click(2), ""), edits("a", 2),
+      gets({ from: click(2), value: "a", ended: [{ n: 1, result: "lost" }, { n: 2, result: "accepted" }] }), gets(push("Z")));
+    expect(d.write).toBe("Z");
+  });
+
+  it("a save from before the edit is no save of its text, also if its answer comes later", () => {
+    const d = after(null, edits("red"), saves(click(1), "red"),
+      (f) => rule.saveStarts(f, click(2), "blue", true), gets(reply(click(2))),
+      edits("red", 2), saves(click(3), "red"), gets(push("green")), gets(reply(click(1))),
+      gets(reply(click(3), undefined, "refused")));
+    expect(d.write).toBeUndefined();
+    expect(d).toMatchObject({ keptBack: true, field: { shown: "red" } });
+  });
+});
+
+it("does not change its arguments", () => {
+  const field = Object.freeze(rule.newField("a"));
+  rule.userEdits(field, "b", 0);
+  rule.saveStarts(field, click(1), "a");
+  rule.update(field, push("c"));
+  rule.compositionStarts(field);
+  expect(field).toEqual(rule.newField("a"));
+});
+
+/** Named cases. The checks of the world run in each step too. */
+describe("traces", () => {
+  let w: EditWorld;
+  const answer = () => {
+    w.serve();
+    w.receive();
+  };
+  const pushes = (...args: Parameters<EditWorld["push"]>) => {
+    w.push(...args);
+    w.receive();
+  };
+  const reconnects = (lostState: boolean) => {
+    w.close(lostState);
+    w.connect();
+    w.receive();
+  };
+
+  beforeEach(() => {
+    w = new EditWorld({ note: "", title: "a", done: false, day: "" });
+  });
+
+  it("a letter deleted while the save of the longer text is open does not come back", () => {
+    w.type("title", "ab");
+    w.submit(["title"]);
+    w.type("title", "a");
+    answer();
+    expect(w.shown.title).toBe("a");
+    w.submit(["title"]);
+    answer();
+    expect(w.shown.title).toBe("a");
+    w.settle();
+  });
+
+  it("a, ab, a with the last save refused: the next push leaves the text", () => {
+    for (const [text, result] of [["a", "accepted"], ["ab", "accepted"], ["a", "refused"]] as const) {
+      w.type("note", text);
+      w.submit(["note"], { answer: result });
+      answer();
+    }
+    pushes({ note: "Z" });
+    expect(w.shown.note).toBe("a");
+  });
+
+  it("a, ab, a with the last save refused after a push: the value stays kept back", () => {
+    for (const text of ["a", "ab"]) {
+      w.type("note", text);
+      w.submit(["note"]);
+      answer();
+    }
+    w.type("note", "a");
+    w.submit(["note"], { answer: "refused" });
+    w.push({ note: "Z" });
+    w.serve();
+    w.receive();
+    w.receive();
+    expect(w.shown.note).toBe("a");
+  });
+
+  it("a refused text that a different person also wrote, and then changed", () => {
+    w.type("note", "a");
+    w.submit(["note"], { answer: "refused" });
+    pushes({ note: "a" });
+    pushes({ note: "Z" });
+    answer();
+    expect(w.shown.note).toBe("a");
+  });
+
+  it("a saved, ab open, and back to a: a push leaves the text", () => {
+    w.type("note", "a");
+    w.submit(["note"]);
+    answer();
+    w.type("note", "ab");
+    w.submit(["note"]);
+    w.type("note", "a");
+    pushes({ note: "Z" });
+    answer();
+    expect(w.shown.note).toBe("a");
+  });
+
+  it("the same text two times, the second refused: the server has the text", () => {
+    w.type("note", "x");
+    w.submit(["note"], { store: "not" });
+    w.submit(["note"], { answer: "refused" });
+    w.serve();
+    w.push({ note: "Z" });
+    w.serve();
+    w.receive();
+    w.receive();
+    expect(w.shown.note).toBe("x");
+    w.receive();
+    expect(w.shown.note).toBe("Z");
+  });
+
+  it("the same text two times, the second lost, and a first tree with the first value", () => {
+    w.type("note", "x");
+    w.submit(["note"]);
+    answer();
+    w.submit(["note"]);
+    pushes({ note: "Z" });
+    expect(w.shown.note).toBe("x");
+    reconnects(true);
+    expect(w.shown.note).toBe("x");
+  });
+
+  it("a lost save that the server stored, then a first tree", () => {
+    w.type("note", "ab");
+    w.submit(["note"]);
+    w.serve();
+    reconnects(false);
+    expect(w.shown.note).toBe("ab");
+    reconnects(true);
+    expect(w.shown.note).toBe("ab");
+  });
+
+  it("a lost save that the server stored, and the user deleted a letter after it", () => {
+    w.type("title", "ab");
+    w.submit(["title"]);
+    w.serve();
+    w.close();
+    w.type("title", "a");
+    w.connect();
+    w.receive();
+    expect(w.shown.title).toBe("a");
+  });
+
+  it("a saved text, a lost save of a longer text that the server stored, and a deleted letter", () => {
+    w.type("note", "ab");
+    w.submit(["note"]);
+    answer();
+    w.type("note", "abc");
+    w.submit(["note"]);
+    w.serve();
+    w.close();
+    w.type("note", "ab");
+    w.connect();
+    w.receive();
+    expect(w.shown.note).toBe("ab");
+  });
+
+  it("a lost save that the server stored, and then the text that it accepted before", () => {
+    w.type("note", "ab");
+    w.submit(["note"]);
+    answer();
+    w.type("note", "abc");
+    w.submit(["note"]);
+    w.serve();
+    reconnects(false);
+    w.type("note", "ab");
+    reconnects(false);
+    expect(w.shown.note).toBe("ab");
+  });
+
+  it("a saved text that the server cleaned, shown when the user leaves, and then a lost state", () => {
+    w.type("note", "ABC");
+    w.autosave("note", { store: "clean" });
+    answer();
+    expect(w.shown.note).toBe("ABC");
+    w.enter(undefined);
+    expect(w.shown.note).toBe("abc");
+    reconnects(true);
+    expect(w.shown.note).toBe("abc");
+  });
+
+  it("a push that was kept back, a longer text, and a save that the app does not store", () => {
+    w.type("note", "a");
+    pushes({ note: "Z" });
+    w.type("note", "ab");
+    w.submit(["note"], { store: "not" });
+    answer();
+    expect(w.shown.note).toBe("Z");
+    w.settle();
+  });
+
+  it("a first tree keeps a new value back, as a push does", () => {
+    w.type("note", "a");
+    pushes({ note: "Z" });
+    reconnects(false);
+    expect(w.shown.note).toBe("a");
+    w.submit(["note"], { store: "not" });
+    answer();
+    expect(w.shown.note).toBe("Z");
+  });
+
+  it("a first tree with the value from before the first edit keeps nothing back", () => {
+    w.type("note", "a");
+    reconnects(false);
+    w.submit(["note"], { store: "not" });
+    answer();
+    expect(w.shown.note).toBe("a");
+  });
+
+  it("a, ab, a with a push: the reply to the refused ab writes the value, because the server accepted a", () => {
+    w.type("note", "a");
+    w.submit(["note"]);
+    w.type("note", "ab");
+    w.submit(["note"], { answer: "refused" });
+    w.type("note", "a");
+    w.serve();
+    w.push({ note: "Z" });
+    w.serve();
+    w.receive();
+    w.receive();
+    expect(w.shown.note).toBe("a");
+    w.receive();
+    expect(w.shown.note).toBe("Z");
+    w.settle();
+  });
+
+  it("a lost state, and then a push", () => {
+    w.type("note", "x");
+    w.submit(["note"]);
+    answer();
+    reconnects(true);
+    pushes({ note: "Z" });
+    expect(w.shown.note).toBe("x");
+  });
+
+  it("ABC stored as abc, then a lost state and a push", () => {
+    w.type("note", "ABC");
+    w.submit(["note"], { store: "clean" });
+    answer();
+    expect(w.shown.note).toBe("abc");
+    reconnects(true);
+    expect(w.shown.note).toBe("abc");
+    pushes({ note: "Z" });
+    expect(w.shown.note).toBe("abc");
+  });
+
+  it("ABC stored as abc, a first tree with abc, and then a lost state", () => {
+    w.type("title", "ABC");
+    w.submit(["title"], { store: "clean" });
+    w.serve();
+    w.receive(0, true);
+    reconnects(false);
+    expect(w.shown.title).toBe("abc");
+    reconnects(true);
+    expect(w.shown.title).toBe("abc");
+  });
+
+  it("two saves with the same clean text, then a lost state", () => {
+    w.type("note", "John");
+    w.submit(["note"], { store: "clean" });
+    w.type("note", "John ");
+    w.submit(["note"], { store: "clean" });
+    answer();
+    expect(w.shown.note).toBe("John ");
+    answer();
+    expect(w.shown.note).toBe("john");
+    reconnects(true);
+    expect(w.shown.note).toBe("john");
+  });
+
+  it("the server cleans John while the user types", () => {
+    w.type("note", "John ");
+    w.autosave("note", { store: "clean" });
+    answer();
+    expect(w.shown.note).toBe("John ");
+    w.type("note", w.shown.note + "Smith");
+    w.autosave("note", { store: "clean" });
+    answer();
+    expect(w.shown.note).toBe("John Smith");
+    w.enter(undefined);
+    expect(w.shown.note).toBe("john smith");
+  });
+
+  it("the server cleans John, and the value was kept back before", () => {
+    w.type("note", "John");
+    w.autosave("note", { store: "clean" });
+    w.type("note", "John ");
+    w.autosave("note", { store: "clean" });
+    answer();
+    answer();
+    expect(w.shown.note).toBe("John ");
+    w.enter(undefined);
+    expect(w.shown.note).toBe("john");
+  });
+
+  it("a draft: the text that was sent does not come back", () => {
+    w.type("note", "h");
+    w.autosave("note");
+    answer();
+    w.type("note", "hi");
+    w.waitingSaves.add("note");
+    w.submit(["note"], { store: "not", sets: { note: "" } });
+    w.settle();
+    expect(w.shown.note).toBe("");
+    expect(w.sent.size).toBe(2);
+  });
+
+  it("a draft: with a late automatic save after the submit, the text comes back", () => {
+    w.type("note", "h");
+    w.autosave("note");
+    answer();
+    w.type("note", "hi");
+    w.submit(["note"], { store: "not", sets: { note: "" } });
+    w.autosave("note");
+    answer();
+    answer();
+    w.enter(undefined);
+    expect(w.shown.note).toBe("hi");
+  });
+
+  it("an answer in the middle of a composition", () => {
+    w.compose("note", "h");
+    w.compose("note", "Hel");
+    w.autosave("note", { store: "clean" });
+    answer();
+    expect(w.shown.note).toBe("Hel");
+    w.compose("note", "Hello");
+    w.endComposition();
+    expect(w.shown.note).toBe("Hello");
+    w.autosave("note");
+    answer();
+    expect(w.shown.note).toBe("Hello");
+  });
+
+  it("a date that is typed in part, and a push of min", () => {
+    w.typePart("day", "12");
+    pushes({}, { min: true });
+    pushes({ day: "2024-01-01" }, { min: true });
+    expect(w.part.day).toBe("12");
+    w.enter("note");
+    expect(w.shown.day).toBe("2024-01-01");
+  });
+
+  it("unsent text, and the automatic save of a different field brings a change of it", () => {
+    w.type("title", "mine");
+    w.type("note", "x");
+    w.autosave("note", { sets: { title: "Z" } });
+    answer();
+    expect(w.shown.title).toBe("mine");
+  });
+
+  it("a reply that waits for the full page counts before a first tree", () => {
+    w.type("note", "ABC");
+    w.submit(["note"], { store: "clean" });
+    w.serve();
+    w.receive(0, true);
+    w.close();
+    w.connect();
+    w.receive();
+    expect(w.shown.note).toBe("abc");
+  });
+
+  it("a failed update: the full page is a push, and then the reply counts", () => {
+    w.type("note", "ABC");
+    w.submit(["note"], { store: "clean" });
+    w.serve();
+    w.receive(0, true);
+    w.serve();
+    expect(w.shown.note).toBe("ABC");
+    w.receive();
+    expect(w.shown.note).toBe("abc");
+  });
+
+  it("a late answer over HTTP waits for the full page, so a tick does not go back", () => {
+    w = new EditWorld({ done: false }, { http: true });
+    w.clickBox("done", true);
+    w.click();
+    w.serve();
+    w.serve();
+    w.receive(1);
+    w.receive();
+    expect(w.shown.done).toBe(true);
+    w.settle();
+    expect(w.shown.done).toBe(true);
+  });
+
+  it("answers over HTTP in the wrong sequence", () => {
+    w = new EditWorld({ note: "" }, { http: true });
+    w.type("note", "a");
+    w.submit(["note"]);
+    w.type("note", "ab");
+    w.submit(["note"]);
+    w.serve();
+    w.serve();
+    w.receive(1);
+    expect(w.shown.note).toBe("ab");
+    w.receive();
+    w.settle();
+    expect(w.shown.note).toBe("ab");
+  });
+});

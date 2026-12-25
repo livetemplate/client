@@ -1,0 +1,683 @@
+/**
+ * A user, a client and a server with a slow network, all without a page. The client
+ * asks state/user-edits.ts what to write. The checks use only the log of this file:
+ * what the user typed last, what the server got, accepted and stored, and what the
+ * client received. They never read the record of the rule. But `permits` and `checkShows`
+ * say again what the plan permits, so a sentence of the plan that is wrong passes here.
+ */
+import type { ActionResult, EndedAction } from "../../state/open-actions";
+import * as rule from "../../state/user-edits";
+import type { Action, Decision, Field, Update, Value } from "../../state/user-edits";
+
+export type Values = Record<string, Value>;
+
+/** What the server does with an action. */
+export interface Does {
+  /** With "unread", the server cannot read the message, and gives no reply. */
+  answer?: "accepted" | "refused" | "unread";
+  store?: "asSent" | "clean" | "not";
+  /** Fields that the action changes itself, or that a different person changed before it. */
+  sets?: Values;
+  reset?: string[];
+}
+
+/** Why the plan permits that a text of the user goes away. */
+export const LOSSES = [
+  "answer to a later action",
+  "answer to its own save",
+  "answer to its own save, which the server refused",
+  "replaced after the save",
+  "third value after a reconnect",
+  "equal to the server before",
+  "refused click on a box",
+  "ResetField",
+  "typed in part, then left",
+  "only a part of the choices is in the message",
+] as const;
+export type Loss = (typeof LOSSES)[number];
+
+interface Message {
+  seq: number;
+  n?: number;
+  fields: Values;
+  does: Does;
+}
+
+interface Answer {
+  from: "push" | "connect" | "full" | number;
+  /** When the server made it. */
+  t: number;
+  seq: number;
+  values: Values;
+  result?: ActionResult;
+  reset: string[];
+  /** The attribute min of the dates changed too. */
+  min?: boolean;
+}
+
+interface Typed {
+  value: Value;
+  part: string;
+  t: number;
+  /** What the server had when the user began to edit. */
+  before: Value;
+  since: number;
+  /** The first edit since the page last showed the value of the server. */
+  apart: number;
+  /** The user typed it after an action with ResetField for this field. */
+  stays?: boolean;
+  /** When the client got the last first tree and kept the text, and when the server made this tree. */
+  kept?: { at: number; from: number };
+  /**
+   * The server made this value of the text that the user saved: the same text, but
+   * clean, or something else.
+   */
+  made?: "clean" | "other";
+  /** An update had this text after the user typed it. This is when the server made the update. */
+  sentBackAt?: number;
+  /** The last text of the user that a first tree had too: the server then had this text. */
+  tree?: { value: Value; t: number };
+}
+
+interface Sent {
+  action: Action;
+  by: "automatic" | "click" | "submit";
+  t: number;
+  fields: Values;
+  box?: string;
+  ended?: { result: ActionResult; t: number };
+  /** Set if the server accepted it: what it then had. */
+  stored?: { values: Values; t: number };
+}
+
+/** Why the client looks at a field. */
+type Cause =
+  | {
+      at: "update";
+      answer: Answer;
+      changed: boolean;
+      /** The value of the server after this update. */
+      value: Value;
+      /** The value of the server before this update. */
+      before: Value;
+      /** A save of the field was open when the update arrived. */
+      wasOpen: boolean;
+      /** The replies that waited for this page. */
+      held: readonly EndedAction[];
+    }
+  | { at: "event" | "leave" };
+
+const same = (a: Value | undefined, b: Value | undefined) => JSON.stringify(a) === JSON.stringify(b);
+const clean = (v: Value): Value => (typeof v === "string" ? v.trim().toLowerCase() : v);
+
+export class EditWorld {
+  readonly trace: string[] = [];
+  readonly losses = new Map<Loss, number>();
+  /** How many answers waited until the user left the field. */
+  waited = 0;
+  readonly shown: Values;
+  readonly part: Record<string, string> = {};
+  readonly server: Values;
+  focus: string | undefined;
+  composing: string | undefined;
+  connected = true;
+  readonly waitingSaves = new Set<string>();
+  readonly toServer: Message[] = [];
+  readonly toClient: Answer[] = [];
+  readonly sent = new Map<number, Sent>();
+  typed: Record<string, Typed | undefined> = {};
+
+  private t = 0;
+  private last = 0;
+  private connectedAt = 0;
+  private lastTreeAt = 0;
+  private seq = 0;
+  private applied = 0;
+  private readonly fields: Record<string, Field> = {};
+  private readonly queue: Message[] = [];
+  private asksFull = false;
+  private held: Answer[] = [];
+  private heldBefore: EndedAction[] = [];
+  private serverThinks: Values;
+  private pageUnknown = false;
+  private readonly received: Record<string, { value: Value; t: number }> = {};
+  private readonly minWaits = new Set<string>();
+  private readonly composed: Cause[] = [];
+  private readonly lastChange: Record<string, Cause | undefined> = {};
+
+  constructor(
+    readonly first: Values,
+    private readonly o: { http?: boolean; onlyLastChoice?: boolean } = {}
+  ) {
+    this.shown = { ...first };
+    this.server = { ...first };
+    this.serverThinks = { ...first };
+    for (const [name, value] of Object.entries(first)) {
+      this.fields[name] = rule.newField(value);
+      this.received[name] = { value, t: 0 };
+    }
+  }
+
+  // The user
+
+  type(name: string, value: Value): void {
+    this.enter(name);
+    if (same(value, this.shown[name]) && !this.part[name]) return;
+    this.say(`types ${name}=${JSON.stringify(value)}`);
+    this.input(name, value, "");
+    this.decided(name, rule.userEdits(this.fields[name], value, this.last), { at: "event" });
+  }
+
+  typePart(name: string, part: string): void {
+    this.enter(name);
+    this.say(`types a part of ${name}: ${part}`);
+    this.input(name, "", part);
+    this.decided(name, rule.userEdits(this.fields[name], "", this.last, true), { at: "event" });
+  }
+
+  compose(name: string, value: string): void {
+    this.enter(name);
+    if (this.composing !== name) {
+      this.composing = name;
+      this.decided(name, rule.compositionStarts(this.fields[name]), { at: "event" });
+    }
+    this.say(`composes ${name}=${JSON.stringify(value)}`);
+    this.input(name, value, "");
+    this.decided(name, rule.userEdits(this.fields[name], value, this.last), { at: "event" });
+  }
+
+  endComposition(): void {
+    const name = this.composing;
+    if (name === undefined) return;
+    this.say(`ends the composition in ${name}`);
+    this.composing = undefined;
+    // The value counts from now on, because the table decides now.
+    if (this.composed.some((c) => c.at === "update" && c.changed)) this.received[name].t = ++this.t;
+    const typed = this.typed[name]!;
+    for (const c of this.composed) if (c.at === "update") this.sendsBack(name, typed, c.answer);
+    const causes = this.composed.splice(0);
+    this.decided(name, rule.compositionEnds(this.fields[name]), ...causes);
+    for (const c of causes) if (c.at === "update" && c.answer.from === "connect") this.tookTree(name, c.value);
+  }
+
+  enter(name: string | undefined): void {
+    if (this.focus === name) return;
+    this.endComposition();
+    const left = this.focus;
+    this.focus = name;
+    this.say(`goes to ${name ?? "no field"}`);
+    if (left !== undefined) this.decided(left, rule.userLeaves(this.fields[left]), { at: "leave" });
+  }
+
+  /** The time after the last letter is over. */
+  autosave(name: string, does: Does = {}): number {
+    this.waitingSaves.delete(name);
+    if (this.part[name]) return 0;
+    return this.act("automatic", [name], does);
+  }
+
+  /** A button that has nothing to do with the fields. */
+  click(does: Does = {}, saves: Does = {}): number {
+    this.enter(undefined);
+    for (const name of [...this.waitingSaves]) this.autosave(name, saves);
+    return this.act("click", [], does);
+  }
+
+  /** With an Enter key, the focus stays. */
+  submit(names: string[], does: Does = {}, key: "button" | "Enter" = "Enter", saves: Does = {}): number {
+    if (key === "button") this.enter(undefined);
+    this.endComposition();
+    for (const name of [...this.waitingSaves]) {
+      if (names.includes(name)) this.waitingSaves.delete(name);
+      else this.autosave(name, saves);
+    }
+    return this.act("submit", names, does);
+  }
+
+  /** `lvt-on:click` of a checkbox or a radio button. */
+  clickBox(name: string, value: Value, does: Does = {}): number {
+    this.enter(name);
+    this.input(name, value, "");
+    const n = this.act("click", [name], does, name);
+    this.decided(name, rule.userEdits(this.fields[name], value, this.last), { at: "event" });
+    return n;
+  }
+
+  // The network and the server
+
+  close(lostState = false): void {
+    if (!this.connected) return;
+    this.say(`the socket closes${lostState ? ", and the server loses its state" : ""}`);
+    this.connected = false;
+    this.toServer.length = 0;
+    this.toClient.length = 0;
+    if (lostState) Object.assign(this.server, this.first);
+    const held = new Set(this.held.map((a) => a.from));
+    const queued = new Set(this.queue.map((m) => m.n));
+    for (const [n, s] of this.sent) if (!s.ended && !held.has(n) && !queued.has(n)) this.lose(n);
+  }
+
+  connect(): void {
+    if (this.connected) return;
+    this.say("the socket opens");
+    this.connected = true;
+    this.connectedAt = this.t;
+    this.serverThinks = { ...this.server };
+    this.toClient.push({ from: "connect", t: ++this.t, seq: 0, values: { ...this.server }, reset: [] });
+    this.toServer.push(...this.queue.splice(0));
+  }
+
+  connectFails(): void {
+    if (this.connected) return;
+    this.say("a connect fails");
+    for (const { n } of this.queue.splice(0)) this.lose(n!);
+  }
+
+  /** The server handles the oldest message. */
+  serve(): void {
+    const m = this.toServer.shift();
+    if (!m) return;
+    if (m.n === undefined) {
+      this.say("the server gets __full__");
+      this.serverThinks = { ...this.server };
+      this.pageUnknown = false;
+      this.toClient.push({ from: "full", t: ++this.t, seq: m.seq, values: { ...this.server }, reset: [] });
+      return;
+    }
+    const { answer = "accepted", store = "asSent", sets = {}, reset = [] } = m.does;
+    this.say(`the server gets ${m.n}: ${JSON.stringify(m.does)}`);
+    if (answer === "unread") return;
+    Object.assign(this.server, sets);
+    if (answer === "accepted") {
+      if (store !== "not") {
+        for (const [name, v] of Object.entries(m.fields)) this.server[name] = store === "clean" ? clean(v) : v;
+      }
+      this.sent.get(m.n)!.stored = { values: { ...this.server }, t: ++this.t };
+    }
+    this.answer({ from: m.n, t: ++this.t, seq: m.seq, result: answer, reset, values: {} });
+  }
+
+  /** A change that no action of this browser caused. */
+  push(sets: Values, o: { reset?: string[]; min?: boolean } = {}): void {
+    this.say(`the server pushes ${JSON.stringify(sets)} ${JSON.stringify(o)}`);
+    Object.assign(this.server, sets);
+    if (this.connected) this.answer({ from: "push", t: ++this.t, seq: 0, values: {}, reset: o.reset ?? [], min: o.min });
+  }
+
+  /** A later result of an action that has its reply already. */
+  laterResult(n: number, sets: Values): void {
+    this.say(`a later result of ${n}: ${JSON.stringify(sets)}`);
+    Object.assign(this.server, sets);
+    if (this.connected) this.answer({ from: n, t: ++this.t, seq: 0, values: {}, reset: [] });
+  }
+
+  /** The client gets a message. Over HTTP, not always the oldest. */
+  receive(at = 0, fails = false): void {
+    const [a] = this.toClient.splice(at, 1);
+    if (!a) return;
+    this.say(`the client gets ${JSON.stringify(a)}${fails ? ", and cannot apply it" : ""}`);
+    const isWhole = a.from === "connect" || a.from === "full";
+    this.heldBefore = isWhole
+      ? this.held.flatMap(({ from, result }) => (typeof from === "number" && result ? { n: from, result } : []))
+      : [];
+    if (this.asksFull && !isWhole) {
+      this.held.push(a);
+    } else if (!isWhole && (fails || (this.o.http && a.seq < this.applied))) {
+      this.held.push(a);
+      this.askFull();
+    } else if (isWhole) {
+      const held = this.held.sort((x, y) => x.seq - y.seq);
+      this.held = [];
+      this.asksFull = false;
+      if (a.from === "connect") {
+        this.useReply(a, true, held.flatMap((h) => this.ends(h)));
+      } else {
+        this.useReply(a, true);
+        for (const h of held) this.useReply(h, h.seq > a.seq);
+      }
+      if (a.from === "connect") this.lastTreeAt = this.t;
+      this.applied = Math.max(this.applied, a.seq, ...held.map((h) => h.seq));
+    } else {
+      this.useReply(a, true);
+      this.applied = Math.max(this.applied, a.seq);
+    }
+  }
+
+  /** Over HTTP: the request does not arrive, or its answer gets lost. */
+  requestFails(stored = false): void {
+    const answer = this.toClient[0];
+    if (!stored && this.toServer[0]?.n !== undefined) {
+      this.say(`request ${this.toServer[0].n} fails`);
+      this.lose(this.toServer.shift()!.n!);
+    } else if (stored && this.toClient.length === 1 && typeof answer.from === "number") {
+      this.say(`the answer to ${answer.from} gets lost`);
+      this.toClient.length = 0;
+      this.pageUnknown = true;
+      this.lose(answer.from);
+    }
+  }
+
+  /** All that is on its way arrives, and the user goes away. */
+  settle(): void {
+    this.enter(undefined);
+    this.endComposition();
+    for (const name of [...this.waitingSaves]) this.autosave(name);
+    this.connect();
+    while (this.toServer.length || this.toClient.length) {
+      while (this.toServer.length) this.serve();
+      while (this.toClient.length) this.receive();
+    }
+    if (this.pageUnknown) {
+      this.askFull();
+      this.serve();
+      this.receive();
+    }
+    for (const name of Object.keys(this.first)) this.checkEnd(name);
+  }
+
+  // The client
+
+  private act(by: Sent["by"], names: string[], does: Does, box?: string): number {
+    const action: Action = { n: ++this.last, automatic: by === "automatic" };
+    const fields: Values = {};
+    for (const name of names) {
+      const v = this.shown[name];
+      fields[name] = Array.isArray(v) && this.o.onlyLastChoice ? v.slice(-1) : v;
+    }
+    this.say(`action ${action.n} (${by}${box ? " on a box" : ""}) ${JSON.stringify(fields)}`);
+    this.sent.set(action.n, { action, by, t: ++this.t, fields, box });
+    for (const name of names) {
+      const { [name]: field } = this.fields;
+      this.decided(name, rule.saveStarts(field, action, fields[name], box === name), { at: "event" });
+    }
+    const m = { seq: ++this.seq, n: action.n, fields, does };
+    (this.connected ? this.toServer : this.queue).push(m);
+    return action.n;
+  }
+
+  private askFull(): void {
+    if (this.asksFull) return;
+    this.asksFull = true;
+    this.toServer.push({ seq: ++this.seq, fields: {}, does: {} });
+  }
+
+  /** The actions that end with this answer, the oldest first. */
+  private ends(a: Answer): EndedAction[] {
+    if (typeof a.from !== "number" || !a.result || this.sent.get(a.from)!.ended) return [];
+    const ended: EndedAction[] = [];
+    if (!this.o.http) {
+      for (const [n, s] of this.sent) {
+        if (n < a.from && !s.ended) ended.push({ n, result: "lost" });
+      }
+    }
+    ended.push({ n: a.from, result: a.result });
+    for (const { n, result } of ended) this.sent.get(n)!.ended = { result, t: ++this.t };
+    return ended;
+  }
+
+  private lose(n: number): void {
+    this.sent.get(n)!.ended = { result: "lost", t: ++this.t };
+    for (const name of Object.keys(this.first)) {
+      this.decided(name, rule.saveEnds(this.fields[name], { n, result: "lost" }), { at: "event" });
+    }
+  }
+
+  private useReply(a: Answer, withPage: boolean, ended = this.ends(a)): void {
+    for (const name of Object.keys(this.first)) {
+      const value = withPage ? a.values[name] : undefined;
+      const changed = value !== undefined && !same(value, this.received[name].value);
+      const typed = this.typed[name];
+      const before = this.received[name].value;
+      if (changed) {
+        this.received[name] = { value, t: ++this.t };
+        this.minWaits.add(name);
+      }
+      if (a.min) this.minWaits.add(name);
+      if (typed) this.sendsBack(name, typed, a);
+      const u: Update = {
+        from: typeof a.from === "number" ? this.sent.get(a.from)!.action : a.from,
+        value,
+        ended,
+        held: a.from === "full" ? this.heldBefore : undefined,
+        reset: a.reset.includes(name),
+        focused: this.focus === name,
+      };
+      if (this.focus === name) {
+        this.fields[name] = rule.lookAtPart(this.fields[name], !!this.part[name], this.last).field;
+      }
+      const wasOpen = this.saves(name).some((s) => !s.ended || ended.some((e) => e.n === s.action.n));
+      const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, held: this.heldBefore };
+      if (changed) this.lastChange[name] = cause;
+      this.decided(name, rule.update(this.fields[name], u), cause);
+      this.checkShows(name, cause, typed);
+      if (this.typed[name] && u.reset) this.typed[name]!.stays = true;
+      if (a.from === "connect" && this.composing !== name) this.tookTree(name, this.received[name].value);
+    }
+  }
+
+  /** The table decided about a first tree. A text that stays counts as not sent from now on. */
+  private tookTree(name: string, value: Value): void {
+    const typed = this.typed[name];
+    if (!typed) return;
+    typed.kept = { at: this.t, from: this.connectedAt };
+    if (typed.made === "clean" && !same(typed.value, value)) typed.made = undefined;
+  }
+
+  private sendsBack(name: string, typed: Typed, { from, t, values: { [name]: value } }: Answer): void {
+    if (value === undefined || !same(value, typed.value)) return;
+    typed.sentBackAt = t;
+    if (from === "connect") typed.tree = { value, t };
+  }
+
+  private answer(a: Answer): void {
+    for (const [name, value] of Object.entries(this.server)) {
+      if (this.pageUnknown || !same(value, this.serverThinks[name])) a.values[name] = value;
+    }
+    this.pageUnknown = false;
+    this.serverThinks = { ...this.server };
+    this.toClient.push(a);
+  }
+
+  // The log and the checks
+
+  private say(what: string): void {
+    this.trace.push(`${++this.t}. ${what}`);
+  }
+
+  private fault(what: string): never {
+    throw new Error(`${what}\n${this.trace.join("\n")}`);
+  }
+
+  private input(name: string, value: Value, part: string): void {
+    const showed = same(this.shown[name], this.received[name].value) && !this.part[name];
+    this.shown[name] = value;
+    this.part[name] = part;
+    const t = ++this.t;
+    const typed: Partial<Typed> & Pick<Typed, "before" | "since" | "apart"> = this.typed[name] ?? { before: this.received[name].value, since: t, apart: t };
+    const { before, since, kept, tree } = typed;
+    this.typed[name] = { value, part, t, before, since, apart: showed ? t : typed.apart, kept, tree };
+  }
+
+  private decided(name: string, d: Decision, ...causes: Cause[]): void {
+    this.fields[name] = d.field;
+    if (this.composing === name) {
+      if (d.write !== undefined) this.fault(`${name} changes while the user composes`);
+      this.composed.push(...causes.filter((c) => c.at === "update"));
+    }
+    if (d.write !== undefined) this.wrote(name, d.write, causes);
+    if (!d.hold.length && this.minWaits.delete(name) && this.part[name]) {
+      this.fault(`a write of an attribute removes the part "${this.part[name]}" of ${name}`);
+    }
+  }
+
+  private wrote(name: string, value: Value, causes: Cause[]): void {
+    this.trace.push(`   the client writes ${name}=${JSON.stringify(value)}`);
+    if (same(value, this.shown[name]) && !this.part[name]) this.fault(`${name} shows this value already`);
+    // After a composition, one of the updates that waited can write, and a later one can wait again.
+    const values = [this.received[name].value, ...causes.map((c) => (c.at === "update" ? c.value : undefined))];
+    if (!values.some((v) => same(v, value))) this.fault(`${name} gets an old value of the server`);
+    const typed = this.typed[name];
+    if (typed) {
+      const why = causes.map((c) => this.permits(name, typed, c)).find((x) => x);
+      if (!why) this.fault(`the text of the user in ${name} goes away: ${JSON.stringify(typed)}`);
+      this.losses.set(why, (this.losses.get(why) ?? 0) + 1);
+    }
+    if (causes[0]?.at === "leave") this.waited++;
+    this.shown[name] = value;
+    this.part[name] = "";
+    const made = typed && this.madeOf(name, typed, value, causes);
+    this.typed[name] = made && { ...typed, value, part: "", made, since: this.t, apart: this.t };
+  }
+
+  /** Only the answer to a save can bring what the server has for the text. Anyone else has a text of their own. */
+  private madeOf(name: string, typed: Typed, value: Value, causes: Cause[]): Typed["made"] {
+    const s = this.lastAccepted(name, (x) => x.ended?.result === "accepted");
+    if (!s || typed.part) return undefined;
+    if (!typed.made && !same(s.fields[name], typed.value)) return undefined;
+    const change = [this.lastChange[name], ...causes]
+      .filter((c) => c?.at === "update" && c.changed && same(c.value, value))
+      .pop() as (Cause & { at: "update" }) | undefined;
+    if (!change) return undefined;
+    const { from } = change.answer;
+    const isAnswer = this.saves(name).some(
+      ({ action: { n }, stored }) => stored && (from === n || change.held.some((h) => h.n === n))
+    );
+    if (!isAnswer) return undefined;
+    return same(clean(s.fields[name]), value) ? "clean" : "other";
+  }
+
+  /** The last save of the field that the server accepted, also if the client does not know it. */
+  private lastAccepted(name: string, also: (s: Sent) => boolean = () => true): Sent | undefined {
+    return this.saves(name)
+      .filter((s) => s.stored && also(s))
+      .sort((a, b) => b.stored!.t - a.stored!.t)[0];
+  }
+
+  /** Why the plan permits that the value of the server replaces this text. */
+  private permits(name: string, typed: Typed, cause: Cause): Loss | undefined {
+    const got = this.received[name];
+    const saved = this.lastAccepted(name);
+    const isSaved =
+      !!saved &&
+      (same(saved.fields[name], typed.value) || same(saved.stored!.values[name], typed.value)) &&
+      saved.stored!.t > (typed.kept?.from ?? 0);
+
+    const isReset = cause.at === "update" && cause.answer.reset.includes(name);
+    // The server sent the text back, and accepted no save with a different text after that.
+    const isSince = (t: number) => !saved || same(saved.fields[name], typed.value) || saved.stored!.t < t;
+    const isBack = !!typed.sentBackAt && isSince(typed.sentBackAt);
+    const { tree } = typed;
+    const wasInTree = !!tree && same(tree.value, typed.value) && isSince(tree.t);
+
+    if (cause.at === "leave") {
+      if ((isSaved || wasInTree) && !typed.part) return "replaced after the save";
+      if (got.t < typed.t) return undefined;
+      if (typed.part) return "typed in part, then left";
+      cause = this.lastChange[name]!;
+    } else if (
+      this.focus === name && !isReset &&
+      (typed.part || this.isAutomatic(cause))
+    ) {
+      return undefined;
+    }
+    if (cause.at !== "update") return undefined;
+
+    const { before, wasOpen } = cause;
+    const { from, result } = cause.answer;
+    const action = typeof from === "number" ? this.sent.get(from)! : undefined;
+    const startedLater = !!action && action.t > typed.t;
+    if (isReset) return !action || startedLater || typed.made ? "ResetField" : undefined;
+    if (from === "connect") {
+      if (typed.made === "other") return "replaced after the save";
+      if (same(got.value, typed.before)) return undefined;
+      if (typed.made) return "third value after a reconnect";
+      if (isSaved) return "third value after a reconnect";
+      // The server stored a text that the user changed after it, and the client got no tree with it.
+      const isOther = saved && !same(saved.fields[name], typed.value) && (saved.ended?.t ?? Infinity) > this.lastTreeAt;
+      if (isOther && saved.ended?.result !== "accepted") return undefined;
+      if (isBack || wasInTree) return "third value after a reconnect";
+      return same(typed.value, before) ? "equal to the server before" : undefined;
+    }
+    if (startedLater && action!.box === name && result) return "refused click on a box";
+    if (typed.made) return "replaced after the save";
+    if (cause.changed && action) {
+      const why = this.permitsAnswer(name, typed, action);
+      if (why) return why;
+    }
+    if (typed.part) return undefined;
+    if (isSaved || wasInTree) return "replaced after the save";
+    return same(typed.value, before) && !wasOpen ? "equal to the server before" : undefined;
+  }
+
+  private permitsAnswer(name: string, typed: Typed, s: Sent): Loss | undefined {
+    if (s.t < typed.t) return undefined;
+    if (same(s.fields[name], typed.value) && !typed.part) {
+      return s.ended?.result === "refused"
+        ? "answer to its own save, which the server refused"
+        : "answer to its own save";
+    }
+    if (s.by === "automatic") return undefined;
+    return name in s.fields && Array.isArray(typed.value)
+      ? "only a part of the choices is in the message"
+      : "answer to a later action";
+  }
+
+  private isAutomatic(cause: Cause): boolean {
+    if (cause.at !== "update" || typeof cause.answer.from !== "number") return false;
+    return this.sent.get(cause.answer.from)!.by === "automatic";
+  }
+
+  private saves(name: string): Sent[] {
+    return [...this.sent.values()].filter((s) => name in s.fields);
+  }
+
+  /** What an update must show at once. */
+  private checkShows(name: string, cause: Cause & { at: "update" }, typed: Typed | undefined): void {
+    const { answer: a, changed, before, wasOpen } = cause;
+    if (this.composing === name || (this.part[name] && this.focus === name)) return;
+    const { value } = cause;
+    if (same(this.shown[name], value) && !this.part[name]) return;
+    const s = typeof a.from === "number" ? this.sent.get(a.from)! : undefined;
+    const automatic = this.isAutomatic(cause);
+    const later = !!typed && !!s && s.t > typed.t;
+    const lost = this.saves(name).some((x) => x.ended?.result === "lost");
+    if (!typed) {
+      const waits = this.focus === name && this.isAutomatic(this.lastChange[name]!);
+      if (!waits) this.fault(`${name} does not show the value of the server, and the user typed nothing`);
+    } else if (later && changed && !automatic) {
+      this.fault(`${name} does not show the answer to ${a.from}`);
+    } else if (later && a.result && s!.box === name) {
+      this.fault(`the box ${name} stays as the user clicked it`);
+    } else if (a.reset.includes(name) && (!s || later)) {
+      this.fault(`${name} does not show the value of the server after ResetField`);
+    } else if (a.from === "push" && changed && same(typed.value, before) && !typed.part && !wasOpen && !lost) {
+      this.fault(`${name} keeps a text that is the value of the server before`);
+    }
+  }
+
+  /** At the end, a field differs from the server only for a reason. */
+  private checkEnd(name: string): void {
+    const got = this.received[name];
+    if (!same(got.value, this.server[name])) this.fault(`the test itself is wrong about ${name}`);
+    if (same(this.shown[name], got.value) && !this.part[name]) return;
+    const typed = this.typed[name];
+    if (!typed) this.fault(`${name} differs from the server at the end, and the user typed nothing`);
+    if (typed.made || typed.part || typed.stays || got.t <= typed.apart) return;
+    // After a first tree, a text that the server does not store stays.
+    if (typed.kept && got.t <= typed.kept.at && same(got.value, typed.before)) return;
+    const saves = this.saves(name);
+    // The server possibly has the text of an open or a lost save.
+    if (saves.some((s) => !s.ended || (s.ended.result === "lost" && !same(s.fields[name], typed.value)))) return;
+    const known = saves.filter((s) => s.ended!.result === "accepted" && s.t > typed.since && s.ended!.t > (typed.kept?.at ?? 0));
+    const last = known[known.length - 1];
+    if (!last || !same(last.fields[name], typed.value)) return;
+    // After a later edit, the value waits for the next reply to a save.
+    if (Math.max(got.t, ...saves.filter((s) => s.ended!.result !== "lost").map((s) => s.ended!.t)) < typed.t) return;
+    const reply = Math.max(
+      ...saves.filter((s) => s.ended!.result !== "lost" && same(s.fields[name], typed.value)).map((s) => s.ended!.t)
+    );
+    const at = Math.max(got.t, reply);
+    if (saves.some((s) => s.t < at && s.ended!.t > at)) return;
+    this.fault(`${name} differs from the server at the end, but the server accepted its last save`);
+  }
+}

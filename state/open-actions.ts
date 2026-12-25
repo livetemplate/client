@@ -7,60 +7,169 @@ export type ActionResult = "accepted" | "refused" | "lost";
 /** Over a socket, these messages of an upload have no number, because no update answers them. */
 export const NO_NUMBER = new Set(["upload_start", "upload_chunk", "cancel_upload"]);
 
+/** An action that waits for its answer. */
+export interface OpenAction {
+  /** Counts up with each action that starts, also with one that waits in the queue. */
+  readonly n: number;
+  readonly action?: string;
+  /** The queue is for an action that starts while the client connects. */
+  readonly over: "queue" | "socket" | "request";
+  /** The number from setActiveSubmission, if a form waits for the answer. */
+  readonly submission?: number;
+  /**
+   * The element that started the action. Unknown if a page script sent the message,
+   * also if it is a copy of a message of the client.
+   */
+  readonly element?: Element;
+  /**
+   * The user did not ask for it: a save during the typing, the end of an upload, or
+   * the end of a list that came into view.
+   */
+  readonly automatic?: boolean;
+  /** The fields as the message has them. A redacted field has no value here. */
+  readonly data: Readonly<Record<string, unknown>>;
+}
+
 export interface EndedAction {
   n: number;
   result: ActionResult;
+}
+
+/** The end of an action, with all that is known about it. */
+export type ActionEnd = OpenAction & EndedAction;
+
+interface Entry {
+  action: OpenAction;
+  /** Its reply arrived. The reply can still wait for the full page. */
+  answered: boolean;
+  /** The answer to a later request arrived first. */
+  late: boolean;
 }
 
 /** Counts the actions of one client, and knows which of them wait for their answer. */
 export class OpenActions {
   private last = 0;
   /** In the sequence of sending. */
-  private readonly open = new Map<number, "socket" | "request">();
+  private readonly open = new Map<number, Entry>();
+  private numbered = false;
+  /** The numbers of the automatic actions that ended, because a later result has only the number. */
+  private readonly automatic = new Set<number>();
+
+  /** onEnd gets each end, the oldest action first. The action is then not open any more. */
+  constructor(private readonly onEnd: (end: ActionEnd) => void) {}
 
   /** The number of a new action. */
   next(): number {
     return ++this.last;
   }
 
-  sent(n: number, over: "socket" | "request"): void {
-    this.open.set(n, over);
+  /** The number of the last action that started. An action with a higher one starts after now. */
+  get newest(): number {
+    return this.last;
+  }
+
+  /** The action goes out now, or into the queue. */
+  sent(action: OpenAction): void {
+    this.open.delete(action.n); // from the queue it goes to the end of the sequence
+    this.open.set(action.n, { action, answered: false, late: false });
+  }
+
+  get(n: number): OpenAction | undefined {
+    return this.open.get(n)?.action;
   }
 
   isOpen(n: number): boolean {
     return this.open.has(n);
   }
 
-  /**
-   * Ends an action, and returns all actions that ended, the oldest first. The server
-   * answers the messages of one socket in their sequence, so an earlier one without
-   * an answer gets none any more.
-   */
-  end(n: number, result: ActionResult): EndedAction[] {
-    const over = this.open.get(n);
-    if (!over) return [];
-    const ended = over === "socket" ? this.loseSocket(n) : [];
-    this.open.delete(n);
-    return [...ended, { n, result }];
+  /** Also after the action ended. */
+  isAutomatic(n: number): boolean {
+    return this.get(n)?.automatic ?? this.automatic.has(n);
   }
 
-  /** The answers to the actions of this socket do not come. */
-  socketClosed(): EndedAction[] {
-    return this.loseSocket();
+  /** Is there a request whose answer is late? */
+  get hasLate(): boolean {
+    for (const { late, answered } of this.open.values()) if (late && !answered) return true;
+    return false;
+  }
+
+  /** False until the server gives the number of an action back. An older core never does. */
+  get hasNumbers(): boolean {
+    return this.numbered;
+  }
+
+  /**
+   * Finds the action of a reply that arrives now. An older core gives no number, and
+   * then the name decides. The action stays open until `end`.
+   */
+  answer(n: number | undefined, name: string | undefined): Readonly<Entry> | undefined {
+    const entry = n === undefined ? this.oldest(name) : this.open.get(n);
+    if (!entry) return undefined;
+    if (n !== undefined && entry.action.over === "socket") this.numbered = true;
+    entry.answered = true;
+    if (entry.action.over === "request") {
+      for (const earlier of this.open.values()) {
+        if (earlier === entry) break;
+        if (earlier.action.over === "request" && !earlier.answered) earlier.late = true;
+      }
+    }
+    return entry;
+  }
+
+  /**
+   * The actions that end when n ends, the oldest first. The server answers the messages
+   * of one socket in their sequence, so an earlier one without an answer gets none any more.
+   * It ends nothing: it is for a look before the page changes, and `end` then tells `onEnd`.
+   */
+  ending(n: number, result: ActionResult): ActionEnd[] {
+    const action = this.get(n);
+    if (!action) return [];
+    return [...(action.over === "socket" ? this.unanswered(n) : []), { ...action, result }];
+  }
+
+  end(n: number, result: ActionResult): void {
+    this.close(this.ending(n, result));
+  }
+
+  /** The answers to the actions of this socket do not come. The next one can be of an older core. */
+  socketClosed(): void {
+    this.numbered = false;
+    this.close(this.unanswered());
+  }
+
+  /** The page took the message from the queue, and sends it or not. */
+  forget(n: number): void {
+    if (this.get(n)?.over === "queue") this.open.delete(n);
   }
 
   /** The page went away, and with it the actions that wait. */
   reset(): void {
     this.open.clear();
+    this.automatic.clear();
+    this.numbered = false;
   }
 
-  private loseSocket(before?: number): EndedAction[] {
-    const lost: EndedAction[] = [];
-    for (const [n, over] of this.open) {
-      if (n === before) break;
-      if (over !== "socket") continue;
+  private close(ends: ActionEnd[]): void {
+    for (const { n, automatic } of ends) {
       this.open.delete(n);
-      lost.push({ n, result: "lost" });
+      if (automatic) this.automatic.add(n);
+    }
+    for (const end of ends) this.onEnd(end);
+  }
+
+  private oldest(name: string | undefined): Entry | undefined {
+    if (name === undefined) return undefined;
+    for (const entry of this.open.values()) {
+      if (entry.action.over === "socket" && entry.action.action === name && !entry.answered) return entry;
+    }
+    return undefined;
+  }
+
+  private unanswered(before?: number): ActionEnd[] {
+    const lost: ActionEnd[] = [];
+    for (const { action, answered } of this.open.values()) {
+      if (action.n === before) break;
+      if (action.over === "socket" && !answered) lost.push({ ...action, result: "lost" });
     }
     return lost;
   }

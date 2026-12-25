@@ -150,15 +150,18 @@ describe("submit lock survives morphdom", () => {
   });
 
   describe("a second submission while the first is in flight", () => {
-    it("unlocks the first form instead of leaving it locked for good", () => {
+    it("leaves the first form locked until its own reply, and not for good", () => {
       const other = document.createElement("form");
       other.appendChild(document.createElement("fieldset"));
       document.body.appendChild(other);
 
       const manager = new FormLifecycleManager();
-      manager.setActiveSubmission(form(), null, null);
+      const first = manager.setActiveSubmission(form(), null, null);
       manager.setActiveSubmission(other, null, null);
+      expect([form(), other].map((f) => f.getAttribute("aria-busy"))).toEqual(["true", "true"]);
+      expect(fieldset().disabled).toBe(true);
 
+      manager.handleResponse({ success: false } as any, first);
       expect(form().hasAttribute("aria-busy")).toBe(false);
       expect(fieldset().disabled).toBe(false);
       expect(other.getAttribute("aria-busy")).toBe("true");
@@ -166,6 +169,20 @@ describe("submit lock survives morphdom", () => {
       client.updateDOM(wrapper, { 0: "b" });
       expect(fieldset().disabled).toBe(false); // no stale hold re-applied by the render
     });
+  });
+
+  it("a reply without a known action opens the form that waits longest", () => {
+    const other = document.createElement("form");
+    document.body.appendChild(other);
+    const manager = new FormLifecycleManager();
+    manager.setActiveSubmission(form(), null, null);
+    manager.setActiveSubmission(other, null, null);
+    const busy = () => [form(), other].map((f) => f.hasAttribute("aria-busy"));
+
+    manager.handleResponse({ success: true } as any);
+    expect(busy()).toEqual([false, true]);
+    manager.handleResponse({ success: true } as any);
+    expect(busy()).toEqual([false, false]);
   });
 
   describe("lvt-form:disable-with button", () => {

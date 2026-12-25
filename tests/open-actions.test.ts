@@ -1,43 +1,55 @@
-import { OpenActions } from "../state/open-actions";
+import { OpenActions, type ActionEnd, type ActionResult, type OpenAction } from "../state/open-actions";
 
 describe("OpenActions", () => {
   let actions: OpenActions;
-  const send = (over: "socket" | "request") => {
+  let ends: ActionEnd[];
+  const sent = (n: number, over: OpenAction["over"], action?: string) => actions.sent({ n, over, action, data: {} });
+  const send = (over: OpenAction["over"], action?: string) => {
     const n = actions.next();
-    actions.sent(n, over);
+    sent(n, over, action);
     return n;
+  };
+  /** The ends since the last look. */
+  const ended = () => ends.splice(0).map(({ n, result }) => ({ n, result }));
+  const end = (n: number, result: ActionResult) => {
+    actions.end(n, result);
+    return ended();
   };
 
   beforeEach(() => {
-    actions = new OpenActions();
+    ends = [];
+    actions = new OpenActions((e) => {
+      expect(actions.isOpen(e.n)).toBe(false);
+      ends.push(e);
+    });
   });
 
   it("counts from 1, and an action is open only after it was sent", () => {
     const n = actions.next();
-    expect(n).toBe(1);
+    expect([n, actions.newest]).toEqual([1, 1]);
     expect(actions.isOpen(n)).toBe(false);
-    actions.sent(n, "socket");
+    sent(n, "socket");
     expect(actions.isOpen(n)).toBe(true);
     expect(actions.next()).toBe(2);
   });
 
   it.each(["accepted", "refused", "lost"] as const)("ends an action that was %s", (result) => {
     const n = send("socket");
-    expect(actions.end(n, result)).toEqual([{ n, result }]);
+    expect(end(n, result)).toEqual([{ n, result }]);
     expect(actions.isOpen(n)).toBe(false);
   });
 
   it("ends nothing for a number that is not open", () => {
     const n = send("socket");
-    expect(actions.end(99, "accepted")).toEqual([]);
+    expect(end(99, "accepted")).toEqual([]);
     expect(actions.isOpen(n)).toBe(true);
-    actions.end(n, "accepted");
-    expect(actions.end(n, "refused")).toEqual([]);
+    end(n, "accepted");
+    expect(end(n, "refused")).toEqual([]);
   });
 
   it("loses the actions of the socket before the one that has its reply", () => {
     const [first, second, answered, later] = [send("socket"), send("socket"), send("socket"), send("socket")];
-    expect(actions.end(answered, "accepted")).toEqual([
+    expect(end(answered, "accepted")).toEqual([
       { n: first, result: "lost" },
       { n: second, result: "lost" },
       { n: answered, result: "accepted" },
@@ -47,28 +59,29 @@ describe("OpenActions", () => {
 
   it("goes by the sequence of sending, not by the numbers", () => {
     const [early, late] = [actions.next(), actions.next()];
-    actions.sent(late, "socket");
-    actions.sent(early, "socket");
-    expect(actions.end(late, "accepted")).toEqual([{ n: late, result: "accepted" }]);
-    expect(actions.end(early, "accepted")).toEqual([{ n: early, result: "accepted" }]);
+    sent(late, "socket");
+    sent(early, "socket");
+    expect(end(late, "accepted")).toEqual([{ n: late, result: "accepted" }]);
+    expect(end(early, "accepted")).toEqual([{ n: early, result: "accepted" }]);
   });
 
   it("loses no request when a later request or the socket has an answer", () => {
     const [slow, quick, onSocket] = [send("request"), send("request"), send("socket")];
-    expect(actions.end(quick, "accepted")).toEqual([{ n: quick, result: "accepted" }]);
-    expect(actions.end(onSocket, "accepted")).toEqual([{ n: onSocket, result: "accepted" }]);
+    expect(end(quick, "accepted")).toEqual([{ n: quick, result: "accepted" }]);
+    expect(end(onSocket, "accepted")).toEqual([{ n: onSocket, result: "accepted" }]);
     expect(actions.isOpen(slow)).toBe(true);
   });
 
   it("loses no action of the socket when a request has its answer", () => {
     const [onSocket, request] = [send("socket"), send("request")];
-    expect(actions.end(request, "accepted")).toEqual([{ n: request, result: "accepted" }]);
+    expect(end(request, "accepted")).toEqual([{ n: request, result: "accepted" }]);
     expect(actions.isOpen(onSocket)).toBe(true);
   });
 
   it("loses the actions of a closed socket, and keeps the requests", () => {
     const [one, request, two] = [send("socket"), send("request"), send("socket")];
-    expect(actions.socketClosed()).toEqual([
+    actions.socketClosed();
+    expect(ended()).toEqual([
       { n: one, result: "lost" },
       { n: two, result: "lost" },
     ]);
@@ -79,8 +92,100 @@ describe("OpenActions", () => {
   it("knows no action of a page that went away, and never uses a number again", () => {
     const [request, onSocket] = [send("request"), send("socket")];
     actions.reset();
+    expect(ends).toEqual([]);
     expect([actions.isOpen(request), actions.isOpen(onSocket)]).toEqual([false, false]);
-    expect(actions.end(request, "accepted")).toEqual([]);
+    expect(end(request, "accepted")).toEqual([]);
     expect(actions.next()).toBe(3);
+  });
+
+  it("gives each end with all that is known about the action", () => {
+    const element = document.createElement("form");
+    const action: OpenAction = { n: actions.next(), action: "save", over: "socket", submission: 4, element, data: { note: "a" } };
+    actions.sent(action);
+    const last = send("socket", "other");
+    expect(actions.get(action.n)).toBe(action);
+    expect(actions.ending(last, "refused")).toEqual([
+      { ...action, result: "lost" },
+      { n: last, action: "other", over: "socket", data: {}, result: "refused" },
+    ]);
+    expect(actions.isOpen(action.n)).toBe(true);
+    actions.end(last, "refused");
+    expect(ends[0]).toEqual({ ...action, result: "lost" });
+    expect(ends[0].element).toBe(element);
+  });
+
+  it("has all ends done before it tells the first one", () => {
+    const [one, two] = [send("socket"), send("socket")];
+    const open: boolean[] = [];
+    (actions as any).onEnd = () => open.push(actions.isOpen(one), actions.isOpen(two));
+    actions.end(two, "accepted");
+    expect(open).toEqual([false, false, false, false]);
+  });
+
+  describe("without the number, from an older core", () => {
+    const answer = (name?: string) => actions.answer(undefined, name)?.action.n;
+
+    it("a reply answers the oldest action of the socket with its name", () => {
+      const [first, other, second] = [send("socket", "save"), send("socket", "read"), send("socket", "save")];
+      send("request", "post");
+      expect([answer("save"), answer("save"), answer("save")]).toEqual([first, second, undefined]);
+      expect([answer("read"), answer("post"), answer("no"), answer()]).toEqual([other, undefined, undefined, undefined]);
+      expect(actions.hasNumbers).toBe(false);
+    });
+
+    it("the next socket or page can be of an older core again", () => {
+      for (const goAway of [() => actions.socketClosed(), () => actions.reset()]) {
+        actions.answer(send("socket"), undefined);
+        expect(actions.hasNumbers).toBe(true);
+        goAway();
+        expect(actions.hasNumbers).toBe(false);
+      }
+    });
+
+    it("the first number of a socket shows a newer core", () => {
+      const [request, onSocket] = [send("request"), send("socket")];
+      actions.answer(request, undefined);
+      expect(actions.hasNumbers).toBe(false);
+      actions.answer(onSocket, undefined);
+      expect(actions.hasNumbers).toBe(true);
+    });
+  });
+
+  it("loses no action whose reply arrived and waits", () => {
+    const [answered, silent] = [send("socket"), send("socket")];
+    actions.answer(answered, undefined);
+    actions.socketClosed();
+    expect(ended()).toEqual([{ n: silent, result: "lost" }]);
+    expect(end(answered, "accepted")).toEqual([{ n: answered, result: "accepted" }]);
+  });
+
+  it("an answer is late after the answer to a request that went out later", () => {
+    const [slow, onSocket, quick, later] = [send("request"), send("socket"), send("request"), send("request")];
+    expect(actions.answer(quick, undefined)!.late).toBe(false);
+    expect(actions.hasLate).toBe(true);
+    actions.answer(onSocket, undefined);
+    expect(actions.answer(later, undefined)!.late).toBe(false);
+    expect(actions.answer(slow, undefined)!.late).toBe(true);
+    expect(actions.hasLate).toBe(false);
+  });
+
+  it("forgets an action of the queue, and only of the queue", () => {
+    const [queued, onSocket] = [send("queue"), send("socket")];
+    actions.socketClosed();
+    expect(ended()).toEqual([{ n: onSocket, result: "lost" }]);
+    actions.forget(queued);
+    expect(actions.isOpen(queued)).toBe(false);
+    sent(queued, "socket");
+    actions.forget(queued);
+    expect(actions.isOpen(queued)).toBe(true);
+    expect(ends).toEqual([]);
+  });
+
+  it("an action from the queue goes to the end of the sequence", () => {
+    const queued = send("queue");
+    const extra = send("socket");
+    sent(queued, "socket");
+    expect(end(extra, "accepted")).toEqual([{ n: extra, result: "accepted" }]);
+    expect(actions.isOpen(queued)).toBe(true);
   });
 });
