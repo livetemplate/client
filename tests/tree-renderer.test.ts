@@ -17,11 +17,13 @@
  * the old merge behavior preserved the `d` array, causing old items to
  * render with new statics (e.g., "No posts found matching [old post title]").
  */
+import "./helpers/frozen-merge";
 import { TreeRenderer } from "../state/tree-renderer";
+import { KeptRenderer } from "./helpers/kept-renderer";
 import { createLogger } from "../utils/logger";
 
 describe("TreeRenderer", () => {
-  let renderer: TreeRenderer;
+  let renderer: KeptRenderer;
   let mockConsole: {
     error: jest.Mock;
     warn: jest.Mock;
@@ -42,7 +44,7 @@ describe("TreeRenderer", () => {
       level: "debug",
       sink: mockConsole as unknown as Console,
     });
-    renderer = new TreeRenderer(logger);
+    renderer = new KeptRenderer(logger);
   });
 
   describe("applyUpdate - range to non-range transition", () => {
@@ -214,7 +216,7 @@ describe("TreeRenderer", () => {
       ["inside a part", { s: ["<p>", "</p>"], 0: { s: ["<b>", "</b>"], 0: "text" } }, { 0: { 0: [["r", "a"]] } }],
     ])("throws for operations on a slot without a list, %s", (_, page, update) => {
       renderer.applyUpdate(page as any);
-      expect(() => renderer.applyUpdate(update as any)).toThrow("holds no list");
+      expect(() => renderer.applyUpdate(update as any)).toThrow("changes a list that the browser does not have");
     });
   });
 
@@ -459,9 +461,8 @@ describe("TreeRenderer", () => {
         { 0: [["r", "row-1"]] as any },
         { canApplyTargeted: () => ({ ok: true, rule: "y8" }) }
       );
-      expect(result.targetedOps).toBeDefined();
-      expect(result.targetedOps!.length).toBe(1);
-      const op = result.targetedOps![0];
+      expect(result.targetedOps.length).toBe(1);
+      const op = result.targetedOps[0];
       expect(op.rangePath).toBe("0");
       expect(op.ops).toEqual([["r", "row-1"]]);
       expect(op.statics).toEqual(ROW_STATICS);
@@ -473,7 +474,7 @@ describe("TreeRenderer", () => {
       expect(result.html).not.toContain("row-1");
     });
 
-    it("falls back to deepClone path when canApplyTargeted false", () => {
+    it("writes the rows when canApplyTargeted says no", () => {
       seedRange([
         { _k: "row-0", "0": "row-0", "1": "v0" },
         { _k: "row-1", "0": "row-1", "1": "v1" },
@@ -482,38 +483,32 @@ describe("TreeRenderer", () => {
         { 0: [["r", "row-1"]] as any },
         { canApplyTargeted: () => ({ ok: false, rule: "y6" }) }
       );
-      expect(result.targetedOps).toBeUndefined();
+      expect(result.targetedOps).toEqual([]);
       expect(result.html).toContain("row-0");
       expect(result.html).not.toContain("row-1");
       expect(result.html).not.toContain("lvt-targeted-skip");
     });
 
-    it("mutates treeState in place on the targeted path (no extra deep copy)", () => {
-      const items = [
+    it("keeps the tree of the page until keep", () => {
+      seedRange([
         { _k: "row-0", "0": "row-0", "1": "v0" },
         { _k: "row-1", "0": "row-1", "1": "v1" },
-      ];
-      seedRange(items);
-      const beforeRange = renderer.getTreeState()[0];
-      const beforeItems = beforeRange.d;
-      renderer.applyUpdate({ 0: [["r", "row-0"]] as any }, {
-        canApplyTargeted: () => ({ ok: true, rule: "y8" }),
-      });
-      const afterRange = renderer.getTreeState()[0];
-      // Same items array reference (in-place splice). The fallback path
-      // would have replaced the entire range structure with a fresh deep clone.
-      expect(afterRange.d).toBe(beforeItems);
-      expect(afterRange.d.length).toBe(1);
-      expect(afterRange.d[0]._k).toBe("row-1");
+      ]);
+      const page = new TreeRenderer(createLogger({ level: "silent" }));
+      page.keep(renderer.getTreeState());
+      const { tree } = page.applyUpdate({ 0: [["r", "row-0"]] as any });
+      expect(page.getTreeState()).toEqual(renderer.getTreeState());
+      page.keep(tree);
+      expect(page.getTreeState()[0].d.map((row: any) => row._k)).toEqual(["row-1"]);
     });
 
     it("does not emit targetedOps when no diff-op keys are present", () => {
       seedRange([{ _k: "row-0", "0": "row-0", "1": "v0" }]);
       const result = renderer.applyUpdate(
-        { 1: { 0: "scalar" } },
+        { 0: { s: ["", ""], 0: "text" } },
         { canApplyTargeted: () => ({ ok: true, rule: "y8" }) }
       );
-      expect(result.targetedOps).toBeUndefined();
+      expect(result.targetedOps).toEqual([]);
       expect(result.html).not.toContain("lvt-targeted-skip");
     });
   });

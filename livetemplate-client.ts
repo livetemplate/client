@@ -42,15 +42,16 @@ import {
 } from "./attribute-registry";
 import { registerBuiltinHandlers } from "./dom/builtin-handlers";
 import { reportUnclaimedAttributes } from "./attribute-census";
-import { TreeRenderer, indexOfItemKey } from "./state/tree-renderer";
+import { TreeRenderer } from "./state/tree-renderer";
 import {
   RangeDomApplier,
   RANGE_PLACEHOLDER_ATTR,
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
-import { keepElement, UpdateRecord, visitElement } from "./state/update-record";
-import { WebSocketManager } from "./transport/websocket";
+import { FULL_PAGE, Repair, type Reply } from "./state/repair";
+import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
+import { fetchInitialState, WebSocketManager } from "./transport/websocket";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -141,14 +142,32 @@ interface Origin {
   overSocket?: boolean;
   /** The form or button that it can answer. */
   submission?: number;
+  /** An answer over HTTP comes again, after the full page of the socket. */
+  again?: boolean;
+}
+
+/**
+ * Gives an element of a document that is not shown its new HTML. A <noscript> has
+ * only text where scripts run, so HTML with one is parsed in the shown document.
+ */
+function fill(wrapper: Element, html: string): void {
+  if (!/<noscript[\s>]/i.test(html)) {
+    wrapper.innerHTML = html;
+    return;
+  }
+  const shown = document.createElement(wrapper.tagName);
+  shown.innerHTML = html;
+  wrapper.replaceChildren(...Array.from(shown.childNodes));
 }
 
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
   private readonly nodeKeys = new NodeKeys();
-  /** A deferred update changed the tree state and not the DOM. */
+  /** The page does not show the tree: an update waits or failed. */
   private domBehindState = false;
+  /** The stage of the update that runs now. */
+  private stage: "merge" | "render" | "patch" = "merge";
   private nodesAddedThisRender: number = 0;
   private directiveTouchedThisRender: boolean = false;
   private readonly focusManager: FocusManager;
@@ -163,8 +182,6 @@ export class LiveTemplateClient {
   // Messages sent while connect() is still choosing a transport. Handlers arm
   // on the SSR'd markup before the handshake, so a click can land before there
   // is anywhere to send it; null outside that window.
-  // The form submission whose HTTP answer is applied now.
-  private answered: number | undefined;
   private pendingSends: { message: unknown; submission?: number; send: unknown }[] | null = null;
   // Bumped by each connect() and by disconnect(). A connect() whose generation
   // is stale when its handshake returns was superseded or torn down, so it
@@ -235,6 +252,20 @@ export class LiveTemplateClient {
   // Initialization tracking for loading indicator
   private isInitialized: boolean = false;
   private wireWarned = false;
+  private fullPageRequest = 0;
+  private readonly repair = new Repair({
+    ask: () => this.askForFullPage(),
+    use: (replies) => {
+      this.useReplies(replies);
+      for (const { meta } of replies) if (meta) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
+    },
+    gaveUp: () => {
+      this.logger.error("The page does not show the state of the server.");
+      this.wrapperElement?.dispatchEvent(
+        new CustomEvent("lvt:error", { detail: { code: "update_failed" } })
+      );
+    },
+  });
   private pageTags: PageTags | undefined;
 
   // Message tracking for deterministic E2E testing
@@ -361,17 +392,6 @@ export class LiveTemplateClient {
       nodeKeys: this.nodeKeys,
       renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      itemLookup: (rangePath, key) => {
-        // O(N) linear scan over range.d. For one `u` op per render this is
-        // ~50µs at N=10k — acceptable. For a render with many u ops on
-        // the same range, this becomes O(N×K); building a Map<key, item>
-        // once at apply() start would amortize, but the gain is small
-        // (whole `u` op cost is dominated by morphdom on the row anyway).
-        // Revisit if profiling shows this on the hot path.
-        const range = this.treeRenderer.getTreeState()[rangePath];
-        if (!range || !Array.isArray(range.d)) return null;
-        return range.d[indexOfItemKey(range.d, key, range.m?.idKey)] ?? null;
-      },
       onNodeAdded: () => {
         this.nodesAddedThisRender++;
       },
@@ -699,6 +719,15 @@ export class LiveTemplateClient {
     }
     const element = this.wrapperElement;
     if (!element) return;
+    const reply: Reply = {
+      meta: update.meta,
+      submission: from.submission ?? this.formLifecycleManager.waiting,
+      message: from.overSocket || from.again ? undefined : message,
+    };
+    if (!this.repair.takes(message, reply)) {
+      if (update.number !== undefined) this.sendRecord(notApplied(message), from.overSocket);
+      return;
+    }
     if (update.tree.s) this.compareWire(update.wire);
     if (update.meta?.capabilities) {
       this.changeAutoWirer.setCapabilities(update.meta.capabilities);
@@ -711,20 +740,52 @@ export class LiveTemplateClient {
     // rendered templates are detected as they appear in updates.
     this.changeAutoWirer.analyzeStatics(update.tree);
 
-    const record = update.number === undefined ? undefined : new UpdateRecord(element, message);
+    const record = update.number === undefined ? undefined : new UpdateRecord(element, message, this.getTreeState());
     this.record = record;
-    this.answered = from.submission;
     let rules: UpdateRules;
     try {
-      rules = this.updateDOM(element, update.tree, update.meta);
+      rules = this.updateDOM(element, update.tree);
     } finally {
       this.record = undefined;
-      this.answered = undefined;
-      record?.stop();
     }
+    const replies = this.repair.took(rules.ok, reply);
+    const again = from.overSocket ? replies.filter((r) => r.message) : [];
+    const done = replies.filter((r) => !again.includes(r));
+    this.useReplies(done);
     if (typeof update.title === "string") this.setDocumentTitle(update.title);
-    if (record) this.sendRecord(record.message(rules), from.overSocket);
-    this.dispatchUpdated(update.meta, rules);
+    if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
+    for (const { meta } of done) this.dispatchUpdated(meta, rules);
+    for (const { message, submission } of again) this.actOnPage(message!, { submission, again: true });
+  }
+
+  private useReplies(replies: Reply[]): void {
+    for (const { meta, submission } of replies) {
+      if (meta) this.formLifecycleManager.handleResponse(meta, submission);
+    }
+  }
+
+  /** Asks for the full page, because an update failed. */
+  private askForFullPage(): void {
+    if (!this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN) {
+      this.webSocketManager.send(JSON.stringify({ action: FULL_PAGE }));
+      return;
+    }
+    const request = ++this.fullPageRequest;
+    let movedTo: string | undefined;
+    void fetchInitialState(this.getLiveUrl(), this.logger, (url) => (movedTo = url)).then((message) => {
+      // Another answer or a new connection brought the page, or a later request asks for it.
+      if (!this.repair.waits || request !== this.fullPageRequest) return;
+      if (movedTo) {
+        this.performFullNavigation(movedTo);
+        return;
+      }
+      if (message?.kind !== "page" || !message.update.tree.s) {
+        this.repair.failed();
+        return;
+      }
+      message.update.meta = { success: true, errors: {}, action: FULL_PAGE };
+      this.act(message);
+    });
   }
 
   private actOnUpload(message: UploadMessage): void {
@@ -928,6 +989,7 @@ export class LiveTemplateClient {
     this.nodeKeys.clear();
     this.focusManager.reset();
     this.formLifecycleManager.reset();
+    this.repair.reset();
     this.resetSessionState();
   }
 
@@ -1069,6 +1131,7 @@ export class LiveTemplateClient {
       this.webSocketManager.disconnect();
       this.ws = null;
       this.formLifecycleManager.connectionLost();
+      this.repair.reconnect();
       this.resetSessionState();
 
       const result = await this.webSocketManager.connect();
@@ -1271,6 +1334,8 @@ export class LiveTemplateClient {
 
   /** submission is the form that waits for the reply, if there is one. */
   private sendFor(message: any, submission?: number): void {
+    // The parts of an upload are no act of the user.
+    if (message.action !== "upload_chunk" && message.action !== "upload_complete") this.repair.userActs();
     message = redactOutgoingMessage(message);
     if (this.pendingSends) {
       this.pendingSends.push({ message, submission, send: this.send });
@@ -1470,8 +1535,8 @@ export class LiveTemplateClient {
       errors: { _general: "The request failed. Please try again." },
       action,
     };
-    this.formLifecycleManager.handleFailedRequest(submission, meta);
-    this.dispatchUpdated(meta, { y: [], z: [] });
+    this.formLifecycleManager.handleResponse(meta, submission);
+    this.dispatchUpdated(meta, { ok: true, y: [], z: [] });
   }
 
   /**
@@ -1492,6 +1557,7 @@ export class LiveTemplateClient {
     formData: FormData,
     submission?: number
   ): void {
+    this.repair.userActs();
     // No Content-Type: the browser sets it, with the multipart boundary.
     void this.postAction(action, submission, () => redactFormData(formData, form));
   }
@@ -1826,7 +1892,7 @@ export class LiveTemplateClient {
     return value;
   }
 
-  private dispatchUpdated(meta: ResponseMetadata | undefined, rules: UpdateRules): void {
+  private dispatchUpdated(meta: ResponseMetadata | undefined, { y, z }: UpdateRules): void {
     this.messageCount++;
     this.wrapperElement?.dispatchEvent(
       new CustomEvent("lvt:updated", {
@@ -1834,7 +1900,7 @@ export class LiveTemplateClient {
           messageCount: this.messageCount,
           action: meta?.action,
           success: meta?.success,
-          rules,
+          rules: { y, z },
         },
       })
     );
@@ -1868,9 +1934,35 @@ export class LiveTemplateClient {
    * @param element - DOM element containing the LiveTemplate content (the wrapper div)
    * @param update - Tree update object from LiveTemplate server
    * @param meta - Optional metadata about the update (action, success, errors)
-   * @returns The rules that decided how the page changes
+   * @returns The rules that decided how the page changes, and ok. When ok is false, the
+   * page is wrong: ask the server for the full tree, and call this again with it and
+   * with the same meta, because no form got the reply yet.
    */
   updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
+    const rules: UpdateRules = { ok: true, y: [], z: [] };
+    let changed: boolean;
+    try {
+      changed = this.changePage(element, update, rules);
+    } catch (error) {
+      this.logger.error(`An update of the page failed in ${this.stage}:`, error);
+      rules.ok = false;
+      rules.failed = { stage: this.stage, because: String(error) };
+      this.domBehindState = true;
+      this.focusManager.restoreFocusedElement();
+      return rules;
+    } finally {
+      this.record?.endOfMorph();
+    }
+    if (changed) this.afterChange(element);
+    if (meta) {
+      this.formLifecycleManager.handleResponse(meta);
+    }
+    return rules;
+  }
+
+  /** Merge, Render and Patch. Returns false when the page stays as it is. */
+  private changePage(element: Element, update: TreeNode, rules: UpdateRules): boolean {
+    this.stage = "merge";
     // Reset per-render counters before applying the update.
     // - nodesAddedThisRender: incremented by morphdom.onNodeAdded and the
     //   applier's onNodeAdded callback for i/a/p ops.
@@ -1881,16 +1973,21 @@ export class LiveTemplateClient {
     //   still need to wire them.
     // Either signal triggers the wrapper-wide directive scans below.
     this.nodesAddedThisRender = 0;
-    this.directiveTouchedThisRender = false;
     this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
     const domBehindState = this.domBehindState;
+    // A failed update can leave new elements that no handler saw.
+    this.directiveTouchedThisRender = domBehindState;
 
     // Apply update to internal state and get reconstructed HTML.
-    // Pass canApplyTargeted so eligible top-level range diff ops mutate
-    // treeState in place and are emitted as targetedOps for direct DOM
-    // mutation (skipping the full HTML rebuild + morphdom diff for that
-    // subtree).
+    // A top-level list that canApplyTargeted accepts comes as targetedOps for the
+    // DOM, and its rows are not in the HTML. The page keeps its other rows.
+    const { record } = this;
     const result = this.treeRenderer.applyUpdate(update, {
+      rules: record?.merge,
+      onMerged: (tree) => {
+        this.stage = "render";
+        record?.merged(tree);
+      },
       canApplyTargeted: (rangeStructure, rangePath, alone, listsWith) => {
         // An in-place update touches only the rows it names, so it can't show
         // what an earlier, deferred update changed.
@@ -1904,7 +2001,7 @@ export class LiveTemplateClient {
         );
       },
     });
-    const rules: UpdateRules = { y: result.lists ?? [], z: [] };
+    rules.y = result.lists;
     const decide = (rule: string) =>
       rules.z.push({ rule, at: "Page", applied: true, because: "" });
 
@@ -1917,25 +2014,20 @@ export class LiveTemplateClient {
 
     // A page that waits for an earlier update is compared in any case.
     if (!result.changed && !hasStaticsInTree(update) && !domBehindState) {
-      // No DOM changes to apply — skip morphdom. But the action still
-      // completed, so its loading lifecycle must still resolve: fire the
-      // form lifecycle (which dispatches lvt:done → reactive on:done
-      // attributes, lvt-form:disable-with restore, form aria-busy). Without
-      // this, a no-op action (re-submitting the same value, or any
-      // idempotent action that produces an empty render diff) leaves
-      // spinners spinning and disabled buttons stuck forever.
+      // The action still completed, so updateDOM uses its reply. Without it, an
+      // action that changes nothing leaves its form locked.
       decide("z1");
-      this.record?.endOfMorph();
-      if (meta) {
-        this.formLifecycleManager.handleResponse(meta, this.answered);
-      }
-      return rules;
+      return false;
     }
 
     // Create a temporary wrapper to hold the new content
     // We need to create a DOM element of the same type as 'element' to avoid browser HTML corrections
     // For example, if we put <tr> elements in a <div>, the browser strips them out
-    const tempWrapper = document.createElement(element.tagName);
+    // Its document is not shown. In the shown one, Chrome can need 25 s for 10,000
+    // forms that a script has read.
+    const tempWrapper = document.implementation
+      .createHTMLDocument("")
+      .createElement(element.tagName);
 
     if (this.logger.isDebugEnabled()) {
       this.logger.debug("[updateDOM] element.tagName:", element.tagName);
@@ -2007,7 +2099,7 @@ export class LiveTemplateClient {
         tempWrapper.replaceChildren(...Array.from(doc.body.childNodes));
       }
     } else {
-      tempWrapper.innerHTML = result.html;
+      fill(tempWrapper, result.html);
     }
 
     if (this.logger.isDebugEnabled()) {
@@ -2044,13 +2136,15 @@ export class LiveTemplateClient {
       activeEl.list instanceof HTMLDataListElement
     ) {
       this.logger.debug("[updateDOM] deferred: datalist input focused");
+      this.treeRenderer.keep(result.tree);
       this.domBehindState = true;
       this.focusManager.restoreFocusedElement();
       decide("z2");
-      return rules;
+      return false;
     }
 
-    this.nodeKeys.update(this.treeRenderer.rowIds); // not for an update that waits
+    this.stage = "patch";
+    this.nodeKeys.update(result.rowIds); // not for an update that waits
 
     // Build morphdom options once so the applier's `u` op (which morphdoms
     // a single row) uses the same callback set — focus skip, lvt-ignore,
@@ -2370,14 +2464,14 @@ export class LiveTemplateClient {
     // then plan that morph around them.
     //
     // If an op fails or there is no plan, the live DOM no longer matches what
-    // tempWrapper leaves out. treeState is authoritative, so we render all of
+    // tempWrapper leaves out. The new tree is authoritative, so we render all of
     // it and let morphdom sync from there.
     //
     // Before any morph, the targeted row morphs included, so a field they
     // move keeps its caret.
     this.focusManager.rememberFocus();
     let morphAroundRows: (() => void) | undefined;
-    if (!result.targetedOps?.length) {
+    if (result.targetedOps.length === 0) {
       decide("z3");
     } else {
       const applier = this.rangeDomApplier;
@@ -2408,11 +2502,11 @@ export class LiveTemplateClient {
       if (!morphAroundRows) {
         if (!applied) {
           this.logger.warn(
-            "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from treeState for a full morphdom sync"
+            "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from the new tree for a full morphdom sync"
           );
         }
         applier.endUpdate();
-        tempWrapper.innerHTML = this.treeRenderer.renderState();
+        fill(tempWrapper, this.treeRenderer.render(result.tree));
         controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
       }
     }
@@ -2422,7 +2516,6 @@ export class LiveTemplateClient {
       warnDuplicateKeys(element, this.logger, this.nodeKeys);
     }
 
-    this.domBehindState = false;
     try {
       const morphAll = () => {
         // Use morphdom to efficiently update the element
@@ -2450,17 +2543,22 @@ export class LiveTemplateClient {
           Object.assign(rules.z[0], { applied: false, because: "an element lost its place" });
           decide("z8");
         }
-        tempWrapper.innerHTML = this.treeRenderer.renderState();
+        fill(tempWrapper, this.treeRenderer.render(result.tree));
         controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
         morph = morphAll;
       }
       this.rangeDomApplier.pruneEmptied();
+      this.treeRenderer.keep(result.tree);
+      this.domBehindState = false;
     } finally {
       // Also when morphdom threw: the next update must not see these pairs.
       this.rangeDomApplier.endUpdate();
     }
-    this.record?.endOfMorph();
+    return true;
+  }
 
+  /** What the page needs after its elements changed. */
+  private afterChange(element: Element): void {
     // Preview-mode hydration: fill [data-lvt-redact] elements from localStorage
     // (.value for inputs, textContent for spans). Runs on the LIVE element AFTER
     // morphdom (not the detached tempWrapper before it): a redacted element is
@@ -2514,11 +2612,6 @@ export class LiveTemplateClient {
     // changeAutoWirer always runs: its eviction loop must process
     // wirings on removed elements too, regardless of additions.
     this.changeAutoWirer.wireElements();
-
-    if (meta) {
-      this.formLifecycleManager.handleResponse(meta, this.answered);
-    }
-    return rules;
   }
 
   /**

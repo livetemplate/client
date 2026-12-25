@@ -8,6 +8,7 @@
  * Without the folder the tests skip. With LIVETEMPLATE_FIXTURES_REQUIRED=1
  * they fail.
  */
+import "./helpers/frozen-merge";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
@@ -106,7 +107,7 @@ for (const { name, steps } of cases) {
           if (got !== want) failures.push(`step ${i + 1}, ${what}:\n  ${got}\nwant\n  ${want}`);
         };
         check("the page", wrapper.innerHTML, parsed(step.html).innerHTML);
-        check("the rebuilt HTML", parsed(client.treeRenderer.renderState()).innerHTML, parsed(step.html).innerHTML);
+        check("the rebuilt HTML", parsed(client.treeRenderer.render(client.getTreeState())).innerHTML, parsed(step.html).innerHTML);
         if (step.inPlace) check("changed only rows", inPlace, true);
         if (step.title !== undefined && entry === "a message") {
           check("the title", document.title, parsed(step.title).textContent);

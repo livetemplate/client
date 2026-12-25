@@ -86,7 +86,8 @@ describe("updateDOM returns the rules that decided", () => {
     },
     "an operation that the page cannot do": {
       first: ul(listOf("a", "b")),
-      update: { 0: [["i", "nope", { 0: "c", 1: "c" }]] },
+      page: () => jest.spyOn((client as any).rangeDomApplier, "apply").mockReturnValueOnce(false),
+      update: change("a"),
       want: "y8@0 z5@Page",
     },
     "an element around the rows that is another one": {

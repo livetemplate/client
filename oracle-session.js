@@ -87,7 +87,7 @@ function apply({ client, wrapper }, message, want) {
   const onlyRows = rules.z.length === 1 && rules.z[0].rule === "z7";
   return {
     page: written(wrapper),
-    html: parsed(client.treeRenderer.renderState()),
+    html: parsed(client.treeRenderer.render(client.getTreeState())),
     want: parsed(want),
     inPlace: lists > 0 && !onlyRows ? -1 : lists,
     warnings: logged.warn,

@@ -8,16 +8,17 @@
  * The applier bypasses full HTML reconstruction + morphdom diff for
  * the common case of single-row mutation on a large keyed range.
  */
+import "./helpers/frozen-merge";
 import { NodeKeys } from "../utils/node-key";
 import { RangeDomApplier } from "../state/range-dom-applier";
-import { TreeRenderer } from "../state/tree-renderer";
+import { KeptRenderer } from "./helpers/kept-renderer";
 import { createLogger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 
 interface Fixture {
   wrapper: Element;
   container: Element;
-  renderer: TreeRenderer;
+  renderer: KeptRenderer;
   applier: RangeDomApplier;
   rangePath: string;
   statics: string[];
@@ -29,7 +30,7 @@ const RANGE_PATH = "0";
 
 function makeFixture(itemCount: number): Fixture {
   const logger = createLogger({ level: "silent" });
-  const renderer = new TreeRenderer(logger);
+  const renderer = new KeptRenderer(logger);
   const items = Array.from({ length: itemCount }, (_, i) => ({
     _k: `row-${i}`,
     "0": `row-${i}`,
@@ -57,10 +58,6 @@ function makeFixture(itemCount: number): Fixture {
     logger,
     nodeKeys: new NodeKeys(),
     renderItem: (item, statics) => renderer.renderRangeItem(item, statics),
-    itemLookup: (path, key) => {
-      if (path === RANGE_PATH) return itemState.get(key);
-      return undefined;
-    },
   });
   applier.canApplyTargeted(
     wrapper,
@@ -80,7 +77,7 @@ function makeFixture(itemCount: number): Fixture {
   };
 }
 
-function makeTargetedOp(ops: any[]): TargetedRangeOp {
+function makeTargetedOp(ops: any[]): Omit<TargetedRangeOp, "range"> {
   return {
     rangePath: RANGE_PATH,
     ops,
@@ -89,8 +86,9 @@ function makeTargetedOp(ops: any[]): TargetedRangeOp {
   };
 }
 
-function applyOp(fx: Fixture, op: TargetedRangeOp, options?: any) {
-  return fx.applier.apply(op, undefined, options && { nodeKeys: new NodeKeys(), ...options });
+function applyOp(fx: Fixture, op: Omit<TargetedRangeOp, "range">, options?: any) {
+  const range = { d: [...fx.itemState.values()], s: ROW_STATICS, m: { idKey: "0" } };
+  return fx.applier.apply({ ...op, range }, undefined, options && { nodeKeys: new NodeKeys(), ...options });
 }
 
 describe("RangeDomApplier - container & predicate", () => {
@@ -422,6 +420,7 @@ describe("RangeDomApplier - u (update)", () => {
         ops: [["u", "row-1", { "2": "v1-updated" }]],
         statics: formStatics,
         idKey: "0",
+        range: { d: [...fx.itemState.values()], s: formStatics, m: { idKey: "0" } },
       },
       undefined,
       morphdomOpts

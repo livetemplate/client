@@ -47,18 +47,15 @@ rl.on("line", (line) => {
 
     // Apply the old tree first (initial state)
     if (data.oldTree) {
-      renderer.applyUpdate(data.oldTree);
+      renderer.keep(renderer.applyUpdate(data.oldTree).tree);
     }
 
     // Apply the diff
     const result = renderer.applyUpdate(data.diff);
 
-    // Get the current tree state from renderer
-    const finalTree = renderer.getTreeState();
-
     const output = {
       html: result.html,
-      tree: finalTree,
+      tree: result.tree,
       error: null,
     };
 

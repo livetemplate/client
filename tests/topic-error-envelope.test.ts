@@ -84,7 +84,7 @@ describe("a topic error envelope (V14)", () => {
       (client as any).isInitialized = true; // isolate the diff-path-entry check
       const updateDOMSpy = jest
         .spyOn(client as any, "updateDOM")
-        .mockImplementation(() => {});
+        .mockReturnValue({ ok: true, y: [], z: [] });
       const errored = jest.fn();
       wrapper.addEventListener("lvt:error", errored);
 

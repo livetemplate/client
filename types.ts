@@ -4,12 +4,15 @@ export interface TreeNode {
 }
 
 export interface UpdateResult {
+  /** The tree after the update. */
+  tree: TreeNode;
   html: string;
   changed: boolean;
-  dom?: Element;
-  targetedOps?: TargetedRangeOp[];
+  targetedOps: TargetedRangeOp[];
   /** One decision for each list that the update changes: can only its rows change? */
-  lists?: RuleDecision[];
+  lists: RuleDecision[];
+  /** The ids of the rows in `html`, of each list whose key is `id`. */
+  rowIds: Set<string>;
 }
 
 /**
@@ -25,6 +28,10 @@ export interface RuleDecision {
 }
 
 export interface UpdateRules {
+  /** False after an error. The page is then wrong until it gets the full tree. */
+  ok: boolean;
+  /** The stage that failed, and the text of the error. */
+  failed?: { stage: "merge" | "render" | "patch"; because: string };
   y: RuleDecision[];
   z: RuleDecision[];
 }
@@ -41,7 +48,7 @@ export interface TargetedRangeOp {
   statics: string[];
   idKey?: string;
   /** The range as it is after the ops. */
-  range?: any;
+  range: any;
 }
 
 export interface ResponseMetadata {

@@ -3,7 +3,7 @@
  * message once, in a top-level "S", and write "s": <index> where it repeats.
  */
 import { expandStaticsTable } from "../state/statics-table";
-import { TreeRenderer } from "../state/tree-renderer";
+import { KeptRenderer } from "./helpers/kept-renderer";
 import { createLogger } from "../utils/logger";
 
 const row = ['<div class="line-row">', "</div>"];
@@ -64,8 +64,8 @@ describe("TreeRenderer with a statics table", () => {
   const rangeStatics = ['<li data-key="', '">', "</li>"];
 
   it("renders the same HTML as the expanded tree, before and after an update", () => {
-    const withTable = new TreeRenderer(createLogger({ scope: "t" }));
-    const expanded = new TreeRenderer(createLogger({ scope: "t" }));
+    const withTable = new KeptRenderer(createLogger({ scope: "t" }));
+    const expanded = new KeptRenderer(createLogger({ scope: "t" }));
     const first = (s: any, table?: any[]) => ({
       ...(table ? { S: table } : {}),
       s: ["<ul>", "</ul>"],

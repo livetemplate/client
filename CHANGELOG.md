@@ -21,10 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`<html>` and `<body>` change with a link to another page of the app.** They kept the `lang`, `class` and other attributes of the first page. Now they get those of the new page. What a script set after the client started stays.
 - **A cancelled upload is no update of the page.** Its reply fired `lvt:updated`.
 - **An HTTP answer is read as a message of the WebSocket.** Now an error of the server in an HTTP answer fires `lvt:error`. An upload over HTTP that the server answers with an error now fails.
+- **The page is right again after an update that failed.** After an error in an update, a part of the page could stay old without a sign, and a form could stay locked. The client now asks core for the full page one time, and the forms then open with their own results. If this fails too, `lvt:error` fires on the element with `data-lvt-id`, with the code `update_failed`. The full page needs the core release that knows `__full__`. With an older core, the client fires the error.
+- **A change that does not fit the page is an error.** The client left out a change to a list or a row that it does not have, and the page stayed wrong. It now asks for the full page.
+- **A small change beside a large list with forms is quick.** With 10,000 rows, each with a form, and a script that reads the forms, such a change took 14 seconds in Chrome. It now takes 0.2 seconds.
 - **A message of an unknown kind changes nothing.** The client took it for an update, and stopped in the middle of it.
 
 ### Changed
 
+- **`updateDOM` says if the update failed.** Its result has `ok`, and after an error also `failed` with the `stage` and the reason. It throws no error. An app that gives it the messages of its own connection must then send it the full tree.
 - **`lvt:updated` also comes after an HTTP answer, and says why.** Before, it came only after a message of the WebSocket. Now it also comes after an action, an upload or a failed request over HTTP. `detail.rules` names the rules that the client used to change the page. `action` and `success` are absent when the update answers no action of this page.
 - **The client warns when the server writes another message format.** Messages have a format number, which is 4 now. With another version of core, the console has one warning. The server writes one warning too.
 - **A row key has one form in messages: the text as the HTML source has it.** A key `a&b` comes as `a&amp;b`, in the rows and in the operations. The client compares keys in its tree as text, and decodes a key only when it looks for the row on the page, as the browser decodes an attribute. Before, a list with keys such as `data-key="row-{{.ID}}"` lost each row whose key holds `&`, `"`, `'`, `<` or `>` when the list was sorted. This client needs the core version that names it. With an older core, a list with such keys can lose rows.

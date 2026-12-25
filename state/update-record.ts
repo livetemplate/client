@@ -8,6 +8,7 @@
  */
 import type { TreeNode, UpdateRules } from "../types";
 import type { PageMessage } from "./decode";
+import type { MergeRules } from "./merge";
 import { ownedAttributes } from "../dom/client-owned-state";
 
 /** What core takes in one message. */
@@ -61,20 +62,28 @@ export function visitElement(el: Element): void {
   left.delete(el);
 }
 
+/** The message to core about an update that the client left out. */
+export function notApplied({ rule, update: { number } }: PageMessage): string {
+  return pack({ number, page, rules: { o: [rule] }, none: "repair" });
+}
+
+const pack = (data: object) => JSON.stringify({ action: "__inspect__", data });
+
 export class UpdateRecord {
   private readonly before: string | undefined;
   private readonly last = last;
   private readonly observer = new MutationObserver(() => {});
   private patch: PatchChange[] = [];
+  /** The rules of Merge. */
+  readonly merge: MergeRules = { u: [], v: [] };
+  private tree: TreeNode | undefined;
   private leftOut = 0;
-  /** The changes as Decode gave them. Merge changes the message. */
-  private readonly changes: TreeNode;
 
   constructor(
     private readonly root: Element,
-    private readonly decoded: PageMessage
+    private readonly decoded: PageMessage,
+    private readonly old: TreeNode
   ) {
-    this.changes = JSON.parse(JSON.stringify(decoded.update.tree));
     for (const el of redactedIn(root)) {
       anySecret = true;
       const walk = document.createTreeWalker(el);
@@ -90,28 +99,31 @@ export class UpdateRecord {
     });
   }
 
+  /** Merge is over, with the new tree. */
+  merged(tree: TreeNode): void {
+    this.tree = tree;
+  }
+
   /** The morph is over. What changes now belongs to handlers, not to it. */
   endOfMorph(): void {
     const all = this.observer.takeRecords();
     this.leftOut = Math.max(0, all.length - MAX_CHANGES);
     this.patch = all.slice(0, MAX_CHANGES).map(changeOf);
-    this.stop();
-  }
-
-  /** Also when the update failed. */
-  stop(): void {
     this.observer.disconnect();
   }
 
   /** The message to core. Without a page, `none` says why. */
-  message({ y, z }: UpdateRules): string {
+  message({ ok, y, z, failed }: UpdateRules): string {
     const number = this.decoded.update.number!;
-    const said = { number, page, rules: { o: [this.decoded.rule], y: y.slice(0, MAX_CHANGES), z } };
-    const pack = (data: object) => JSON.stringify({ action: "__inspect__", data });
+    const { u, v } = this.merge;
+    const rules = { o: [this.decoded.rule], u: few(u), v: few(v), y: few(y), z };
+    const said = { number, page, failed, rules };
     if (this.root.closest(REDACTED)) return pack({ ...said, none: "private" });
-    const all = {
+    const all: Record<string, unknown> = {
       ...said,
-      changes: this.changes,
+      changes: this.decoded.update.tree,
+      treeBefore: this.last || !this.old.s ? undefined : this.old,
+      tree: this.tree,
       last: this.last,
       before: this.before,
       after: pageOf(this.root),
@@ -122,13 +134,20 @@ export class UpdateRecord {
     // A character has at most 3 bytes, so only a long message has to be measured.
     const fits = (m: string) => m.length * 3 <= MAX_BYTES || new Blob([m]).size <= MAX_BYTES;
     let message = pack(all);
-    if (!fits(message)) message = pack({ ...all, changes: undefined });
-    if (!fits(message)) message = pack({ ...all, changes: undefined, before: undefined });
+    for (const part of ["changes", "treeBefore", "tree", "before"] as const) {
+      if (fits(message)) break;
+      delete all[part];
+      message = pack(all);
+    }
     if (!fits(message)) return pack({ ...said, none: "size" });
-    last = number;
+    // Core takes the page and the tree of this record for the next one. After an error,
+    // the tree here is not the one that the client keeps.
+    if (ok) last = number;
     return message;
   }
 }
+
+const few = <T>(list: T[]): T[] => list.slice(0, MAX_CHANGES);
 
 function redactedIn(root: Element): Element[] {
   const found = Array.from(root.querySelectorAll(REDACTED));

@@ -1,5 +1,6 @@
+import "./helpers/frozen-merge";
 import { LiveTemplateClient } from "../livetemplate-client";
-import { TreeRenderer } from "../state/tree-renderer";
+import { KeptRenderer } from "./helpers/kept-renderer";
 import { createLogger } from "../utils/logger";
 
 // A keyed range is updated in place, whatever else its container holds. After
@@ -115,13 +116,13 @@ function open(first: any): Page {
   // connect() does these two
   (client as any).wrapperElement = wrapper;
   (client as any).focusManager.attach(wrapper);
-  const state = new TreeRenderer(createLogger({ level: "silent" }));
+  const state = new KeptRenderer(createLogger({ level: "silent" }));
   const want = document.createElement("div");
   const update = (u: any) => {
     const { y, z } = client.updateDOM(wrapper, clone(u));
     if (z.length === 1 && z[0].rule === "z7") hits += y.filter(({ rule }) => rule === "y8").length;
     state.applyUpdate(clone(u));
-    want.innerHTML = state.renderState();
+    want.innerHTML = state.html();
     expect(html(wrapper)).toBe(html(want));
   };
   update(first);
@@ -724,7 +725,7 @@ describe("the whitespace between rows", () => {
   const ops: Record<string, any[]> = {
     "adds a row at the end": append("n"),
     "adds a row at the start": prepend("n"),
-    "adds two rows in the middle": [["i", "a", [item("n"), item("m")]]],
+    "adds two rows in the middle": [["i", "a", item("n")], ["i", "n", item("m")]],
     "removes the first row": [["r", "a"]],
     "removes a row in the middle": [["r", "b"]],
     "removes the last row": [["r", "c"]],
@@ -774,7 +775,7 @@ describe("the whitespace of rows that end or start in an unusual way", () => {
         [["r", "b"]],
         [["o", ["d", "a", "c"]]],
         [["u", "c", { "1": "new" }]],
-        [["r", "d"], ["i", "a", [{ ...item("e"), ...slots }]]],
+        [["r", "d"], ["i", "a", { ...item("e"), ...slots }]],
         [["p", [{ ...item("f"), ...slots }]]],
         [["r", "c"]],
       ];
@@ -786,7 +787,7 @@ describe("the whitespace of rows that end or start in an unusual way", () => {
   it("is right beside a row that the page made", () => {
     const page = open({ s: ["<p>", "</p>"], "0": list(['<b data-key="', '">', "</b> "]) });
     row(page, "a").insertAdjacentHTML("afterend", '<b data-key="n">n</b>');
-    page.update({ "0": [["i", "a", [item("n")]]] });
+    page.update({ "0": [["i", "a", item("n")]] });
   });
 
   it("is right when a slot at the end of a row changes to a space", () => {
@@ -893,7 +894,7 @@ describe("keys with a character that HTML escapes", () => {
         Array.from(page.wrapper.querySelectorAll("[data-key]"), (el) => el.getAttribute("data-key"));
       page.update({ "0": [["r", "c"], ["o", ["d", "a&amp;b"]]] });
       expect(keys()).toEqual(["d", "a&b"]);
-      page.update({ "0": [["u", "a&amp;b", { "1": "new" }], ["i", "a&amp;b", [of('e"f')]]] });
+      page.update({ "0": [["u", "a&amp;b", { "1": "new" }], ["i", "a&amp;b", of('e"f')]] });
       expect(page.wrapper.textContent).toContain("new");
       page.update({ "0": [["r", "a&amp;b"]] });
       expect(keys()).toEqual(["d", 'e"f']);

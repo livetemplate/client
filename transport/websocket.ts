@@ -343,9 +343,11 @@ export async function checkWebSocketAvailability(
   }
 }
 
+/** moved gets the address when the server answers with another page. */
 export async function fetchInitialState(
   liveUrl: string,
-  logger?: Logger
+  logger?: Logger,
+  moved?: (url: string) => void
 ): Promise<Message | null> {
   try {
     const response = await fetch(liveUrl, {
@@ -358,6 +360,10 @@ export async function fetchInitialState(
 
     if (!response.ok) {
       throw new Error(`Failed to fetch initial state: ${response.status}`);
+    }
+    if (moved && response.redirected && new URL(liveUrl, location.href).href !== response.url) {
+      moved(response.url);
+      return null;
     }
 
     return decode(await response.text());

@@ -42,6 +42,14 @@ export class FormLifecycleManager {
     if (submission === this.submission) this.request = submission;
   }
 
+  /**
+   * The submission that a reply without a number answers, or 0. The one that waits
+   * for its own HTTP request takes no other reply.
+   */
+  get waiting(): number {
+    return this.request === undefined ? this.submission : 0;
+  }
+
   /** Returns the number of this submission. */
   setActiveSubmission(
     form: HTMLFormElement | null,
@@ -83,14 +91,9 @@ export class FormLifecycleManager {
     return ++this.submission;
   }
 
-  /** Opens the form of a submission whose request failed, if no later one took its place. */
-  handleFailedRequest(submission: number, meta: ResponseMetadata): void {
-    if (submission === this.submission) this.handleResponse(meta, submission);
-  }
-
-  /** submission is set for the answer to an HTTP request of a form. */
-  handleResponse(meta: ResponseMetadata, submission?: number): void {
-    if (this.request !== undefined && this.request !== submission) return;
+  /** Opens the form of the submission, if no later one took its place. */
+  handleResponse(meta: ResponseMetadata, submission = this.waiting): void {
+    if (submission !== this.submission) return;
     if (this.activeForm) {
       this.activeForm.dispatchEvent(
         new CustomEvent("lvt:done", { detail: meta })

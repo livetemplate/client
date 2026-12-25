@@ -12,14 +12,14 @@
  * layer.
  */
 
-import { TreeRenderer } from "../state/tree-renderer";
+import { KeptRenderer } from "./helpers/kept-renderer";
 import { createLogger } from "../utils/logger";
 
 describe("conditional slot structural transition", () => {
-  let renderer: TreeRenderer;
+  let renderer: KeptRenderer;
 
   beforeEach(() => {
-    renderer = new TreeRenderer(createLogger({ level: "silent" }));
+    renderer = new KeptRenderer(createLogger({ level: "silent" }));
   });
 
   it("slot transitioning from empty string to sub-tree with statics renders the statics", () => {

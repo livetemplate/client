@@ -9,7 +9,8 @@ import { decodeHtml } from "../utils/decode-html";
 import { decodeKey } from "../utils/decode-key";
 import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
-import { rangeItemKey, rangeItemKeys, type ListsWith } from "./tree-renderer";
+import { finder, isList, rowKey } from "./merge";
+import { rowKeys, type ListsWith } from "./tree-renderer";
 
 /** Marks the empty row that stands for a range in the rebuilt HTML. */
 export const RANGE_PLACEHOLDER_ATTR = "data-lvt-targeted-skip";
@@ -25,7 +26,6 @@ function isBlank(n: Node): boolean {
 }
 
 type NodeAddedFn = (el: Element) => void;
-type ItemLookupFn = (rangePath: string, key: string) => any;
 
 export interface RangeDomApplierContext {
   logger: Logger;
@@ -33,17 +33,6 @@ export interface RangeDomApplierContext {
   renderItem: (item: any, statics: string[]) => string;
   /** The HTML of one slot of an item, for rows that end with a slot. */
   renderSlot?: (item: any, slot: number) => string;
-  /**
-   * Look up the current item state for the given range path + key, as the op
-   * has it (not decoded). Used by
-   * the `u` op to render the FULL post-merge item (treeState is mutated in
-   * place by `applyDifferentialOpsToRange` before the applier runs).
-   *
-   * Required: an applier without an `itemLookup` would silently no-op every
-   * `u` op, leaving the live DOM stale while morphdom's skip marker
-   * prevents the fallback diff from running. The constructor enforces this.
-   */
-  itemLookup: ItemLookupFn;
   /**
    * Notification that the applier inserted a new element into the live DOM
    * (i/a/p ops). Lets the caller track per-render DOM additions so it can
@@ -140,7 +129,7 @@ export class RangeDomApplier {
 
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return no("y3", "no rows");
-    const sent = rangeItemKeys(items, rangeStructure.m?.idKey);
+    const sent = rowKeys(items, rangeStructure.m?.idKey);
     if (!sent.every((key): key is string => key !== undefined)) {
       return no("y4", "item without a key");
     }
@@ -344,7 +333,7 @@ export class RangeDomApplier {
   /**
    * Apply a single targeted op to the live DOM. Returns the container, or null
    * if an op could not be applied. The caller then renders the whole page from
-   * treeState, which already holds the final state, and morphs to that, so ops
+   * the new tree, which already holds the final state, and morphs to that, so ops
    * that did succeed need no rollback.
    *
    * `placeholder` is the range's placeholder in the rebuilt HTML.
@@ -367,13 +356,14 @@ export class RangeDomApplier {
     // reads a carriage return as a line feed, and `&` and `&amp;` as one
     // character. The tree has the final rows.
     if (ops.some((op) => op?.[0] === "a" || op?.[0] === "i" || op?.[0] === "p")) {
-      const sent = new Set(rangeItemKeys(targetedOp.range?.d ?? [], targetedOp.idKey) as string[]);
+      const sent = new Set(rowKeys(targetedOp.range.d, targetedOp.idKey) as string[]);
       const keys = new Set(Array.from(sent, (key) => range.onPage?.get(key) ?? decodeKey(key)));
       if (keys.size !== sent.size) return null;
     }
 
+    const items = targetedOp.range.d;
+    const find = finder(items, targetedOp.idKey);
     for (const [i, op] of ops.entries()) {
-      if (!Array.isArray(op) || op.length < 1) continue;
       const opType = op[0];
       const place = (items: any, after: Element | "first" | "last") =>
         this.placeItems(range, items, after, targetedOp, placeholder, morphdomOptions);
@@ -384,9 +374,9 @@ export class RangeDomApplier {
             ok = this.applyRemove(range, op[1]);
             break;
           case "u":
-            // treeState has no item for a row that a later op removes.
+            // The tree has no item for a row that a later op removes.
             ok =
-              this.applyUpdateRow(range, op[1], statics, rangePath, morphdomOptions) ||
+              this.applyUpdateRow(range, op[1], items[find(op[1])], statics, morphdomOptions) ||
               ops.slice(i + 1).some((o) => o?.[0] === "r" && o[1] === op[1]);
             break;
           case "i": {
@@ -404,8 +394,7 @@ export class RangeDomApplier {
             ok = this.applyReorder(range, op[1]);
             break;
           default:
-            // An op type from a newer server: treeState may know it, the DOM
-            // code does not.
+            // Merge refuses it before.
             this.ctx.logger.warn(
               `[RangeDomApplier] unknown op type ${opType}; falling back`
             );
@@ -479,12 +468,12 @@ export class RangeDomApplier {
 
   // --- per-op implementations -----------------------------------------------
   //
-  // Each returns whether the live DOM now matches treeState. On false the
+  // Each returns whether the live DOM now matches the new tree. On false the
   // caller falls back to a full rebuild.
 
   private applyRemove(range: LiveRange, key: string): boolean {
     const row = this.rowByKey(range, decodeKey(key));
-    // Idempotent: without the row, the DOM already matches treeState.
+    // Idempotent: without the row, the DOM already matches the new tree.
     if (row) this.removeRows(range, new Set([row]));
     return true;
   }
@@ -503,12 +492,11 @@ export class RangeDomApplier {
   private applyUpdateRow(
     range: LiveRange,
     key: string,
+    item: any,
     statics: string[],
-    rangePath: string,
     morphdomOptions?: any
   ): boolean {
     const row = this.rowByKey(range, decodeKey(key));
-    const item = this.ctx.itemLookup(rangePath, key);
     if (!row || !item) return false;
     const i = range.rows.indexOf(row);
     const newRow = this.renderAndParse(range, item, statics);
@@ -736,9 +724,9 @@ export class RangeDomApplier {
     const first = rows[0];
     const afterLast = rows[rows.length - 1].nextElementSibling;
     const lead = rowLead(statics);
-    const items: any[] = range?.d ?? [];
+    const items: any[] = range.d;
     let byKey: Map<string | null, any> | undefined;
-    const pageKey = (item: any): string => decodeKey(rangeItemKey(item, range.m?.idKey) ?? "");
+    const pageKey = (item: any): string => decodeKey(rowKey(item, range.m?.idKey) ?? "");
     const itemOf = (row: Element): any => {
       const key = row.getAttribute(attr);
       // The item is at the row's place, but not beside rows that the page made.
@@ -834,7 +822,7 @@ export class RangeDomApplier {
 
   private hasRange(node: any): boolean {
     if (!node || typeof node !== "object" || Array.isArray(node)) return false;
-    if (Array.isArray(node.d) && Array.isArray(node.s)) return true;
+    if (isList(node)) return true;
     return Object.entries(node).some(([key, v]) => !key.startsWith("_") && this.hasRange(v));
   }
 }

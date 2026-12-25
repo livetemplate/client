@@ -5,14 +5,14 @@
  * render as [object Object] instead of HTML.
  */
 
-import { TreeRenderer } from '../state/tree-renderer';
+import { KeptRenderer } from './helpers/kept-renderer';
 import { createLogger } from '../utils/logger';
 
 describe('Conditional Rendering Debug Tests', () => {
-  let renderer: TreeRenderer;
+  let renderer: KeptRenderer;
 
   beforeEach(() => {
-    renderer = new TreeRenderer(createLogger({ level: 'silent' }));
+    renderer = new KeptRenderer(createLogger({ level: 'silent' }));
   });
 
   test('Simple conditional: false -> true transition', () => {
@@ -82,7 +82,8 @@ describe('Conditional Rendering Debug Tests', () => {
           {"0": "todo-1", "1": "First Todo"},
           {"0": "todo-2", "1": "Second Todo"}
         ],
-        "s": ["<tr data-key=\"", "\"><td>", "</td></tr>"]
+        "s": ["<tr data-key=\"", "\"><td>", "</td></tr>"],
+        "m": {"idKey": "0"}
       },
       "1": "",
       "s": ["<table><tbody>", "</tbody></table>\n", "\n"]
@@ -227,7 +228,7 @@ describe('Conditional Rendering Debug Tests', () => {
       console.log('Contains expected:', result.html.includes(testCase.expectedHTML.replace(/<[^>]*>/g, m => m)));
 
       // A new renderer for next test
-      renderer = new TreeRenderer(createLogger({ level: 'silent' }));
+      renderer = new KeptRenderer(createLogger({ level: 'silent' }));
     });
   });
 });
