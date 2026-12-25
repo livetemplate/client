@@ -1,4 +1,3 @@
-import { KEY_ATTRIBUTES } from "../utils/node-key";
 import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice, unpickDefault } from "../utils/select-choice";
 
@@ -13,9 +12,6 @@ export interface Frame {
 }
 
 export type Frames = Map<Node, Frame>;
-
-/** Everything that can have a morph key: see getNodeKey in updateDOM. */
-const KEYED = [...KEY_ATTRIBUTES.map((attr) => `[${attr}]`), "input", "textarea"].join(",");
 
 /** What can change or ask in an element that looks the same: see updateDOM. */
 const NEEDS_A_LOOK = "[lvt-guard],input,textarea,select";
@@ -197,7 +193,8 @@ function keysIn(node: ChildNode, options: any): string[] {
   const keys: string[] = [];
   const own = options.getNodeKey(node);
   if (own) keys.push(own);
-  for (const el of within(node, KEYED)) {
+  // Everything that can have a morph key: see getNodeKey in updateDOM.
+  for (const el of within(node, `${options.nodeKeys.selector},input,textarea`)) {
     const key = options.getNodeKey(el);
     if (key) keys.push(key);
   }

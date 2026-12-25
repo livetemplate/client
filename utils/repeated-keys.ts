@@ -1,7 +1,5 @@
 import morphdom from "morphdom";
-import { KEY_ATTRIBUTES, nodeKey } from "./node-key";
-
-const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
+import type { NodeKeys } from "./node-key";
 
 /**
  * Keys for the elements whose own key is under a root more than once: two lists
@@ -10,16 +8,16 @@ const KEYED_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
  * is: in which keyed element, on which way from there, and which one of them.
  * Elements with a key of their own are not in the map.
  */
-function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
+function scopeRepeatedKeys(live: Element, wanted: Element, nodeKeys: NodeKeys): Map<Node, string> {
   const roots = [live, wanted];
   const scoped = new Map<Node, string>();
-  const trees = roots.map((root) => Array.from(root.querySelectorAll(KEYED_SELECTOR)));
+  const trees = roots.map((root) => Array.from(root.querySelectorAll(nodeKeys.selector)));
   const repeated = new Set<string>();
   trees.forEach((els, i) => {
-    const own = nodeKey(roots[i]);
+    const own = nodeKeys.of(roots[i]);
     const seen = new Set<string>(own ? [own] : []);
     for (const el of els) {
-      const key = nodeKey(el);
+      const key = nodeKeys.of(el);
       if (!key) continue;
       if (seen.has(key)) repeated.add(key);
       else seen.add(key);
@@ -31,15 +29,12 @@ function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
   // and the key that it is in. When both trees have the same ones, the nth
   // belongs to the nth, also if something came before them.
   const parents = trees.map((els) =>
-    [...new Set(els.filter((el) => repeated.has(nodeKey(el)!)).map((el) => el.parentNode!))].sort(
+    [...new Set(els.filter((el) => repeated.has(nodeKeys.of(el)!)).map((el) => el.parentNode!))].sort(
       (a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
     )
   );
   const places = parents.map((list) =>
-    list.map((p) => {
-      const above = (p as Element).closest?.(KEYED_SELECTOR);
-      return [p.nodeName, above ? nodeKey(above) : ""];
-    })
+    list.map((p) => [p.nodeName, nodeKeys.around(p)])
   );
   const samePlaces = JSON.stringify(places[0]) === JSON.stringify(places[1]);
 
@@ -55,7 +50,7 @@ function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
       let scope = scopes.get(parent);
       if (scope === undefined) {
         const el = parent as Element;
-        const key = parent === root ? "" : nodeKey(el);
+        const key = parent === root ? "" : nodeKeys.of(el);
         if (key !== undefined) {
           scope = JSON.stringify([scoped.get(parent) ?? key]);
         } else {
@@ -70,7 +65,7 @@ function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
       return scope;
     };
     for (const el of els) {
-      const key = nodeKey(el);
+      const key = nodeKeys.of(el);
       if (!key || !repeated.has(key)) continue;
       const place = JSON.stringify([scopeOf(el.parentNode!), key]);
       const n = used.get(place) ?? 0;
@@ -82,7 +77,7 @@ function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
   // An element whose place is new, because something came before its list, has
   // no partner yet. It gets the next one with the same key and tag, or it would
   // be made anew and lose what the user typed.
-  const kind = (el: Element): string => `${el.nodeName} ${nodeKey(el)}`;
+  const kind = (el: Element): string => `${el.nodeName} ${nodeKeys.of(el)}`;
   const [liveKeys, wantedKeys] = trees.map((els) => new Set(els.map((el) => scoped.get(el))));
   const alone = new Map<string, Element[]>();
   for (const el of trees[0]) {
@@ -101,11 +96,11 @@ function scopeRepeatedKeys(live: Element, wanted: Element): Map<Node, string> {
 
 const REPEATED = new Error("a key is in the live tree twice");
 
-function hasRepeatedKey(root: Element): boolean {
-  const own = nodeKey(root);
+function hasRepeatedKey(root: Element, nodeKeys: NodeKeys): boolean {
+  const own = nodeKeys.of(root);
   const seen = new Set<string>(own ? [own] : []);
-  for (const el of root.querySelectorAll(KEYED_SELECTOR)) {
-    const key = nodeKey(el);
+  for (const el of root.querySelectorAll(nodeKeys.selector)) {
+    const key = nodeKeys.of(el);
     if (!key) continue;
     if (seen.has(key)) return true;
     seen.add(key);
@@ -129,18 +124,19 @@ export const LOST_PLACE = new Error("an element moved into the one before it");
  * list, would take the element of the other list. So the new tree is searched
  * first. For the live tree, morphdom asks for the key of each element before it
  * changes anything. If one comes twice, the run stops there and starts again
- * with scoped keys.
+ * with scoped keys. `options` are those of morphdom, and `nodeKeys`.
  */
 export function morphByKey(from: Element, to: Element, options: any): Node {
+  const nodeKeys: NodeKeys = options.nodeKeys;
   const keyOf: (node: Node) => string | undefined = options.getNodeKey ?? (() => undefined);
-  if (!hasRepeatedKey(to)) {
+  if (!hasRepeatedKey(to, nodeKeys)) {
     try {
       return morphOnce(from, to, options, keyOf, true);
     } catch (err) {
       if (err !== REPEATED) throw err;
     }
   }
-  const scoped = scopeRepeatedKeys(from, to);
+  const scoped = scopeRepeatedKeys(from, to, nodeKeys);
   return morphOnce(from, to, options, (node) => scoped.get(node) ?? keyOf(node), false);
 }
 

@@ -1,5 +1,4 @@
 import { LiveTemplateClient } from "../livetemplate-client";
-import { KEYED_SELECTOR } from "../dom/duplicate-keys";
 
 describe("duplicate key warning", () => {
   let warn: jest.SpyInstance;
@@ -39,15 +38,14 @@ describe("duplicate key warning", () => {
     ]);
   });
 
-  it("treats data-key and data-lvt-key as one namespace", () => {
-    renderThenPatch(
-      new LiveTemplateClient({ logLevel: "debug" }),
-      `<p data-key="a"></p><b data-lvt-key="a"></b>`
-    );
+  it("does not take a data-key and the id of a row for the same key", () => {
+    const client = new LiveTemplateClient({ logLevel: "debug" });
+    const list = { d: [{ 0: "a" }], s: [`<b id="`, `"></b>`], m: { idKey: "0" } };
+    client.updateDOM(wrapper, { s: [`<p data-key="a"></p>`, "", ""], 0: list, 1: "a" });
+    warn.mockClear();
+    client.updateDOM(wrapper, { 1: "b" });
 
-    expect(duplicateWarnings()).toEqual([
-      expect.stringContaining(`(<p>, <b>)`),
-    ]);
+    expect(duplicateWarnings()).toEqual([]);
   });
 
   it("stays quiet for unique and empty keys", () => {
@@ -61,16 +59,15 @@ describe("duplicate key warning", () => {
 
   it("does not scan when debug mode is off", () => {
     const query = jest.spyOn(Element.prototype, "querySelectorAll");
+    const scans = (client: LiveTemplateClient): number => {
+      query.mockClear();
+      renderThenPatch(client, `<p data-key="a"></p><p data-key="a"></p>`);
+      return query.mock.calls.filter(([selector]) => selector === "[data-key]").length;
+    };
 
-    renderThenPatch(
-      new LiveTemplateClient(),
-      `<p data-key="a"></p><p data-key="a"></p>`
-    );
-
-    expect(query.mock.calls.map(([selector]) => selector)).not.toContain(
-      KEYED_SELECTOR
-    );
+    const quiet = scans(new LiveTemplateClient());
     expect(duplicateWarnings()).toEqual([]);
+    expect(scans(new LiveTemplateClient({ debug: true }))).toBe(quiet + 2); // one for each update
   });
 
   describe("data-lvt-debug", () => {

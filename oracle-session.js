@@ -7,9 +7,9 @@
  *
  * `page` is what the page holds after the message, and `html` is what the
  * client rebuilds from its tree. `want` comes back from the same parser, so
- * that the three can be compared as text. `inPlace` is the number of lists that
- * changed only their rows, or -1 when the client began with the rows and then
- * compared the whole page.
+ * that the three can be compared as text, each with sorted attributes. `inPlace`
+ * is the number of lists that changed only their rows, or -1 when the client
+ * began with the rows and then compared the whole page.
  */
 const { JSDOM } = require("jsdom");
 
@@ -45,7 +45,23 @@ let last = 0;
 const parsed = (html) => {
   const div = document.createElement("div");
   div.innerHTML = html;
-  return div.innerHTML;
+  return written(div);
+};
+
+/**
+ * The HTML in an element, with the attributes of each tag in the order of their
+ * names. The order says nothing about a page, and an element that the client
+ * keeps gets a new attribute at the end.
+ */
+const written = (root) => {
+  const copy = root.cloneNode(true);
+  for (const el of copy.querySelectorAll("*")) {
+    if (el.attributes.length < 2) continue;
+    const attrs = Array.from(el.attributes).sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const attr of attrs) el.removeAttributeNode(attr);
+    for (const attr of attrs) el.setAttributeNode(attr);
+  }
+  return copy.innerHTML;
 };
 
 function open(html) {
@@ -70,7 +86,7 @@ function apply({ client, wrapper }, message, want) {
   const lists = rules.y.filter(({ rule }) => rule === "y8").length;
   const onlyRows = rules.z.length === 1 && rules.z[0].rule === "z7";
   return {
-    page: wrapper.innerHTML,
+    page: written(wrapper),
     html: parsed(client.treeRenderer.renderState()),
     want: parsed(want),
     inPlace: lists > 0 && !onlyRows ? -1 : lists,

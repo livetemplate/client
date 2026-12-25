@@ -10,6 +10,9 @@
 
 import { LiveTemplateClient } from "../livetemplate-client";
 import { controlKey, countControlKeys } from "../utils/control-key";
+import { NodeKeys } from "../utils/node-key";
+
+const keys = new NodeKeys();
 
 const fields = ["legal_name", "street", "city", "email", "phone"];
 
@@ -238,24 +241,24 @@ describe("controlKey", () => {
   }
 
   it("keys named editable controls only", () => {
-    expect(controlKey(el(`<input name="email">`))).toBe("lvt-ctl:|email");
-    expect(controlKey(el(`<textarea name="note"></textarea>`))).toBe("lvt-ctl:|note");
-    expect(controlKey(el(`<input type="radio" name="size" value="m">`))).toBe("lvt-ctl:|size=m");
-    expect(controlKey(el(`<input type="checkbox" name="ok">`))).toBe("lvt-ctl:|ok=on");
+    expect(controlKey(el(`<input name="email">`), keys)).toBe("lvt-ctl:|email");
+    expect(controlKey(el(`<textarea name="note"></textarea>`), keys)).toBe("lvt-ctl:|note");
+    expect(controlKey(el(`<input type="radio" name="size" value="m">`), keys)).toBe("lvt-ctl:|size=m");
+    expect(controlKey(el(`<input type="checkbox" name="ok">`), keys)).toBe("lvt-ctl:|ok=on");
     for (const html of [`<input>`, `<input name="">`, `<input type="hidden" name="id">`, `<input type="submit" name="go">`, `<button name="go"></button>`, `<select name="s"></select>`, `<div name="x"></div>`]) {
-      expect(controlKey(el(html))).toBeUndefined();
+      expect(controlKey(el(html), keys)).toBeUndefined();
     }
   });
 
   it("scopes the key by the nearest keyed ancestor", () => {
     const row = el(`<li data-key="r7"><form><input name="qty"></form></li>`);
-    expect(controlKey(row.querySelector("input") as Element)).toBe("lvt-ctl:r7|qty");
+    expect(controlKey(row.querySelector("input") as Element, keys)).toBe("lvt-ctl:r7|qty");
   });
 
   it("counts each key once per root and keeps the highest count", () => {
     const a = el(`<div><input name="q"><input name="x"></div>`);
     const b = el(`<div><input name="q"><input name="q"></div>`);
-    const counts = countControlKeys(a, b);
+    const counts = countControlKeys(keys, a, b);
     expect(counts.get("lvt-ctl:|q")).toBe(2);
     expect(counts.get("lvt-ctl:|x")).toBe(1);
   });

@@ -3,7 +3,9 @@ import type { Logger } from "../utils/logger";
 import { expandStaticsTable } from "./statics-table";
 import { RANGE_PLACEHOLDER_ATTR } from "./range-dom-applier";
 import { rowEnd, rowLead } from "./row-space";
+import { decodeKey } from "../utils/decode-key";
 import { emptyElement, leadingTag, slotFillsParent } from "../utils/html-tags";
+import { keyAttribute, type KeyAttribute } from "../utils/node-key";
 
 /**
  * Optional context for `applyUpdate` that opts into per-op targeted DOM
@@ -94,6 +96,22 @@ export function rangeItemKey(item: any, idKey?: string): string | undefined {
 
 export function rangeItemKeys(items: any[], idKey?: string): Array<string | undefined> {
   return items.map((item) => rangeItemKey(item, idKey));
+}
+
+/**
+ * The attribute that holds the key of a row, from the one part of the row that is
+ * a block: core finds the key in an {{if}}, a {{with}} or a template too.
+ */
+function keyAttributeInside(row: any, statics: string[]): KeyAttribute | undefined {
+  let block: any;
+  for (let i = 0; i < statics.length - 1; i++) {
+    const value = row?.[i];
+    if (!value || typeof value !== "object") continue;
+    if (block) return undefined;
+    block = value;
+  }
+  if (!Array.isArray(block?.s)) return undefined;
+  return keyAttribute(block.s) ?? keyAttributeInside(block, block.s);
 }
 
 /** The index of the item with this key, or -1. */
@@ -214,6 +232,9 @@ function listsIn(node: any, path: string): string[] {
 export class TreeRenderer {
   private treeState: TreeNode = {};
 
+  /** The ids of the rows in the HTML of the last render, of each list whose key is `id`. */
+  rowIds = new Set<string>();
+
   constructor(private readonly logger: Logger) {}
 
   applyUpdate(
@@ -223,6 +244,7 @@ export class TreeRenderer {
     // Resolve a message's statics table first: every path that applies a tree
     // comes through here, so nothing below ever sees a statics index.
     expandStaticsTable(update);
+    this.rowIds = new Set();
     let changed = false;
     const targetedOps: TargetedRangeOp[] = [];
     const placeholders = new Map<string, string>();
@@ -321,6 +343,7 @@ export class TreeRenderer {
    * the whitespace around the rows, so the text beside the range stays the same.
    */
   private rangePlaceholder(path: string, rowTag: string, range: any): string {
+    this.noteRowIds(range);
     const row = emptyElement(rowTag, RANGE_PLACEHOLDER_ATTR, path);
     const last = range.d.length - 1;
     if (last < 0) return row;
@@ -366,6 +389,7 @@ export class TreeRenderer {
    * authoritative, so a full rebuild + morphdom pass restores consistency.
    */
   renderState(): string {
+    this.rowIds = new Set();
     return this.reconstructFromTree(this.treeState);
   }
 
@@ -591,12 +615,23 @@ export class TreeRenderer {
     if (value === null || value === undefined) return "";
     if (typeof value !== "object") return String(value);
     if (Array.isArray(value.s)) {
-      return Array.isArray(value.d)
-        ? value.d.map((item: any) => this.renderRangeItem(item, value.s)).join("")
-        : this.reconstructFromTree(value);
+      if (!Array.isArray(value.d)) return this.reconstructFromTree(value);
+      this.noteRowIds(value);
+      return value.d.map((item: any) => this.renderRangeItem(item, value.s)).join("");
     }
     this.logger.debug("Skipping a value that is no part of the page", value);
     return "";
+  }
+
+  private noteRowIds(range: any): void {
+    const idKey = range.m?.idKey;
+    const attribute = keyAttribute(range.s);
+    if (attribute ? attribute !== "id" : idKey !== "_k") return;
+    for (const row of range.d) {
+      if (!attribute && keyAttributeInside(row, range.s) !== "id") continue;
+      const key = rangeItemKey(row, idKey);
+      if (key) this.rowIds.add(decodeKey(key));
+    }
   }
 
   /**

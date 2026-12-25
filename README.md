@@ -114,7 +114,7 @@ Only the value `"false"` keeps debug mode off. Any other value turns it on, incl
 Debug mode turns on debug logs. It also checks for duplicate keys before each patch, so a page with many keyed elements patches more slowly. It prints a warning like this, and repeats it on each patch while the duplicate stays:
 
 ```
-[LiveTemplate:Client] Duplicate key "a" on 2 elements (<li>, <li>). Each data-key / data-lvt-key must be unique, or a patch can leave a stale element on the page.
+[LiveTemplate:Client] Duplicate key "a" on 2 elements (<li>, <li>). Each data-key, and each id, should be unique, or an element that moves can lose its state.
 ```
 
 ## API

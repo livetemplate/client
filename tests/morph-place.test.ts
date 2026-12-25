@@ -86,15 +86,15 @@ it("does not log an error for a move inside a row", () => {
   client.updateDOM(wrapper, {
     s: ["<ul>", "</ul>"],
     "0": {
-      d: [{ "0": "x", "1": { s: ['<ol></ol><p data-lvt-key="a">a</p><i>old</i>'] } }],
+      d: [{ "0": "x", "1": { s: ['<ol></ol><p data-key="a">a</p><i>old</i>'] } }],
       s: ['<li data-key="', '">', "</li>"],
       m: { idKey: "0" },
     },
   } as any);
   client.updateDOM(wrapper, {
-    "0": [["u", "x", { "1": { s: ['<ol><p data-lvt-key="a">a</p></ol>'] } }]],
+    "0": [["u", "x", { "1": { s: ['<ol><p data-key="a">a</p></ol>'] } }]],
   } as any);
-  expect(wrapper.innerHTML).toBe('<ul><li data-key="x"><ol><p data-lvt-key="a">a</p></ol></li></ul>');
+  expect(wrapper.innerHTML).toBe('<ul><li data-key="x"><ol><p data-key="a">a</p></ol></li></ul>');
   expect(error).not.toHaveBeenCalled();
 });
 

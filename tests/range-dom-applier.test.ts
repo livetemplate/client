@@ -8,6 +8,7 @@
  * The applier bypasses full HTML reconstruction + morphdom diff for
  * the common case of single-row mutation on a large keyed range.
  */
+import { NodeKeys } from "../utils/node-key";
 import { RangeDomApplier } from "../state/range-dom-applier";
 import { TreeRenderer } from "../state/tree-renderer";
 import { createLogger } from "../utils/logger";
@@ -54,6 +55,7 @@ function makeFixture(itemCount: number): Fixture {
 
   const applier = new RangeDomApplier({
     logger,
+    nodeKeys: new NodeKeys(),
     renderItem: (item, statics) => renderer.renderRangeItem(item, statics),
     itemLookup: (path, key) => {
       if (path === RANGE_PATH) return itemState.get(key);
@@ -88,7 +90,7 @@ function makeTargetedOp(ops: any[]): TargetedRangeOp {
 }
 
 function applyOp(fx: Fixture, op: TargetedRangeOp, options?: any) {
-  return fx.applier.apply(op, undefined, options);
+  return fx.applier.apply(op, undefined, options && { nodeKeys: new NodeKeys(), ...options });
 }
 
 describe("RangeDomApplier - container & predicate", () => {
@@ -116,7 +118,7 @@ describe("RangeDomApplier - container & predicate", () => {
       true
     );
     expect(result.ok).toBe(false);
-    expect(result.reason).toMatch(/data-key/);
+    expect(result.reason).toMatch(/key attribute/);
   });
 
   it("canApplyTargeted rejects nested-range items", () => {

@@ -1,7 +1,7 @@
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
-import { KEY_ATTRIBUTES, nodeKey } from "../utils/node-key";
+import { keyAttribute, type KeyAttribute, type NodeKeys } from "../utils/node-key";
 import { LOST_PLACE, morphByKey } from "../utils/repeated-keys";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
@@ -11,16 +11,8 @@ import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
 import { rangeItemKey, rangeItemKeys, type ListsWith } from "./tree-renderer";
 
-// Pre-compile attribute-presence regexes once at module load — these were
-// previously rebuilt on every call (per static
-// segment, per attribute) which showed up in profiling on initial render.
-const KEY_ATTR_REGEXES: RegExp[] = KEY_ATTRIBUTES.map(
-  (attr) => new RegExp(`(?:^|[\\s<])${attr}\\s*=`)
-);
 /** Marks the empty row that stands for a range in the rebuilt HTML. */
 export const RANGE_PLACEHOLDER_ATTR = "data-lvt-targeted-skip";
-
-const KEY_SELECTOR = KEY_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
 
 const FOREIGN_ROOTS: Record<string, string> = {
   "http://www.w3.org/2000/svg": "svg",
@@ -37,6 +29,7 @@ type ItemLookupFn = (rangePath: string, key: string) => any;
 
 export interface RangeDomApplierContext {
   logger: Logger;
+  nodeKeys: NodeKeys;
   renderItem: (item: any, statics: string[]) => string;
   /** The HTML of one slot of an item, for rows that end with a slot. */
   renderSlot?: (item: any, slot: number) => string;
@@ -72,6 +65,8 @@ const no = (rule: string, reason: string): CanApplyResult => ({ ok: false, rule,
 /** Where a range's rows are in the live DOM, kept current while ops run. */
 interface LiveRange {
   container: Element;
+  /** The attribute that has the key of a row. */
+  attr: KeyAttribute;
   /** The range's rows, in DOM order. */
   rows: Element[];
   /** The template puts nothing but the range in the container. */
@@ -140,9 +135,8 @@ export class RangeDomApplier {
       return no("y3", "no statics");
     }
 
-    if (!this.firstTagHasKey(rangeStructure.s)) {
-      return no("y4", "no data-key attribute on the row itself");
-    }
+    const attr = keyAttribute(rangeStructure.s);
+    if (!attr) return no("y4", "no key attribute on the row itself");
 
     const items = rangeStructure.d;
     if (!Array.isArray(items)) return no("y3", "no rows");
@@ -168,11 +162,11 @@ export class RangeDomApplier {
 
     const range =
       keys.length > 0
-        ? this.findRows(wrapper, keys, sent[0], alone, rangeStructure, listsWith) ??
+        ? this.findRows(wrapper, attr, keys, sent[0], alone, rangeStructure, listsWith) ??
           (alone
-            ? this.changedByPage(wrapper, keys, rangeStructure)
+            ? this.changedByPage(wrapper, attr, keys, rangeStructure)
             : undefined)
-        : this.emptiedRange(wrapper, rangePath);
+        : this.emptiedRange(wrapper, attr, rangePath);
     if (!range) return no("y6", "rows not found in DOM for certain");
     const { container } = range;
 
@@ -203,25 +197,22 @@ export class RangeDomApplier {
    */
   private findRows(
     wrapper: Element,
+    attr: KeyAttribute,
     keys: string[],
     sentKey: string,
     alone: boolean,
     range: any,
     listsWith?: ListsWith
   ): LiveRange | undefined {
-    const first = cssEscape(keys[0]);
-    const selector = KEY_ATTRIBUTES.map((attr) => `[${attr}="${first}"]`).join(",");
-    const sameKey = Array.from(wrapper.querySelectorAll(selector)).filter(
-      (el) => this.keyOf(el) === keys[0]
-    );
+    const sameKey = Array.from(wrapper.querySelectorAll(`[${attr}="${cssEscape(keys[0])}"]`));
     const rowsAt = (el: Element): LiveRange | undefined => {
       const container = el.parentElement!;
       // Directly in the wrapper there is no container element to skip.
       const whole = alone && container !== wrapper;
       const rows = whole
-        ? this.wholeContainer(container, el, keys)
-        : this.rowsFrom(el, keys);
-      return rows && { container, rows, alone: whole, gapBefore: new Set() };
+        ? this.wholeContainer(container, attr, el, keys)
+        : this.rowsFrom(el, attr, keys);
+      return rows && { container, attr, rows, alone: whole, gapBefore: new Set() };
     };
     const found = sameKey.map(rowsAt).filter((r) => r !== undefined);
     if (found.length === 0) return undefined;
@@ -231,7 +222,7 @@ export class RangeDomApplier {
     if (found.length === 1 && sameKey.filter((el) => el.nodeName === rowTag).length === 1) {
       return found[0];
     }
-    const mine = listsWith && this.byPageOrder(sameKey, sentKey, range, listsWith);
+    const mine = listsWith && this.byPageOrder(sameKey, attr, sentKey, range, listsWith);
     return mine && rowsAt(mine);
   }
 
@@ -243,6 +234,7 @@ export class RangeDomApplier {
    */
   private byPageOrder(
     sameKey: Element[],
+    attr: KeyAttribute,
     sentKey: string,
     range: any,
     listsWith: ListsWith
@@ -258,7 +250,7 @@ export class RangeDomApplier {
       for (let at = keys.indexOf(sentKey); at > 0 && start; at--) {
         start = start.previousElementSibling;
       }
-      return start !== null && this.rowsFrom(start, keys.map(decodeKey)) !== undefined;
+      return start !== null && this.rowsFrom(start, attr, keys.map(decodeKey)) !== undefined;
     });
     return allThere ? els[lists.findIndex((list) => list.range === range)] : undefined;
   }
@@ -271,18 +263,19 @@ export class RangeDomApplier {
    */
   private changedByPage(
     wrapper: Element,
+    attr: KeyAttribute,
     keys: string[],
     { d: items, s: statics }: any
   ): LiveRange | undefined {
     const known = new Set<string | null>(keys);
     let container: Element | null = null;
-    for (const el of Array.from(wrapper.querySelectorAll(KEY_SELECTOR))) {
-      if (!known.has(this.keyOf(el))) continue;
+    for (const el of Array.from(wrapper.querySelectorAll(`[${attr}]`))) {
+      if (!known.has(el.getAttribute(attr))) continue;
       if (container && el.parentElement !== container) return undefined;
       container = el.parentElement;
     }
     if (!container || container === wrapper) return undefined;
-    const range = this.childrenAsRows(container);
+    const range = this.childrenAsRows(container, attr);
     // Without a key on every child, a row must be one element for certain.
     return range && this.renderAndParse(range, items[0], statics)
       ? range
@@ -290,27 +283,27 @@ export class RangeDomApplier {
   }
 
   /** An empty list whose last row an earlier in-place update removed. */
-  private emptiedRange(wrapper: Element, rangePath: string): LiveRange | undefined {
+  private emptiedRange(wrapper: Element, attr: KeyAttribute, rangePath: string): LiveRange | undefined {
     const container = this.emptied.get(rangePath);
     return container && wrapper.contains(container)
-      ? this.childrenAsRows(container)
+      ? this.childrenAsRows(container, attr)
       : undefined;
   }
 
-  private childrenAsRows(container: Element): LiveRange | undefined {
+  private childrenAsRows(container: Element, attr: KeyAttribute): LiveRange | undefined {
     return Array.from(container.childNodes).every(
       (n) => n.nodeType === Node.ELEMENT_NODE || isBlank(n)
     )
-      ? { container, rows: Array.from(container.children), alone: true, gapBefore: new Set() }
+      ? { container, attr, rows: Array.from(container.children), alone: true, gapBefore: new Set() }
       : undefined;
   }
 
   /** The keys' rows, next to each other from `first` on, or undefined. */
-  private rowsFrom(first: Element, keys: string[]): Element[] | undefined {
+  private rowsFrom(first: Element, attr: KeyAttribute, keys: string[]): Element[] | undefined {
     const rows: Element[] = [];
     for (let n: ChildNode | null = first; n; n = n.nextSibling) {
       if (n.nodeType === Node.ELEMENT_NODE) {
-        if (this.keyOf(n as Element) !== keys[rows.length]) return undefined;
+        if ((n as Element).getAttribute(attr) !== keys[rows.length]) return undefined;
         rows.push(n as Element);
         if (rows.length === keys.length) return rows;
       } else if (!isBlank(n)) {
@@ -327,6 +320,7 @@ export class RangeDomApplier {
    */
   private wholeContainer(
     container: Element,
+    attr: KeyAttribute,
     first: Element,
     keys: string[]
   ): Element[] | undefined {
@@ -335,7 +329,7 @@ export class RangeDomApplier {
     let reached = false;
     for (let n = container.firstChild; n; n = n.nextSibling) {
       if (n.nodeType === Node.ELEMENT_NODE) {
-        const key = this.keyOf(n as Element);
+        const key = (n as Element).getAttribute(attr);
         if (key === null) return undefined;
         reached ||= n === first;
         if (reached && key === keys[matched]) matched++;
@@ -449,6 +443,7 @@ export class RangeDomApplier {
     placeholders: Map<string, Element>,
     morphdomOptions: any
   ): (() => void) | undefined {
+    const { nodeKeys } = this.ctx;
     const frames: Frames = new Map();
     for (const [rangePath, placeholder] of placeholders) {
       const range = this.live.get(rangePath);
@@ -461,7 +456,7 @@ export class RangeDomApplier {
         if (!live || !to) return undefined;
         const atTop = live === wrapper;
         if (atTop !== (to === newWrapper)) return undefined;
-        if (!atTop && (live.nodeName !== to.nodeName || nodeKey(live) !== nodeKey(to))) {
+        if (!atTop && (live.nodeName !== to.nodeName || nodeKeys.of(live) !== nodeKeys.of(to))) {
           return undefined;
         }
         const frame = frames.get(to);
@@ -650,17 +645,17 @@ export class RangeDomApplier {
     rendered: Element[],
     placeholder?: Element
   ): Array<Element | undefined> {
-    const { container, rows } = range;
+    const { container, rows, attr } = range;
     let beside: Map<string, Element> | undefined;
     return rendered.map((row) => {
-      const key = this.keyOf(row);
+      const key = row.getAttribute(attr);
       if (key === null) return undefined;
       const own = this.rowByKey(range, key);
       if (own) return own;
       if (container.childElementCount === rows.length) return undefined;
       if (!beside) {
         const taken = new Set<string | null>(
-          Array.from(placeholder?.parentElement?.children ?? [], (el) => this.keyOf(el))
+          Array.from(placeholder?.parentElement?.children ?? [], (el) => el.getAttribute(attr))
         );
         const owned = new Set<Element>();
         for (const other of this.live.values()) {
@@ -668,8 +663,9 @@ export class RangeDomApplier {
         }
         beside = this.firstByKey(
           Array.from(container.children).filter(
-            (el) => !owned.has(el) && !taken.has(this.keyOf(el))
-          )
+            (el) => !owned.has(el) && !taken.has(el.getAttribute(attr))
+          ),
+          attr
         );
       }
       return beside.get(key);
@@ -732,7 +728,7 @@ export class RangeDomApplier {
    * of the range.
    */
   private spaceRows(
-    { container, rows, gapBefore }: LiveRange,
+    { container, attr, rows, gapBefore }: LiveRange,
     { range, statics }: TargetedRangeOp
   ): void {
     const end = rowEnd(statics);
@@ -744,7 +740,7 @@ export class RangeDomApplier {
     let byKey: Map<string | null, any> | undefined;
     const pageKey = (item: any): string => decodeKey(rangeItemKey(item, range.m?.idKey) ?? "");
     const itemOf = (row: Element): any => {
-      const key = this.keyOf(row);
+      const key = row.getAttribute(attr);
       // The item is at the row's place, but not beside rows that the page made.
       const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
       if (item && pageKey(item) === key) return item;
@@ -782,27 +778,18 @@ export class RangeDomApplier {
 
   /** The row that has this key on the page. */
   private rowByKey(range: LiveRange, key: string): Element | undefined {
-    range.byKey ??= this.firstByKey(range.rows);
+    range.byKey ??= this.firstByKey(range.rows, range.attr);
     return range.byKey.get(key);
   }
 
   /** The elements by key; the first wins a tie. */
-  private firstByKey(els: Element[]): Map<string, Element> {
+  private firstByKey(els: Element[], attr: KeyAttribute): Map<string, Element> {
     const byKey = new Map<string, Element>();
     for (const el of els) {
-      const key = this.keyOf(el);
+      const key = el.getAttribute(attr);
       if (key !== null && !byKey.has(key)) byKey.set(key, el);
     }
     return byKey;
-  }
-
-  /** The key an element carries, under the first key attribute it has. */
-  private keyOf(el: Element): string | null {
-    for (const attr of KEY_ATTRIBUTES) {
-      const key = el.getAttribute(attr);
-      if (key !== null) return key;
-    }
-    return null;
   }
 
   private renderAndParse(
@@ -834,19 +821,6 @@ export class RangeDomApplier {
     return Array.from(childNodes).every((n) => n === firstElementChild || isBlank(n))
       ? firstElementChild
       : null;
-  }
-
-  /**
-   * Whether a row's own element has the key. On an element inside the row it
-   * says nothing about where the row starts. Wrong only if a quoted attribute
-   * value has a ">" or a key attribute's name in it. Then no live row matches,
-   * and the page is rendered in full.
-   */
-  private firstTagHasKey(statics: unknown[]): boolean {
-    const html = statics.filter((s) => typeof s === "string").join("\0");
-    const end = html.indexOf(">");
-    const tag = end < 0 ? html : html.slice(0, end);
-    return KEY_ATTR_REGEXES.some((re) => re.test(tag));
   }
 
   /** `slots` is how many slots a row can have. Reading them by number is fast. */

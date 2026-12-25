@@ -5,10 +5,9 @@
  * following the Phoenix LiveView optimization approach.
  */
 
-import morphdom from "morphdom";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { keepChoice, unpickDefault } from "./utils/select-choice";
-import { nodeKey } from "./utils/node-key";
+import { NodeKeys } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
 import { expandStaticsTable } from "./state/statics-table";
@@ -131,6 +130,7 @@ const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
+  private readonly nodeKeys = new NodeKeys();
   /** A deferred update changed the tree state and not the DOM. */
   private domBehindState = false;
   private nodesAddedThisRender: number = 0;
@@ -340,6 +340,7 @@ export class LiveTemplateClient {
     this.treeRenderer = new TreeRenderer(this.logger.child("TreeRenderer"));
     this.rangeDomApplier = new RangeDomApplier({
       logger: this.logger.child("RangeDomApplier"),
+      nodeKeys: this.nodeKeys,
       renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
       itemLookup: (rangePath, key) => {
@@ -947,6 +948,7 @@ export class LiveTemplateClient {
   // loading indicator shows, forms are enabled, data-lvt-loading is removed.
   private resetSessionState(reconnects = false): void {
     this.treeRenderer.reset();
+    if (!reconnects) this.nodeKeys.clear(); // the page stays
     this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
     this.focusManager.reset();
@@ -2116,6 +2118,8 @@ export class LiveTemplateClient {
       return rules;
     }
 
+    this.nodeKeys.update(this.treeRenderer.rowIds); // not for an update that waits
+
     // Build morphdom options once so the applier's `u` op (which morphdoms
     // a single row) uses the same callback set — focus skip, lvt-ignore,
     // checkbox preservation all stay consistent.
@@ -2126,18 +2130,18 @@ export class LiveTemplateClient {
     // field with the wrong one and drop what the user typed. A key that
     // occurs twice falls back to position, as before.
     // The targeted row morphs below use these counts; keys are scoped by
-    // the row's data-key, so a row's controls rarely share one. The main
+    // the row's key, so a row's controls rarely share one. The main
     // morph counts again after them.
-    let controlCounts = countControlKeys(element, tempWrapper);
+    let controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
     const guardAnswers = new Map<Node, boolean>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
+      nodeKeys: this.nodeKeys, // for morphByKey and planFrames
       getNodeKey: (node: any) => {
-        // Use data-key or data-lvt-key for efficient reconciliation
         if (node.nodeType === 1) {
-          const key = nodeKey(node);
+          const key = this.nodeKeys.of(node);
           if (key) return key;
-          const control = controlKey(node);
+          const control = controlKey(node, this.nodeKeys);
           if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
@@ -2404,7 +2408,7 @@ export class LiveTemplateClient {
           unpickDefault(toEl);
           keepChoice(
             fromEl,
-            () => morphdom(fromEl, toEl, { ...morphdomOptions, childrenOnly: true })
+            () => morphByKey(fromEl, toEl, { ...morphdomOptions, childrenOnly: true })
           );
           return false;
         }
@@ -2460,7 +2464,7 @@ export class LiveTemplateClient {
         );
       if (applied) {
         // The ops changed the live DOM and tempWrapper, so count again.
-        controlCounts = countControlKeys(element, tempWrapper);
+        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
         morphAroundRows = applier.planMorph(
           element,
           tempWrapper,
@@ -2477,13 +2481,13 @@ export class LiveTemplateClient {
         }
         applier.endUpdate();
         tempWrapper.innerHTML = this.treeRenderer.renderState();
-        controlCounts = countControlKeys(element, tempWrapper);
+        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
       }
     }
 
     // Debug only. Reads the live DOM as morphdom is about to index it.
     if (this.logger.isDebugEnabled()) {
-      warnDuplicateKeys(element, this.logger);
+      warnDuplicateKeys(element, this.logger, this.nodeKeys);
     }
 
     this.domBehindState = false;
@@ -2515,7 +2519,7 @@ export class LiveTemplateClient {
           decide("z8");
         }
         tempWrapper.innerHTML = this.treeRenderer.renderState();
-        controlCounts = countControlKeys(element, tempWrapper);
+        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
         morph = morphAll;
       }
       this.rangeDomApplier.pruneEmptied();
