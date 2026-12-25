@@ -136,6 +136,7 @@ function isEditableTarget(node: Element | null): boolean {
 export interface EventDelegationContext {
   getWrapperElement(): Element | null;
   getRateLimitedHandlers(): WeakMap<Element, Map<string, Function>>;
+  /** For the value of a button and of a data-* attribute. A field of a form is sent as text. */
   parseValue(value: string): any;
   /** submission is the number from setActiveSubmission, if a form waits for the reply. */
   send(message: any, submission?: number): void;
@@ -446,13 +447,6 @@ export class EventDelegator {
                   }
                 });
 
-                // Get password field names to skip parseValue for them
-                const passwordFields = new Set(
-                  Array.from(
-                    targetElement.querySelectorAll('input[type="password"][name]')
-                  ).map((el) => (el as HTMLInputElement).name)
-                );
-
                 // Exclude the submitter button's name from form data.
                 // The submitter's name is used as the action routing key in the
                 // button-name path — including it in data would be redundant.
@@ -467,14 +461,7 @@ export class EventDelegator {
                   if (value instanceof File) return; // Skip file entries — handled by sendHTTPMultipart
                   if (actionFieldName && key === actionFieldName) return;
                   if (checkboxGroups.has(key)) return;
-                  if (passwordFields.has(key)) {
-                    // Never parse password values - always keep as string
-                    message.data[key] = value as string;
-                  } else {
-                    message.data[key] = this.context.parseValue(
-                      value as string
-                    );
-                  }
+                  message.data[key] = value;
                 });
 
                 // Collect data from the submitter button:
@@ -502,9 +489,7 @@ export class EventDelegator {
                     targetElement.name ||
                     targetElement.getAttribute("data-lvt-redact") ||
                     "value";
-                  message.data[key] = this.context.parseValue(
-                    targetElement.value
-                  );
+                  message.data[key] = targetElement.value;
                 }
               }
 

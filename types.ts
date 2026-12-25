@@ -79,6 +79,12 @@ export interface UpdateResponse {
    * the client then sends back what it did (state/update-record.ts).
    */
   number?: number;
+  /**
+   * The number of the action that caused the update: in its reply, which has `meta`,
+   * and in its later results, which have none. Core repeats what the client gave the
+   * action. A push has no number, and an event of Stream is a push too.
+   */
+  answers?: number;
 }
 
 import type { Logger, LogLevel } from "./utils/logger";

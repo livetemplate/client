@@ -49,6 +49,7 @@ import {
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
+import { NO_NUMBER, OpenActions } from "./state/open-actions";
 import { FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
@@ -160,6 +161,14 @@ function fill(wrapper: Element, html: string): void {
   wrapper.replaceChildren(...Array.from(shown.childNodes));
 }
 
+/** What the client knows about a message that it sends. */
+interface Sent {
+  /** The number of the action. */
+  n: number;
+  /** The form that waits for the reply, if there is one. */
+  submission?: number;
+}
+
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
   private readonly rangeDomApplier: RangeDomApplier;
@@ -182,7 +191,7 @@ export class LiveTemplateClient {
   // Messages sent while connect() is still choosing a transport. Handlers arm
   // on the SSR'd markup before the handshake, so a click can land before there
   // is anywhere to send it; null outside that window.
-  private pendingSends: { message: unknown; submission?: number; send: unknown }[] | null = null;
+  private pendingSends: { message: unknown; sent: Sent; send: unknown }[] | null = null;
   // Bumped by each connect() and by disconnect(). A connect() whose generation
   // is stale when its handshake returns was superseded or torn down, so it
   // stops there: it must neither end a later connect's queue window nor set up
@@ -216,10 +225,12 @@ export class LiveTemplateClient {
   private instanceHandlers: AttributeHandler[];
 
   /**
-   * The form that waits for the reply to a message. A page can replace `send`
-   * and pass on only the message, so the number is not a parameter of it.
+   * What `send` must know beside the message. A page can replace `send` and pass
+   * on only the message, so this is not a parameter of it.
    */
-  private readonly submissions = new WeakMap<object, number>();
+  private readonly sends = new WeakMap<object, Partial<Sent>>();
+
+  private readonly actions = new OpenActions();
 
   /**
    * One `send` for the client's whole life, so the per-render dispatch does not
@@ -453,7 +464,7 @@ export class LiveTemplateClient {
         getRateLimitedHandlers: () => this.rateLimitedHandlers,
         parseValue: (value: string) => this.parseValue(value),
         send: (message: any, submission?: number) => {
-          if (submission !== undefined) this.submissions.set(message, submission);
+          if (submission !== undefined) this.sends.set(message, { submission });
           this.send(message);
         },
         sendHTTPMultipart: (
@@ -530,6 +541,7 @@ export class LiveTemplateClient {
         this.startHeartbeat();
       },
       onDisconnected: () => {
+        this.actions.socketClosed();
         this.ws = null;
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
@@ -721,6 +733,7 @@ export class LiveTemplateClient {
     if (!element) return;
     const reply: Reply = {
       meta: update.meta,
+      answers: update.answers,
       submission: from.submission ?? this.formLifecycleManager.waiting,
       message: from.overSocket || from.again ? undefined : message,
     };
@@ -760,8 +773,10 @@ export class LiveTemplateClient {
   }
 
   private useReplies(replies: Reply[]): void {
-    for (const { meta, submission } of replies) {
-      if (meta) this.formLifecycleManager.handleResponse(meta, submission);
+    for (const { meta, answers, submission } of replies) {
+      if (!meta) continue;
+      if (answers !== undefined) this.actions.end(answers, meta.success ? "accepted" : "refused");
+      this.formLifecycleManager.handleResponse(meta, submission);
     }
   }
 
@@ -925,15 +940,15 @@ export class LiveTemplateClient {
   private flushPendingSends(): void {
     const queued = this.pendingSends;
     this.pendingSends = null;
-    for (const { message, submission, send } of queued ?? []) {
+    for (const { message, sent, send } of queued ?? []) {
       try {
         // A page that replaced `send` while the message waited gets it now, and one
         // that replaced it before that had it already.
         if (send === this.send) {
-          this.sendFor(message, submission);
+          this.sendFor(message, sent);
           continue;
         }
-        if (submission !== undefined) this.submissions.set(message as object, submission);
+        this.sends.set(message as object, sent);
         this.send(message);
       } catch (error) {
         this.logger.warn("Failed to send a message queued during connect():", error);
@@ -991,6 +1006,7 @@ export class LiveTemplateClient {
     this.focusManager.reset();
     this.formLifecycleManager.reset();
     this.repair.reset();
+    this.actions.reset();
     this.resetSessionState();
   }
 
@@ -1330,16 +1346,18 @@ export class LiveTemplateClient {
    * @param message - Message to send (will be JSON stringified)
    */
   send(message: any): void {
-    this.sendFor(message, this.submissions.get(message));
+    const { submission, n = this.actions.next() } = this.sends.get(message) ?? {};
+    if (submission !== undefined) this.sends.set(message, { submission }); // the same message, sent again, has a new number
+    else this.sends.delete(message);
+    this.sendFor(message, { n, submission });
   }
 
-  /** submission is the form that waits for the reply, if there is one. */
-  private sendFor(message: any, submission?: number): void {
+  private sendFor(message: any, sent: Sent): void {
     // The parts of an upload are no act of the user.
     if (message.action !== "upload_chunk" && message.action !== "upload_complete") this.repair.userActs();
     message = redactOutgoingMessage(message);
     if (this.pendingSends) {
-      this.pendingSends.push({ message, submission, send: this.send });
+      this.pendingSends.push({ message, sent, send: this.send });
       return;
     }
     const readyState = this.webSocketManager.getReadyState();
@@ -1355,18 +1373,22 @@ export class LiveTemplateClient {
 
     if (this.useHTTP) {
       this.logger.debug("Using HTTP mode for send");
-      this.sendHTTP(message, submission);
+      this.sendHTTP(message, sent);
     } else if (readyState === 1) { // WebSocket.OPEN = 1
       this.logger.debug("Sending via WebSocket");
+      if (!NO_NUMBER.has(message.action)) {
+        this.actions.sent(sent.n, "socket");
+        message = { ...message, n: sent.n };
+      }
       this.webSocketManager.send(JSON.stringify(message));
     } else if (readyState !== undefined) {
       this.logger.warn(
         `WebSocket not ready (state: ${readyState}), using HTTP fallback`
       );
-      this.sendHTTP(message, submission);
+      this.sendHTTP(message, sent);
     } else {
       this.logger.error("No transport available");
-      this.handleFailedRequest(message.action, submission);
+      this.handleFailedRequest(message.action, sent);
     }
   }
 
@@ -1462,25 +1484,32 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Send action via HTTP POST
+   * Send action via HTTP POST. The message has no number, because fetch knows
+   * which answer belongs to it.
    */
-  private sendHTTP(message: any, submission?: number): Promise<void> {
-    return this.postAction(message.action, submission, () => JSON.stringify(message), {
+  private sendHTTP(message: any, sent: Sent = { n: this.actions.next() }): Promise<void> {
+    return this.postAction(message.action, sent, () => JSON.stringify(message), {
       "Content-Type": "application/json",
     });
   }
 
   private async postAction(
     action: string,
-    submission: number | undefined,
+    sent: Sent,
     body: () => BodyInit,
     headers: Record<string, string> = {}
   ): Promise<void> {
+    const { n, submission } = sent;
     if (submission !== undefined) this.formLifecycleManager.waitForRequest(submission);
+    this.actions.sent(n, "request");
     try {
       const response = await this.post("HTTP request", body(), headers);
-      if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
+      const leave = () => {
+        this.actions.end(n, "lost"); // the page stays if the address is a download
         this.performFullNavigation(response.url);
+      };
+      if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
+        leave();
         return;
       }
       const text = await response.text();
@@ -1491,17 +1520,23 @@ export class LiveTemplateClient {
         new URL(this.getLiveUrl(), location.href).href !== response.url &&
         !isAnswer(text, action)
       ) {
-        this.performFullNavigation(response.url);
+        leave();
         return;
       }
-      const message = decode(text);
-      this.act(message, { submission });
       // Only a page has the reply for which a form waits.
-      if (message.kind !== "page") this.handleFailedRequest(action, submission);
+      if (!this.actOnAnswer(text, sent)) this.handleFailedRequest(action, sent);
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
-      this.handleFailedRequest(action, submission);
+      this.handleFailedRequest(action, sent);
     }
+  }
+
+  /** Acts on the answer to the request n. It returns false when the answer is no page. */
+  private actOnAnswer(text: string, { n, submission }: Sent): boolean {
+    const message = decode(text);
+    if (message.kind === "page") message.update.answers = n;
+    this.act(message, { submission });
+    return message.kind === "page";
   }
 
   /** Posts to the page. It throws when the server refuses, with the reason. */
@@ -1529,7 +1564,8 @@ export class LiveTemplateClient {
    * Ends the wait for a request that got no reply, as a refusal of the server
    * does: the form opens and keeps its text. Without a submission, no form waits.
    */
-  private handleFailedRequest(action: string, submission: number | undefined): void {
+  private handleFailedRequest(action: string, { n, submission }: Sent): void {
+    this.actions.end(n, "lost");
     if (submission === undefined) return;
     const meta: ResponseMetadata = {
       success: false,
@@ -1560,7 +1596,7 @@ export class LiveTemplateClient {
   ): void {
     this.repair.userActs();
     // No Content-Type: the browser sets it, with the multipart boundary.
-    void this.postAction(action, submission, () => redactFormData(formData, form));
+    void this.postAction(action, { n: this.actions.next(), submission }, () => redactFormData(formData, form));
   }
 
   /**
@@ -1577,8 +1613,7 @@ export class LiveTemplateClient {
     // a cross-site page can't silently POST the user's cookies here. No
     // Content-Type: the browser sets it, with the multipart boundary.
     const headers = { "X-Lvt-Upload": "proxied" };
-    const response = await this.post("Multipart upload", redactFormData(formData), headers, signal);
-    await this.endUpload(response);
+    await this.postUpload("Multipart upload", redactFormData(formData), headers, signal);
   }
 
   /**
@@ -1610,15 +1645,25 @@ export class LiveTemplateClient {
     signal?: AbortSignal
   ): Promise<void> {
     const headers = { "Content-Type": "application/json", "X-Lvt-Upload": "complete" };
-    const response = await this.post("upload_complete handshake", JSON.stringify(message), headers, signal);
-    await this.endUpload(response);
+    await this.postUpload("upload_complete handshake", JSON.stringify(message), headers, signal);
   }
 
-  /** The answer to a finished upload is an update of the page. */
-  private async endUpload(response: Response): Promise<void> {
-    const message = decode(await response.text());
-    this.act(message);
-    if (message.kind !== "page") throw new Error("The server refused the upload");
+  /** Posts a finished upload. Its answer is an update of the page. */
+  private async postUpload(
+    what: string,
+    body: BodyInit,
+    headers: Record<string, string>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const n = this.actions.next();
+    this.actions.sent(n, "request");
+    try {
+      const response = await this.post(what, body, headers, signal);
+      if (!this.actOnAnswer(await response.text(), { n })) throw new Error("The server refused the upload");
+    } catch (error) {
+      this.actions.end(n, "lost");
+      throw error;
+    }
   }
 
   /**
@@ -1862,7 +1907,7 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Parse a string value into appropriate type (number, boolean, or string)
+   * Guess the type of the value of a button or of a data-* attribute: number, boolean or string
    * @param value - String value to parse
    * @returns Parsed value with correct type
    */

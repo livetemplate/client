@@ -138,8 +138,8 @@ describe("LiveTemplateClient attribute lifecycle", () => {
       socket.simulateOpen();
       await connectPromise;
       expect(socket.sent.map((m) => JSON.parse(m))).toEqual([
-        { action: "SetRating", data: { stars: 3 } },
-        { action: "SetRating", data: { stars: 3 } },
+        { action: "SetRating", data: { stars: 3 }, n: 1 },
+        { action: "SetRating", data: { stars: 3 }, n: 2 },
       ]);
       expect(posts()).toEqual([]);
     });

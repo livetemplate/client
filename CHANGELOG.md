@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The value of a form field goes to the server as text, as the user typed it.** `10` came as a number and `true` as a bool, so core had to guess the text again. Spaces at the ends stay too. A checkbox is still a bool, and several with the same name are a list. The value of a button and of a `data-*` attribute is still a number or a bool when its text looks like one. An app must use the core version that names this client: an older core reads 0 from ` 10 ` with `GetInt`.
+- **Each action over the WebSocket has a number, `n`.** Core repeats it as `answers` in the reply, and in the later results of the action. So the client knows which of its actions still wait for their answer.
 - **`updateDOM` says if the update failed.** Its result has `ok`, and after an error also `failed` with the `stage` and the reason. It throws no error. An app that gives it the messages of its own connection must then send it the full tree.
 - **`lvt:updated` also comes after an HTTP answer, and says why.** Before, it came only after a message of the WebSocket. Now it also comes after an action, an upload or a failed request over HTTP. `detail.rules` names the rules that the client used to change the page. `action` and `success` are absent when the update answers no action of this page.
 - **The client warns when the server writes another message format.** Messages have a format number, which is 4 now. With another version of core, the console has one warning. The server writes one warning too.

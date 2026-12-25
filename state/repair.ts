@@ -7,6 +7,8 @@ export const FULL_PAGE = "__full__";
 /** What a message says about the action of the user, for the form that waits. */
 export interface Reply {
   meta?: ResponseMetadata;
+  /** The number of the action. */
+  answers?: number;
   /** The form or button that it answers. */
   submission: number;
   /** Set for an answer over HTTP: a full page from the socket does not have its change. */
