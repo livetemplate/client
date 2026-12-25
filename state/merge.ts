@@ -153,6 +153,7 @@ function mergeList(old: any, ops: any[], at: string, said: Said): any {
   const next = { ...old };
   let rows: any[] = old.d.slice();
   let from: number[] = rows.map((_, i) => i);
+  let gaps = 0;
   let find = finder(rows, old.m?.idKey);
 
   const place = (op: string, key: any): number => {
@@ -167,13 +168,25 @@ function mergeList(old: any, ops: any[], at: string, said: Said): any {
     find = finder(rows, next.m?.idKey);
   };
   const closeGaps = (): void => {
-    if (rows.includes(GAP)) set(rows.filter((row) => row !== GAP), from.filter((_, i) => rows[i] !== GAP));
+    if (gaps === 0) return;
+    if (gaps > FEW) {
+      from = from.filter((_, i) => rows[i] !== GAP);
+      rows = rows.filter((row) => row !== GAP);
+    }
+    // The first update of a page runs before the browser optimizes a loop of ours.
+    for (let i = rows.indexOf(GAP); i >= 0; i = rows.indexOf(GAP, i)) {
+      rows.splice(i, 1);
+      from.splice(i, 1);
+    }
+    gaps = 0;
+    set(rows, from);
   };
 
   const apply = ([op, value, more, meta]: any[]): void => {
     switch (op) {
       case "r":
         rows[place(op, value)] = GAP;
+        gaps++;
         break;
       case "u": {
         const i = place(op, value);
