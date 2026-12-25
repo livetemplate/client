@@ -82,7 +82,7 @@ function apply({ client, wrapper }, message, want) {
   logged = { warn: [], error: [] };
   let rules = { y: [], z: [] };
   wrapper.addEventListener("lvt:updated", (e) => (rules = e.detail.rules), { once: true });
-  client.handleWebSocketPayload(message);
+  client.receive(JSON.stringify(message));
   const lists = rules.y.filter(({ rule }) => rule === "y8").length;
   const onlyRows = rules.z.length === 1 && rules.z[0].rule === "z7";
   return {

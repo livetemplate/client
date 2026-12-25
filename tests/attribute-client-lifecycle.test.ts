@@ -58,14 +58,14 @@ describe("LiveTemplateClient attribute lifecycle", () => {
     const wrapper = ssrWrapper(`<p>hi</p>`);
     await connectClient();
     (client as any).wrapperElement = wrapper;
-    (client as any).handleWebSocketPayload({
+    (client as any).receive(JSON.stringify({
       tree: { s: ["<p>hi</p>"] },
       meta: {
         success: true,
         errors: {},
         attributes: ["lvt-el:addClass", "lvt-on:click", "lvt-upload", "lvt-x:nope"],
       },
-    });
+    }));
     const census = warn.mock.calls.map((a) => a.join(" ")).filter((m) => m.includes("no attribute handler"));
     expect(census).toHaveLength(1);
     expect(census[0]).toContain("lvt-x:nope");
@@ -225,7 +225,6 @@ describe("LiveTemplateClient attribute lifecycle", () => {
           ok: true,
           status: 200,
           headers: { get: (k: string) => (opts?.method === "HEAD" && k === "X-LiveTemplate-WebSocket" ? "disabled" : null) },
-          json: () => Promise.resolve(initialState),
           text: () => Promise.resolve(JSON.stringify(initialState)),
         });
       });

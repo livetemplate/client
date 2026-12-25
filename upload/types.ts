@@ -116,6 +116,8 @@ export interface CancelUploadMessage {
 }
 
 export interface CancelUploadResponse {
+  /** Core before the message format 4 sends no type. */
+  type?: "upload_cancelled";
   entry_id: string;
   success: boolean;
 }

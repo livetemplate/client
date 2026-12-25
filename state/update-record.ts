@@ -6,7 +6,8 @@
  * page and the places that it keeps on purpose back to core, which compares the
  * page with the correct one.
  */
-import type { UpdateRules } from "../types";
+import type { TreeNode, UpdateRules } from "../types";
+import type { PageMessage } from "./decode";
 import { ownedAttributes } from "../dom/client-owned-state";
 
 /** What core takes in one message. */
@@ -66,11 +67,14 @@ export class UpdateRecord {
   private readonly observer = new MutationObserver(() => {});
   private patch: PatchChange[] = [];
   private leftOut = 0;
+  /** The changes as Decode gave them. Merge changes the message. */
+  private readonly changes: TreeNode;
 
   constructor(
     private readonly root: Element,
-    private readonly number: number
+    private readonly decoded: PageMessage
   ) {
+    this.changes = JSON.parse(JSON.stringify(decoded.update.tree));
     for (const el of redactedIn(root)) {
       anySecret = true;
       const walk = document.createTreeWalker(el);
@@ -101,11 +105,13 @@ export class UpdateRecord {
 
   /** The message to core. Without a page, `none` says why. */
   message({ y, z }: UpdateRules): string {
-    const said = { number: this.number, page, rules: { y: y.slice(0, MAX_CHANGES), z } };
+    const number = this.decoded.update.number!;
+    const said = { number, page, rules: { o: [this.decoded.rule], y: y.slice(0, MAX_CHANGES), z } };
     const pack = (data: object) => JSON.stringify({ action: "__inspect__", data });
     if (this.root.closest(REDACTED)) return pack({ ...said, none: "private" });
     const all = {
       ...said,
+      changes: this.changes,
       last: this.last,
       before: this.before,
       after: pageOf(this.root),
@@ -116,9 +122,10 @@ export class UpdateRecord {
     // A character has at most 3 bytes, so only a long message has to be measured.
     const fits = (m: string) => m.length * 3 <= MAX_BYTES || new Blob([m]).size <= MAX_BYTES;
     let message = pack(all);
-    if (!fits(message)) message = pack({ ...all, before: undefined });
+    if (!fits(message)) message = pack({ ...all, changes: undefined });
+    if (!fits(message)) message = pack({ ...all, changes: undefined, before: undefined });
     if (!fits(message)) return pack({ ...said, none: "size" });
-    last = this.number;
+    last = number;
     return message;
   }
 }

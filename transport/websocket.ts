@@ -1,4 +1,5 @@
-import type { LiveTemplateClientOptions, UpdateResponse } from "../types";
+import type { LiveTemplateClientOptions } from "../types";
+import { decode, type Message } from "../state/decode";
 import type { Logger } from "../utils/logger";
 
 export interface WebSocketTransportOptions {
@@ -129,7 +130,7 @@ export interface WebSocketManagerConfig {
   options: LiveTemplateClientOptions;
   onConnected: () => void;
   onDisconnected: () => void;
-  onMessage: (response: UpdateResponse, event: MessageEvent<string>) => void;
+  onMessage: (text: string) => void;
   onReconnectAttempt?: (attempt: number, delay: number) => void;
   onReconnectFailed?: () => void;
   onError?: (event: Event) => void;
@@ -138,7 +139,7 @@ export interface WebSocketManagerConfig {
 
 export interface WebSocketConnectResult {
   usingWebSocket: boolean;
-  initialState?: UpdateResponse | null;
+  initialState?: Message | null;
   // Why the connect fell back to HTTP (absent when usingWebSocket):
   //   "unavailable" — the server says it has no WebSocket; a permanent fallback.
   //   "failed"      — the socket errored, closed before opening, or timed out;
@@ -229,10 +230,9 @@ export class WebSocketManager {
       },
       onMessage: (event) => {
         try {
-          const payload: UpdateResponse = JSON.parse(event.data);
-          this.config.onMessage(payload, event);
+          this.config.onMessage(event.data);
         } catch (error) {
-          this.config.logger.error("Failed to parse WebSocket message:", error);
+          this.config.logger.error("Failed to handle a WebSocket message:", error);
         }
       },
       onClose: () => {
@@ -346,7 +346,7 @@ export async function checkWebSocketAvailability(
 export async function fetchInitialState(
   liveUrl: string,
   logger?: Logger
-): Promise<UpdateResponse | null> {
+): Promise<Message | null> {
   try {
     const response = await fetch(liveUrl, {
       method: "GET",
@@ -360,7 +360,7 @@ export async function fetchInitialState(
       throw new Error(`Failed to fetch initial state: ${response.status}`);
     }
 
-    return (await response.json()) as UpdateResponse;
+    return decode(await response.text());
   } catch (error) {
     logger?.warn("Failed to fetch initial state:", error);
     return null;

@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
+import { WIRE } from "../state/decode";
 import type { UpdateRules } from "../types";
 
 interface Step {
@@ -42,7 +43,7 @@ const entries: Record<string, (client: any, wrapper: Element, message: any) => U
   "a message": (client, wrapper, message) => {
     let rules!: UpdateRules;
     wrapper.addEventListener("lvt:updated", (e: any) => (rules = e.detail.rules), { once: true });
-    client.handleWebSocketPayload(message);
+    client.receive(JSON.stringify(message));
     return rules;
   },
   "a tree": (client, wrapper, message) => client.updateDOM(wrapper, message.tree),
@@ -93,6 +94,7 @@ for (const { name, steps } of cases) {
   describe(`wire: ${name}`, () => {
     it.each(Object.entries(entries))("from %s", (entry, apply) => {
       const { client, wrapper } = open(steps[0]);
+      expect(JSON.parse(steps[0].message).wire).toBe(WIRE); // core has the same number
       const failures: string[] = [];
       steps.forEach((step, i) => {
         const message = JSON.parse(step.message);

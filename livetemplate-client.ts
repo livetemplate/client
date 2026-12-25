@@ -10,11 +10,12 @@ import { keepChoice, unpickDefault } from "./utils/select-choice";
 import { NodeKeys } from "./utils/node-key";
 import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
-import { expandStaticsTable } from "./state/statics-table";
+import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
 import { LinkInterceptor } from "./dom/link-interceptor";
+import { PageTags } from "./dom/page-tags";
 import { ObserverManager } from "./dom/observer-manager";
 import { LoadingIndicator } from "./dom/loading-indicator";
 import { FormDisabler } from "./dom/form-disabler";
@@ -53,7 +54,6 @@ import { WebSocketManager } from "./transport/websocket";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
-  UploadProgressMessage,
   UploadStartMessage,
   UploadStartResponse,
 } from "./upload/types";
@@ -61,7 +61,6 @@ import type {
   LiveTemplateClientOptions,
   ResponseMetadata,
   TreeNode,
-  UpdateResponse,
   UpdateRules,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
@@ -126,6 +125,23 @@ const MAX_MORPH_PASSES = 5;
 // rule in onBeforeElUpdated leaves them to their own handling. A hidden
 // input's value is the server's, as before.
 const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
+
+/** Another page of the app can also answer with JSON, which is no message. */
+function isAnswer(text: string, action: string): boolean {
+  try {
+    const message = decode(text);
+    return message.kind === "page" && message.update.meta?.action === action;
+  } catch {
+    return false;
+  }
+}
+
+/** Where a message comes from. */
+interface Origin {
+  overSocket?: boolean;
+  /** The form or button that it can answer. */
+  submission?: number;
+}
 
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
@@ -218,6 +234,8 @@ export class LiveTemplateClient {
 
   // Initialization tracking for loading indicator
   private isInitialized: boolean = false;
+  private wireWarned = false;
+  private pageTags: PageTags | undefined;
 
   // Message tracking for deterministic E2E testing
   private messageCount: number = 0;
@@ -497,9 +515,7 @@ export class LiveTemplateClient {
         this.options.onDisconnect?.();
         this.wrapperElement?.dispatchEvent(new Event("lvt:disconnected"));
       },
-      onMessage: (response, event) => {
-        this.handleWebSocketPayload(response, event);
-      },
+      onMessage: (text) => this.receive(text),
       onReconnectAttempt: () => {
         this.logger.info("Attempting to reconnect...");
       },
@@ -630,145 +646,114 @@ export class LiveTemplateClient {
     }
   }
 
+  /** Takes a message of the socket. */
+  private receive(text: string): void {
+    this.act(decode(text), { overSocket: true });
+  }
+
   /**
-   * Handle server-sent updates delivered via WebSocket or HTTP fallback.
+   * Acts on one message of the server, whichever transport brought it.
+   * submission is the form whose request it answers, if there is one.
    */
-  private handleWebSocketPayload(
-    response: UpdateResponse,
-    event?: MessageEvent<string>
+  private act(
+    message: Message,
+    from: Origin = {}
   ): void {
-    // Liveness pong ({pong:true}) — the reply to our heartbeat ping. It carries
-    // no `tree`, so recognise and consume it BEFORE the error/diff paths: clear
-    // the pending pong-deadline and return. Cheapest possible discriminator.
-    if ((response as unknown as { pong?: boolean }).pong) {
-      this.onPong();
-      return;
-    }
-    // Error envelope (proposal §3 / V14): a distinct wire message
-    // { type:"error", code, topic? } — NOT an UpdateResponse (it carries no
-    // `tree`). Surface as an `lvt:error` CustomEvent on the wrapper and
-    // short-circuit BEFORE the diff path, so analyzeStatics()/updateDOM()
-    // never see a treeless payload. The server keeps the socket open after
-    // emitting this (livetemplate Phase 4 / V14), so there is no disconnect
-    // to handle here.
-    //
-    // Contract lock — `type === "error"` is the general envelope discriminator:
-    // every `{type:"error",...}` payload from the server flows through this
-    // single branch and surfaces as `lvt:error`. As of livetemplate Phase 4
-    // the only `code` emitted is `topic_forbidden`, but the contract is
-    // intentionally open-ended: new server-side error codes (e.g. rate-limit,
-    // auth) will reuse this same shape and listener — apps consuming
-    // `lvt:error` should switch on `event.detail.code`. Don't narrow this
-    // check to a `code === "topic_forbidden"` literal: that would silently
-    // drop future codes into `updateDOM` as treeless payloads.
-    //
-    // NOTE: state/form-lifecycle-manager.ts also dispatches an `lvt:error`
-    // event — but on the <form> element with a ResponseMetadata detail. These
-    // are two distinct, non-bubbling events disambiguated by target (wrapper
-    // vs form) and detail shape; they do not collide. See proposal §6 docs.
-    const errorEnvelope = response as unknown as {
-      type?: string;
-      code?: string;
-      topic?: string;
-    };
-    if (errorEnvelope.type === "error") {
-      // Always short-circuit a `type:"error"` payload before the diff path —
-      // it has no `tree`, so analyzeStatics(undefined) would error. A
-      // well-formed envelope carries a string `code` (V14 contract); a bare
-      // `{type:"error"}` without one is malformed and is logged + dropped
-      // (rather than dispatched as an `lvt:error` with no detail, which
-      // would confuse listeners).
-      if (typeof errorEnvelope.code !== "string") {
-        this.logger.warn(
-          "Malformed error envelope (missing string `code`) — dropping",
-          errorEnvelope
-        );
+    switch (message.kind) {
+      case "pong":
+        this.onPong();
         return;
-      }
-      if (this.wrapperElement) {
-        this.wrapperElement.dispatchEvent(
+      case "error":
+        // The form lifecycle also has an `lvt:error`, on the form and with the
+        // reply. This one is on the wrapper, and an app reads its code. The server
+        // keeps the connection open.
+        this.wrapperElement?.dispatchEvent(
           new CustomEvent("lvt:error", {
-            detail: { code: errorEnvelope.code, topic: errorEnvelope.topic },
+            detail: { code: message.code, topic: message.topic },
           })
         );
-      } else {
-        // Reachable only if handleWebSocketPayload runs before connect()
-        // wires up wrapperElement — should never happen on the WS-onMessage
-        // path, but warn rather than silently swallow so it's visible in
-        // production logs.
-        this.logger.warn(
-          "lvt:error envelope arrived before wrapperElement was set; dropping",
-          { code: errorEnvelope.code, topic: errorEnvelope.topic }
-        );
-      }
-      return;
+        return;
+      case "upload":
+        this.actOnUpload(message);
+        return;
+      case "page":
+        this.actOnPage(message, from);
     }
+  }
 
-    // Check if this is an upload-specific message
-    const uploadMessage = response as any;
-    if (uploadMessage.type === "upload_progress") {
-      this.uploadHandler.handleProgressMessage(
-        uploadMessage as UploadProgressMessage
-      );
-      return;
-    }
-
-    // Check if this is an upload_start response
-    if (uploadMessage.upload_name && uploadMessage.entries) {
-      const startResponse = uploadMessage as UploadStartResponse;
-      // Handle upload start response with error handling
-      try {
-        this.handleUploadStartResponse(startResponse);
-      } catch (error) {
-        this.logger.error("Error handling upload start response:", error);
-      }
-      return;
-    }
-
-    // Check if this is an upload_complete response
-    if (uploadMessage.upload_name && uploadMessage.hasOwnProperty('success')) {
-      // UploadCompleteResponse - just log it, no tree update needed
-      if (uploadMessage.success) {
-        this.logger.info(`Upload complete: ${uploadMessage.upload_name}`);
-      } else {
-        this.logger.error(`Upload failed: ${uploadMessage.upload_name}`, uploadMessage.error);
-      }
-      return;
-    }
-
+  /**
+   * Changes the page, then the title of the tab. The server sends a title only when
+   * a <title> with an action changed. It is plain text, and document.title never
+   * parses it as HTML.
+   */
+  private actOnPage(message: PageMessage, from: Origin): void {
+    const { update } = message;
     if (!this.isInitialized) {
       this.loadingIndicator.hide();
       this.formDisabler.enable(this.wrapperElement);
-      if (
-        this.wrapperElement &&
-        this.wrapperElement.hasAttribute("data-lvt-loading")
-      ) {
-        this.wrapperElement.removeAttribute("data-lvt-loading");
-      }
+      this.wrapperElement?.removeAttribute("data-lvt-loading");
       this.isInitialized = true;
       // Re-run after first render — setupHashLink()'s internal call
       // fired before server content existed in the DOM.
       openFromHash();
     }
-
-    response.tree ??= {}; // an older core refuses an action with the tree null
-    if (this.wrapperElement) {
-      if (response.meta?.capabilities) {
-        this.changeAutoWirer.setCapabilities(response.meta.capabilities);
-      }
-      if (response.meta?.attributes) {
-        reportUnclaimedAttributes(response.meta.attributes, this.instanceHandlers);
-      }
-      // analyzeStatics reads statics before applyUpdate would expand them, so
-      // the message's statics table is resolved first.
-      expandStaticsTable(response.tree);
-      // Analyze statics before updateDOM so wireElements() inside updateDOM
-      // has bound fields to work with. Additive: new fields from conditionally
-      // rendered templates are detected as they appear in updates.
-      this.changeAutoWirer.analyzeStatics(response.tree);
-
-      this.applyServerResponse(this.wrapperElement, response, event !== undefined);
+    const element = this.wrapperElement;
+    if (!element) return;
+    if (update.tree.s) this.compareWire(update.wire);
+    if (update.meta?.capabilities) {
+      this.changeAutoWirer.setCapabilities(update.meta.capabilities);
     }
+    if (update.meta?.attributes) {
+      reportUnclaimedAttributes(update.meta.attributes, this.instanceHandlers);
+    }
+    // Analyze statics before updateDOM so wireElements() inside updateDOM
+    // has bound fields to work with. Additive: new fields from conditionally
+    // rendered templates are detected as they appear in updates.
+    this.changeAutoWirer.analyzeStatics(update.tree);
+
+    const record = update.number === undefined ? undefined : new UpdateRecord(element, message);
+    this.record = record;
+    this.answered = from.submission;
+    let rules: UpdateRules;
+    try {
+      rules = this.updateDOM(element, update.tree, update.meta);
+    } finally {
+      this.record = undefined;
+      this.answered = undefined;
+      record?.stop();
+    }
+    if (typeof update.title === "string") this.setDocumentTitle(update.title);
+    if (record) this.sendRecord(record.message(rules), from.overSocket);
+    this.dispatchUpdated(update.meta, rules);
+  }
+
+  private actOnUpload(message: UploadMessage): void {
+    switch (message.step) {
+      case "progress":
+        this.uploadHandler.handleProgressMessage(message.reply);
+        return;
+      case "start":
+        this.uploadHandler
+          .handleUploadStartResponse(message.reply)
+          .catch((error) => this.logger.error("The upload did not start:", error));
+        return;
+      case "complete":
+        if (message.reply.success) {
+          this.logger.info(`Upload complete: ${message.reply.upload_name}`);
+        } else {
+          this.logger.error(`Upload failed: ${message.reply.upload_name}`, message.reply.error);
+        }
+    }
+  }
+
+  /** A server with another message format gets one warning. wire is its number. */
+  private compareWire(wire: number | undefined): void {
+    if (wire === WIRE || this.wireWarned) return;
+    this.wireWarned = true;
+    this.logger.warn(
+      `The server sends messages of format ${wire ?? "3 or older"}, and this client reads format ${WIRE}. ` +
+        "Use the version of the client that belongs to the version of livetemplate on the server."
+    );
   }
 
   /**
@@ -784,6 +769,7 @@ export class LiveTemplateClient {
       );
     }
 
+    this.pageTags ??= new PageTags();
     this.webSocketManager.disconnect();
 
     // Arm everything that sends before the handshake, not after it: on a
@@ -827,7 +813,7 @@ export class LiveTemplateClient {
         this.logger.info("WebSocket not available, using HTTP mode");
         this.options.onConnect?.();
         if (connectionResult.initialState && this.wrapperElement) {
-          this.handleWebSocketPayload(connectionResult.initialState);
+          this.act(connectionResult.initialState);
         }
       }
       // Set up click-away delegation
@@ -857,9 +843,7 @@ export class LiveTemplateClient {
       // Initialize focus tracking
       this.focusManager.attach(this.wrapperElement);
 
-      // Set up infinite scroll observers
-      this.observerManager.setupInfiniteScrollObserver();
-      this.observerManager.setupInfiniteScrollMutationObserver();
+      this.setupInfiniteScroll();
 
       this.setupVisibilityReconnect();
     } finally {
@@ -868,6 +852,12 @@ export class LiveTemplateClient {
       // which would hold every later send() back.
       this.flushPendingSends();
     }
+  }
+
+  /** Only with a transport, because a visible end of the list sends at once. */
+  private setupInfiniteScroll(): void {
+    this.observerManager.setupInfiniteScrollObserver();
+    this.observerManager.setupInfiniteScrollMutationObserver();
   }
 
   private flushPendingSends(): void {
@@ -935,27 +925,26 @@ export class LiveTemplateClient {
       disposeRegisteredHandlers();
     }
 
+    this.nodeKeys.clear();
+    this.focusManager.reset();
+    this.formLifecycleManager.reset();
     this.resetSessionState();
   }
 
-  // resetSessionState clears all per-session manager state. Called by both
-  // disconnect() (with additional transport/event teardown) and
-  // performVisibilityReconnect().
+  // resetSessionState forgets the session. Called by disconnect(), which also forgets
+  // the page and tears down the transport and the events, and by
+  // performVisibilityReconnect(): there the page stays, and the user can be in a field.
   // Essential for cross-handler SPA navigation: without treeRenderer.reset(),
   // accumulated tree state from the old handler merges into the new one.
   //
   // isInitialized becomes false, so the next payload is an initial render: the
   // loading indicator shows, forms are enabled, data-lvt-loading is removed.
-  private resetSessionState(reconnects = false): void {
+  private resetSessionState(): void {
     this.treeRenderer.reset();
-    if (!reconnects) this.nodeKeys.clear(); // the page stays
     this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
-    this.focusManager.reset();
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
-    if (reconnects) this.formLifecycleManager.connectionLost();
-    else this.formLifecycleManager.reset();
     this.loadingIndicator.hide();
     this.formDisabler.enable(this.wrapperElement);
     this.isInitialized = false;
@@ -1079,7 +1068,8 @@ export class LiveTemplateClient {
 
       this.webSocketManager.disconnect();
       this.ws = null;
-      this.resetSessionState(true);
+      this.formLifecycleManager.connectionLost();
+      this.resetSessionState();
 
       const result = await this.webSocketManager.connect();
 
@@ -1102,9 +1092,10 @@ export class LiveTemplateClient {
       if (this.useHTTP) {
         this.ws = null;
         if (result.initialState && this.wrapperElement) {
-          this.handleWebSocketPayload(result.initialState);
+          this.act(result.initialState);
         }
       }
+      this.setupInfiniteScroll();
 
       this.wrapperElement?.dispatchEvent(new Event("lvt:reconnected"));
     } catch (err) {
@@ -1191,7 +1182,7 @@ export class LiveTemplateClient {
     try {
       // Send the ping directly over the socket — never via send()'s HTTP
       // fallback, which would trigger a full render instead of a pong.
-      this.webSocketManager.send(JSON.stringify({ action: "__ping__" }));
+      this.webSocketManager.send(JSON.stringify({ action: "__ping__", data: { wire: WIRE } }));
     } catch {
       this.onHeartbeatDead("ping send threw");
       return;
@@ -1421,42 +1412,51 @@ export class LiveTemplateClient {
   ): Promise<void> {
     if (submission !== undefined) this.formLifecycleManager.waitForRequest(submission);
     try {
-      const response = await fetch(this.getLiveUrl(), {
-        method: "POST",
-        credentials: "include", // Include cookies for session
-        headers: { ...headers, Accept: "application/json" },
-        body: body(),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP request failed: ${response.status}`);
+      const response = await this.post("HTTP request", body(), headers);
+      if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
+        this.performFullNavigation(response.url);
+        return;
       }
-      const isJSON =
-        !response.redirected || !!response.headers.get("Content-Type")?.includes("json");
-      const update: UpdateResponse | null = isJSON ? await response.json() : null;
-      // The action redirected to another page. An update of this page, or the answer to
-      // this action from another address, stays here.
+      const text = await response.text();
+      // The action redirected to another page of the app. An update of this page, or
+      // the answer to this action from another address, stays here.
       if (
         response.redirected &&
-        update?.meta?.action !== action &&
-        (!update || new URL(this.getLiveUrl(), location.href).href !== response.url)
+        new URL(this.getLiveUrl(), location.href).href !== response.url &&
+        !isAnswer(text, action)
       ) {
         this.performFullNavigation(response.url);
         return;
       }
-
-      if (update && this.wrapperElement) {
-        this.answered = submission;
-        try {
-          this.applyServerResponse(this.wrapperElement, update);
-        } finally {
-          this.answered = undefined;
-        }
-      }
+      const message = decode(text);
+      this.act(message, { submission });
+      // Only a page has the reply for which a form waits.
+      if (message.kind !== "page") this.handleFailedRequest(action, submission);
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
       this.handleFailedRequest(action, submission);
     }
+  }
+
+  /** Posts to the page. It throws when the server refuses, with the reason. */
+  private async post(
+    what: string,
+    body: BodyInit,
+    headers: Record<string, string>,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    const response = await fetch(this.getLiveUrl(), {
+      method: "POST",
+      credentials: "include", // Include cookies for session
+      headers: { ...headers, Accept: "application/json" },
+      body,
+      signal,
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).trim();
+      throw new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`);
+    }
+    return response;
   }
 
   /**
@@ -1506,32 +1506,12 @@ export class LiveTemplateClient {
     formData: FormData,
     signal?: AbortSignal
   ): Promise<void> {
-    const liveUrl = this.getLiveUrl();
-    const response = await fetch(liveUrl, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        Accept: "application/json",
-        // X-Lvt-Upload is a non-safelisted header, so it forces a CORS preflight
-        // — a cross-site page can't silently POST the user's cookies here.
-        "X-Lvt-Upload": "proxied",
-        // Do NOT set Content-Type — the browser sets the multipart boundary.
-      },
-      body: redactFormData(formData),
-      signal,
-    });
-
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).trim();
-      throw new Error(
-        `Multipart upload failed: ${response.status}${detail ? ` — ${detail}` : ""}`
-      );
-    }
-
-    const updateResponse: UpdateResponse = await response.json();
-    if (this.wrapperElement) {
-      this.applyServerResponse(this.wrapperElement, updateResponse);
-    }
+    // X-Lvt-Upload is a non-safelisted header, so it forces a CORS preflight:
+    // a cross-site page can't silently POST the user's cookies here. No
+    // Content-Type: the browser sets it, with the multipart boundary.
+    const headers = { "X-Lvt-Upload": "proxied" };
+    const response = await this.post("Multipart upload", redactFormData(formData), headers, signal);
+    await this.endUpload(response);
   }
 
   /**
@@ -1544,24 +1524,11 @@ export class LiveTemplateClient {
     message: UploadStartMessage,
     signal?: AbortSignal
   ): Promise<UploadStartResponse> {
-    const response = await fetch(this.getLiveUrl(), {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Lvt-Upload": "start",
-      },
-      body: JSON.stringify(message),
-      signal,
-    });
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).trim();
-      throw new Error(
-        `upload_start handshake failed: ${response.status}${detail ? ` — ${detail}` : ""}`
-      );
-    }
-    return (await response.json()) as UploadStartResponse;
+    const headers = { "Content-Type": "application/json", "X-Lvt-Upload": "start" };
+    const response = await this.post("upload_start handshake", JSON.stringify(message), headers, signal);
+    const answer = decode(await response.text());
+    if (answer.kind === "upload" && answer.step === "start") return answer.reply;
+    throw new Error("The server gave no answer to the start of the upload");
   }
 
   /**
@@ -1575,30 +1542,16 @@ export class LiveTemplateClient {
     message: UploadCompleteHTTPMessage,
     signal?: AbortSignal
   ): Promise<void> {
-    const response = await fetch(this.getLiveUrl(), {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Lvt-Upload": "complete",
-      },
-      body: JSON.stringify(message),
-      signal,
-    });
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).trim();
-      throw new Error(
-        `upload_complete handshake failed: ${response.status}${detail ? ` — ${detail}` : ""}`
-      );
-    }
-    const updateResponse: UpdateResponse = await response.json();
-    // No wrapperElement means connect() never resolved (or the root was
-    // unmounted mid-upload); drop the tree as the sibling HTTP fallbacks
-    // (postUploadStartHTTP / postUploadMultipart) do — there's nothing to morph.
-    if (this.wrapperElement) {
-      this.applyServerResponse(this.wrapperElement, updateResponse);
-    }
+    const headers = { "Content-Type": "application/json", "X-Lvt-Upload": "complete" };
+    const response = await this.post("upload_complete handshake", JSON.stringify(message), headers, signal);
+    await this.endUpload(response);
+  }
+
+  /** The answer to a finished upload is an update of the page. */
+  private async endUpload(response: Response): Promise<void> {
+    const message = decode(await response.text());
+    this.act(message);
+    if (message.kind !== "page") throw new Error("The server refused the upload");
   }
 
   /**
@@ -1714,6 +1667,9 @@ export class LiveTemplateClient {
       this.performFullNavigation(destinationHref);
       return;
     }
+
+    // A client in a page that it does not own leaves these tags to the host page.
+    if (this.ownsPage) this.pageTags?.goTo(doc);
 
     // Check for any handler wrapper (same-ID cross-path or different handler)
     const newWrapper = doc.querySelector("[data-lvt-id]");
@@ -1870,34 +1826,6 @@ export class LiveTemplateClient {
     return value;
   }
 
-  /**
-   * Applies a server update: the tree to the page, then the title to the
-   * tab. Every transport goes through here, so none can drop the title. The
-   * server sends a title only when a <title> built from template data
-   * changed; it is plain text, and document.title never parses it as HTML.
-   */
-  private applyServerResponse(
-    element: Element,
-    update: UpdateResponse,
-    overSocket = false
-  ): void {
-    const record =
-      update.number === undefined ? undefined : new UpdateRecord(element, update.number);
-    this.record = record;
-    let rules: UpdateRules;
-    try {
-      rules = this.updateDOM(element, update.tree, update.meta);
-    } finally {
-      this.record = undefined;
-      record?.stop();
-    }
-    if (typeof update.title === "string") {
-      this.setDocumentTitle(update.title);
-    }
-    if (record) this.sendRecord(record.message(rules), overSocket);
-    this.dispatchUpdated(update.meta, rules);
-  }
-
   private dispatchUpdated(meta: ResponseMetadata | undefined, rules: UpdateRules): void {
     this.messageCount++;
     this.wrapperElement?.dispatchEvent(
@@ -1913,7 +1841,7 @@ export class LiveTemplateClient {
   }
 
   /** Core takes the answer only from the connection or the session of the update. */
-  private sendRecord(message: string, overSocket: boolean): void {
+  private sendRecord(message: string, overSocket?: boolean): void {
     if (overSocket) {
       this.webSocketManager.send(message);
       return;
@@ -1926,9 +1854,13 @@ export class LiveTemplateClient {
     }).catch((error) => this.logger.warn("The record of the update did not arrive:", error));
   }
 
+  /** False for an app in a page that it does not own. */
+  private get ownsPage(): boolean {
+    return this.options.updateDocumentTitle !== false;
+  }
+
   private setDocumentTitle(title: string): void {
-    if (this.options.updateDocumentTitle === false) return;
-    document.title = title;
+    if (this.ownsPage) document.title = title;
   }
 
   /**
@@ -2587,13 +2519,6 @@ export class LiveTemplateClient {
       this.formLifecycleManager.handleResponse(meta, this.answered);
     }
     return rules;
-  }
-
-  /**
-   * Handle upload_start response from server
-   */
-  private handleUploadStartResponse(response: UploadStartResponse): void {
-    this.uploadHandler.handleUploadStartResponse(response);
   }
 
   /**

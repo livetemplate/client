@@ -17,10 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A form without a WebSocket waits for its own answer.** The form opened when a connection dropped or came back, or when another message arrived, although its request still ran. A user could then send it two times, and the app got no `lvt:success`.
 - **A form opens when the server refuses an action.** An older core refuses with `tree: null`, for example when the user clicks too frequently. The client then stopped with an error, and the form stayed locked.
 - **A change from another person does not hide the loading bar.** With `data-lvt-loading-debounce-ms`, each update hid the bar. Now only the reply to an action hides it.
+- **A tab that comes back keeps the focus and loads more rows.** After a hidden tab connected again, an update that made a text field new lost its focus and selection. A list with infinite scroll loaded no more rows.
+- **`<html>` and `<body>` change with a link to another page of the app.** They kept the `lang`, `class` and other attributes of the first page. Now they get those of the new page. What a script set after the client started stays.
+- **A cancelled upload is no update of the page.** Its reply fired `lvt:updated`.
+- **An HTTP answer is read as a message of the WebSocket.** Now an error of the server in an HTTP answer fires `lvt:error`. An upload over HTTP that the server answers with an error now fails.
+- **A message of an unknown kind changes nothing.** The client took it for an update, and stopped in the middle of it.
 
 ### Changed
 
 - **`lvt:updated` also comes after an HTTP answer, and says why.** Before, it came only after a message of the WebSocket. Now it also comes after an action, an upload or a failed request over HTTP. `detail.rules` names the rules that the client used to change the page. `action` and `success` are absent when the update answers no action of this page.
+- **The client warns when the server writes another message format.** Messages have a format number, which is 4 now. With another version of core, the console has one warning. The server writes one warning too.
 - **A row key has one form in messages: the text as the HTML source has it.** A key `a&b` comes as `a&amp;b`, in the rows and in the operations. The client compares keys in its tree as text, and decodes a key only when it looks for the row on the page, as the browser decodes an attribute. Before, a list with keys such as `data-key="row-{{.ID}}"` lost each row whose key holds `&`, `"`, `'`, `<` or `>` when the list was sorted. This client needs the core version that names it. With an older core, a list with such keys can lose rows.
 
 ### Removed

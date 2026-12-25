@@ -144,7 +144,7 @@ describe("rows with an id as their key", () => {
 
     it("a row goes while the tab is hidden", () => {
       const before = add();
-      (client as any).resetSessionState(true);
+      (client as any).resetSessionState();
       show({ s: [`<input list="l" class="search"><datalist id="l"></datalist><ul>`, `<li class="add"><input></li></ul>`, ""], 0: rows("a"), 1: "" });
       expect(wrapper.querySelectorAll("li")).toHaveLength(2);
       expect(add()).toBe(before);

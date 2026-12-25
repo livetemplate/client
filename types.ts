@@ -58,6 +58,8 @@ export interface UpdateResponse {
   meta?: ResponseMetadata;
   /** The page's new title text, sent only when a dynamic <title> changed. */
   title?: string;
+  /** The number of the message format, in each message with a full tree. */
+  wire?: number;
   /**
    * The number of the update. It is there only when core records updates, and
    * the client then sends back what it did (state/update-record.ts).
@@ -79,10 +81,10 @@ export interface LiveTemplateClientOptions {
   debug?: boolean;
   logger?: Logger;
   /**
-   * Whether the client may change document.title: from a live title in an
-   * update, and after a link navigation. Default true. Set it to false for a
-   * client that renders an app embedded in a page it does not own, so the
-   * host page keeps its own title.
+   * Whether the client may change document.title and the attributes of <html> and
+   * <body>: from an update, and after a link navigation. Default true. Set it
+   * to false for a client that renders an app embedded in a page it does not own,
+   * so the host page keeps its own.
    */
   updateDocumentTitle?: boolean;
 }

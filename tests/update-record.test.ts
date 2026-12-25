@@ -157,7 +157,7 @@ describe("with a number, the client sends back what it did", () => {
   let after: number;
 
   const receive = (update: any) => {
-    client.handleWebSocketPayload({ meta: { success: true, errors: {} }, ...update }, {});
+    client.receive(JSON.stringify({ meta: { success: true, errors: {} }, ...update }));
     return sent[sent.length - 1]?.data;
   };
 
@@ -322,7 +322,7 @@ describe("an update over HTTP", () => {
       calls.push(init);
       return {
         ok: true,
-        json: async () => ({ tree: { s: ["<p>", "</p>"], 0: "a" }, meta: { success: true, errors: {}, action: "add" }, number: 7 }),
+        text: async () => JSON.stringify({ tree: { s: ["<p>", "</p>"], 0: "a" }, meta: { success: true, errors: {}, action: "add" }, number: 7 }),
       };
     });
     const events: any[] = [];

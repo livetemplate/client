@@ -632,7 +632,7 @@ describe("WebSocketManager connect", () => {
             name === "X-LiveTemplate-WebSocket" ? "disabled" : null,
         },
       })
-      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ tree: null }) });
+      .mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('{"tree":null}') });
     const result = await makeManager({}).connect();
     expect(result.usingWebSocket).toBe(false);
     expect(result.reason).toBe("unavailable");
@@ -645,7 +645,7 @@ describe("WebSocketManager connect", () => {
     // Initial HTTP state fetch (after fallback) returns null.
     const mockInitial = jest.fn().mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ tree: null }),
+      text: () => Promise.resolve('{"tree":null}'),
     });
     // Chain: first call is HEAD check (WS enabled), second is GET initial state.
     mockFetch
@@ -693,7 +693,7 @@ describe("WebSocketManager connect", () => {
       })
       .mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ tree: null }),
+        text: () => Promise.resolve('{"tree":null}'),
       });
 
     const manager = makeManager({ onConnected, onDisconnected });
@@ -737,16 +737,16 @@ describe("fetchInitialState", () => {
     jest.restoreAllMocks();
   });
 
-  it("returns parsed JSON on success", async () => {
+  it("returns the decoded page on success", async () => {
     const mockState = { tree: { s: ["<div>", "</div>"] } };
     mockFetch.mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve(mockState),
+      text: () => Promise.resolve(JSON.stringify(mockState)),
     });
 
     const result = await fetchInitialState("/live", mockLogger);
 
-    expect(result).toEqual(mockState);
+    expect(result).toMatchObject({ kind: "page", update: mockState });
     expect(mockFetch).toHaveBeenCalledWith("/live", {
       method: "GET",
       credentials: "include",

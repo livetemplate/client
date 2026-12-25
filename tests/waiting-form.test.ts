@@ -53,7 +53,7 @@ describe("a form that waits for its reply", () => {
   const bar = () => document.querySelector(".lvt-loading-bar");
 
   function receive(message: object): void {
-    (client as any).handleWebSocketPayload(message);
+    (client as any).receive(JSON.stringify(message));
   }
 
   async function submit(text = "typed"): Promise<void> {
@@ -97,7 +97,7 @@ describe("a form that waits for its reply", () => {
     it.each([
       ["status 500", () => Promise.resolve({ ok: false, status: 500, text: async () => "no" })],
       ["a network error", () => Promise.reject(new TypeError("Failed to fetch"))],
-      ["an answer that is not JSON", () => Promise.resolve({ ok: true, json: () => Promise.reject(new SyntaxError()) })],
+      ["an answer that is not JSON", () => Promise.resolve({ ok: true, text: async () => "<html>" })],
     ])("opens with its text after %s", async (_, answer) => {
       fetchMock.mockImplementation(answer as any);
       await submit();
@@ -173,7 +173,7 @@ describe("a form that waits for its reply", () => {
       });
 
       it("opens without its text after a success", async () => {
-        answer({ ok: true, json: async () => ({ tree: {}, meta: { success: true, errors: {}, action: "save" } }) });
+        answer({ ok: true, text: async () => JSON.stringify({ tree: {}, meta: { success: true, errors: {}, action: "save" } }) });
         await jest.advanceTimersByTimeAsync(1);
         expect(form().hasAttribute("aria-busy")).toBe(false);
         expect(input().value).toBe("");
@@ -194,16 +194,14 @@ describe("a form that waits for its reply", () => {
       redirected: true,
       url,
       headers: new Map([["Content-Type", type]]),
-      json: async () => {
-        if (type === "text/html") throw new SyntaxError();
-        return body;
-      },
+      text: async () => (type === "text/html" ? "<html>" : JSON.stringify(body)),
     });
     const firstTree = { tree: { s: ["<h1>Done</h1>"] }, meta: { success: true, errors: {} } };
 
     it.each([
       ["a plain page", page("https://app.test/done", "text/html", null)],
       ["another live page", page("https://app.test/done", "application/json", firstTree)],
+      ["a page with JSON of its own", page("https://app.test/done", "application/json", { error: "sign in" })],
     ])("goes to %s after a redirect", async (_, answer) => {
       const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
       fetchMock.mockResolvedValue(answer);

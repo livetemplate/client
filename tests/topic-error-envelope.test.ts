@@ -7,7 +7,7 @@ import { LiveTemplateClient } from "../livetemplate-client";
 // emitting it (livetemplate Phase 4 / V14), so there is no disconnect to
 // handle here. The envelope shape asserted below is byte-for-byte the
 // server-emitted contract (livetemplate topic_runtime.go topicErrorEnvelope).
-describe("handleWebSocketPayload — topic error envelope (V14)", () => {
+describe("a topic error envelope (V14)", () => {
   let client: LiveTemplateClient;
   let wrapper: HTMLDivElement;
 
@@ -27,7 +27,7 @@ describe("handleWebSocketPayload — topic error envelope (V14)", () => {
   });
 
   const feed = (payload: unknown) =>
-    (client as any).handleWebSocketPayload(payload);
+    (client as any).receive(JSON.stringify(payload));
 
   describe("topic_forbidden envelope", () => {
     it("dispatches lvt:error on the wrapper with the exact { code, topic } detail", () => {
@@ -102,20 +102,14 @@ describe("handleWebSocketPayload — topic error envelope (V14)", () => {
       const updateDOMSpy = jest.spyOn(client as any, "updateDOM");
       const errored = jest.fn();
       wrapper.addEventListener("lvt:error", errored);
-      // Logger.warn is wired to console.warn; suppress to keep test output clean
-      // while still observing the drop behavior (no dispatch, no diff path).
-      const warnSpy = jest
-        .spyOn(console, "warn")
-        .mockImplementation(() => {});
-
-      feed({ type: "error" }); // missing `code`
-      feed({ type: "error", code: 42 }); // non-string `code`
+      // The socket catches these and logs them.
+      expect(() => feed({ type: "error" })).toThrow("an error without a code");
+      expect(() => feed({ type: "error", code: 42 })).toThrow("an error without a code");
 
       expect(errored).not.toHaveBeenCalled();
       expect(updateDOMSpy).not.toHaveBeenCalled(); // critical: must NOT fall through to analyzeStatics(undefined)
 
       updateDOMSpy.mockRestore();
-      warnSpy.mockRestore();
     });
   });
 });

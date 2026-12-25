@@ -36,11 +36,11 @@ describe("LiveTemplateClient live title", () => {
   }
 
   function receive(message: object): void {
-    (client as any).handleWebSocketPayload({
+    (client as any).receive(JSON.stringify({
       tree: { s: ["<p>", "</p>"], 0: "x" },
       meta: { success: true, errors: {} },
       ...message,
-    });
+    }));
   }
 
   it("sets document.title from an update that carries one", async () => {
@@ -75,7 +75,7 @@ describe("LiveTemplateClient live title", () => {
       Promise.resolve({
         ok: true,
         status: 200,
-        json: async () => ({
+        text: async () => JSON.stringify({
           tree: { s: ["<p>", "</p>"], 0: "0 unread" },
           meta: { success: true, errors: {} },
           title: "Inbox · read",
@@ -110,7 +110,7 @@ describe("LiveTemplateClient live title", () => {
         Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({
+          text: async () => JSON.stringify({
             tree: { s: ["<p>", "</p>"], 0: "0 unread" },
             meta: { success: true, errors: {} },
             title: "Inbox · read",
