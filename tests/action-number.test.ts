@@ -100,14 +100,15 @@ describe("the number of an action", () => {
     receive({ tree: {}, meta: { success: false, errors: { _rate_limit: "slow" } } }); // a ping
     receive({ tree: { 0: "push" } });
     expect(open(1, 2, 3, 4)).toEqual([true, true, true, true]);
-    const end = jest.spyOn(client.actions, "end");
+    const end = jest.spyOn(client, "actionEnded");
     receive({ tree: {}, meta: ok("a"), answers: 1 });
     expect(open(1, 2)).toEqual([false, true]);
     receive({ tree: {}, meta: { ...ok("c"), success: false }, answers: 3 });
     expect(open(1, 2, 3, 4)).toEqual([false, false, false, true]);
-    expect(end.mock.results.map(({ value }) => value)).toEqual([
-      [{ n: 1, result: "accepted" }],
-      [{ n: 2, result: "lost" }, { n: 3, result: "refused" }],
+    expect(end.mock.calls).toEqual([
+      [{ n: 1, result: "accepted", action: "a", over: "socket", data: {} }],
+      [{ n: 2, result: "lost", action: "b", over: "socket", data: {} }],
+      [{ n: 3, result: "refused", action: "c", over: "socket", data: {} }],
     ]);
   });
 
@@ -150,6 +151,7 @@ describe("the number of an action", () => {
     });
 
     it("is not in the message, and the client counts the request", async () => {
+      const [html, post] = [wrapper.innerHTML, globalThis.fetch as jest.Mock];
       find("#more").click();
       client.sendHTTPMultipart(find("form"), "save", new FormData());
       const { body } = (globalThis.fetch as jest.Mock).mock.calls[0][1];
@@ -158,7 +160,12 @@ describe("the number of an action", () => {
       await answers[1]({ tree: {}, meta: ok("save") });
       expect(open(1, 2)).toEqual([true, false]);
       await answers[0]({ tree: { 0: "late" }, meta: ok("more") });
+      expect(open(1, 2)).toEqual([true, false]);
+      expect(wrapper.innerHTML).toBe(html);
+      expect(post.mock.calls[2][1].method).toBe("GET");
+      await answers[2]({ tree: { s: [PAGE, "</p>"], 0: "two" } });
       expect(open(1, 2)).toEqual([false, false]);
+      expect(find("p").textContent).toBe("two");
     });
 
     it.each([
@@ -167,10 +174,12 @@ describe("the number of an action", () => {
       ["goes to another page", { redirected: true, url: "http://localhost/login" }],
     ])("ends when the request %s", async (_, answer) => {
       jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
-      const end = jest.spyOn(client.actions, "end");
+      const end = jest.spyOn(client, "actionEnded");
       find("#more").click();
       await answers[0](answer);
-      expect(end.mock.results[0].value).toEqual([{ n: 1, result: "lost" }]);
+      expect(end.mock.calls).toEqual([
+        [{ n: 1, result: "lost", action: "more", over: "request", data: { value: 10, ok: true } }],
+      ]);
     });
 
     it("forgets the requests when the page disconnects", async () => {
