@@ -36,7 +36,7 @@
 import { lvtElElements } from "../utils/lvt-el-elements";
 import { resetForm } from "./form-methods";
 import { actionNamesMatch } from "../utils/action-name";
-import { recordAttr, recordClass } from "./client-owned-state";
+import { recordClass, setOwnedAttr } from "./client-owned-state";
 
 export type ReactiveAction =
   | "reset"
@@ -185,17 +185,14 @@ export function executeAction(
         if (colonIndex > 0) {
           const name = param.substring(0, colonIndex);
           const value = param.substring(colonIndex + 1);
-          element.setAttribute(name, value);
-          recordAttr(element, name, value);
+          setOwnedAttr(element, name, value);
         }
       }
       break;
 
     case "toggleAttr":
       if (param) {
-        // toggleAttribute returns true if the attribute is now present. Present boolean
-        // attributes have the empty string as their DOM value.
-        recordAttr(element, param, element.toggleAttribute(param) ? "" : null);
+        setOwnedAttr(element, param, element.hasAttribute(param) ? null : "");
       }
       break;
   }

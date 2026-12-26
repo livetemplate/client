@@ -21,6 +21,8 @@
  *   - Conflict (client wants a class the server omits, or vice versa) → re-apply onto `toEl`, so
  *     Patch stamps it onto the live element. The overlay persists until the client reverses it
  *     or the element is discarded.
+ *   - The server changes an attribute (not a class) → drop the entry; the new value of the server
+ *     wins.
  *   - Agreement (client and server now want the same thing) → drop the entry; the overlay is
  *     redundant and the server reowns the value.
  *
@@ -35,6 +37,7 @@
  * that need to re-arm; this is state that needs to persist. A directive gate would also break every
  * `data-lvt-target` binding, whose resolved target carries no `lvt-el:*` attribute at all.
  */
+import { opens } from "./open-state";
 import {
   classesOf,
   contains,
@@ -118,8 +121,8 @@ export function ownedAttributes(element: Element): string[] {
 interface OwnedState {
   /** class → true if the client added it, false if the client removed it. */
   classes: Map<string, boolean>;
-  /** attribute name → the value the client set, or null if the client removed it. */
-  attrs: Map<string, string | null>;
+  /** attribute name → its values, or null for no attribute. */
+  attrs: Map<string, { client: string | null; server: string | null }>;
 }
 
 const ownedState = new WeakMap<Element, OwnedState>();
@@ -152,13 +155,37 @@ export function recordClass(element: Element, className: string, added: boolean)
 }
 
 /**
- * Record that the client set an attribute to `value`, or removed it when `value` is null.
- * Boolean attributes set via toggleAttr are recorded with their DOM value, the empty string.
+ * Set an attribute for the client, or remove it when `value` is null, so that it survives an
+ * update. Boolean attributes have the empty string as their value.
  */
-export function recordAttr(element: Element, name: string, value: string | null): void {
+export function setOwnedAttr(element: Element, name: string, value: string | null): void {
   // The browser writes the name of an attribute of HTML in small letters.
-  const isHTML = element instanceof HTMLElement;
-  stateFor(element).attrs.set(isHTML ? name.toLowerCase() : name, value);
+  if (element instanceof HTMLElement) name = name.toLowerCase();
+  const server = serverAttr(element, name);
+  if (value === null) removeAttribute(element, name);
+  else setAttribute(element, name, value);
+  // A dialog and a <details> open without this file too (dom/open-state.ts).
+  if (name === "open" && opens(element)) return;
+  stateFor(element).attrs.set(name, { client: value, server });
+}
+
+/** The value of the server for an attribute, which the client can have changed. */
+function serverAttr(element: Element, name: string): string | null {
+  const state = ownedState.get(element);
+  const known = state?.attrs.get(name) ?? heldAttrs.get(element)?.get(name);
+  if (known) return known.server;
+  const value = getAttribute(element, name);
+  if (name !== "class" || !state?.classes.size) return value;
+  const classes = new Set(tokensOf(value));
+  state.classes.forEach((added, c) => (added ? classes.delete(c) : classes.add(c)));
+  return [...classes].join(" ");
+}
+
+const tokensOf = (value: string | null): string[] => value?.split(/\s+/).filter(Boolean) ?? [];
+
+/** The sequence of classes says nothing, and the client can have changed it. */
+function isSameAttr(name: string, a: string | null, b: string | null): boolean {
+  return a === b || (name === "class" && tokensOf(a).sort().join() === tokensOf(b).sort().join());
 }
 
 /**
@@ -189,11 +216,10 @@ function reapplyOverlay(fromEl: Element, toEl: Element): void {
   const state = ownedState.get(fromEl);
   if (!state) return;
 
-  for (const [name, value] of state.attrs) {
-    // getAttribute already returns null for an absent attribute, which is exactly how a
-    // client-side removal is recorded — so the two representations compare directly.
-    if (getAttribute(toEl, name) === value) {
-      state.attrs.delete(name); // server agrees — it reowns the attribute
+  for (const [name, { client: value, server }] of state.attrs) {
+    const wanted = getAttribute(toEl, name);
+    if (wanted === value || !isSameAttr(name, wanted, server)) {
+      state.attrs.delete(name); // the server agrees or has a new value — it reowns the attribute
       continue;
     }
     if (value === null) {

@@ -3,7 +3,7 @@ import { getAttribute, hasAttribute, isInPage, matches, removeAttribute, setAttr
 /** An element that the user can open and close. The attribute `open` has its state, but not for a popover. */
 type Opens = HTMLDetailsElement | HTMLDialogElement;
 
-const opens = (el: Element): el is Opens => el instanceof HTMLDetailsElement || el instanceof HTMLDialogElement;
+export const opens = (el: Element): el is Opens => el instanceof HTMLDetailsElement || el instanceof HTMLDialogElement;
 
 /**
  * Whether a <details>, a dialog or a popover is open. If the server changes it, the server

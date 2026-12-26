@@ -15,7 +15,7 @@
 
 import { LiveTemplateClient } from "../livetemplate-client";
 import { executeAction, resolveTarget } from "../dom/reactive-attributes";
-import { reapplyClientOwnedState } from "../dom/client-owned-state";
+import { holdAttr, reapplyClientOwnedState, releaseAttr } from "../dom/client-owned-state";
 
 describe("client-owned lvt-el state survives morphdom", () => {
   let client: LiveTemplateClient;
@@ -169,6 +169,44 @@ describe("client-owned lvt-el state survives morphdom", () => {
     expect(after.classList.contains("selected")).toBe(true); // setAttr's value survives
     expect(after.classList.contains("open")).toBe(true); // and the toggled class wasn't stomped
     expect(wrapper.querySelector(".sib")!.textContent).toBe("b");
+  });
+
+  it.each(["aria-label", "class"])("an attribute %s that lvt-el:setAttr set goes when the server changes it", (name) => {
+    const show = (value: string, text: string) => client.updateDOM(wrapper, { s: [`<div ${name}="`, `"></div><p>`, "</p>"], 0: value, 1: text });
+    show("one two", "a");
+    const div = wrapper.querySelector("div")!;
+    executeAction(div, "toggleClass", "open");
+    executeAction(div, "setAttr", `${name}:mine`);
+    executeAction(div, "setAttr", `${name}:mine too`);
+    show("one two", "b");
+    expect(div.getAttribute(name)).toMatch(/^mine too/);
+    show("three", "b");
+    expect(div.getAttribute(name)).toMatch(/^three/);
+    show("one two", "b");
+    expect(div.getAttribute(name)).toMatch(/^one two/);
+  });
+
+  it("the server can change an attribute that the client set while its form was locked", () => {
+    const show = (value: string) => client.updateDOM(wrapper, { s: [`<button title="`, `">Save</button>`], 0: value });
+    show("a");
+    const button = wrapper.querySelector("button")!;
+    holdAttr(button, "title", "locked");
+    executeAction(button, "setAttr", "title:mine");
+    show("b");
+    releaseAttr(button, "title");
+    expect(button.title).toBe("b");
+  });
+
+  it("a dialog that lvt-el:toggleAttr opened stays closed after the user closed it", () => {
+    const show = (text: string) => client.updateDOM(wrapper, { s: ["<dialog><p>", "</p></dialog>"], 0: text });
+    show("a");
+    const dialog = wrapper.querySelector("dialog")!;
+    executeAction(dialog, "toggleAttr", "open");
+    show("b");
+    expect(dialog.hasAttribute("open")).toBe(true);
+    dialog.removeAttribute("open"); // the user pressed Escape
+    show("c");
+    expect(dialog.hasAttribute("open")).toBe(false);
   });
 
   it("does not leak one element's state onto another", () => {
