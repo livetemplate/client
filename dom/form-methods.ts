@@ -32,6 +32,13 @@ export function parentElementOf(el: Element): Element | null {
 /** Like `el.matches`, also for a form with a control named "matches". */
 export const matches = (el: Element, selector: string): boolean => Element.prototype.matches.call(el, selector);
 
+/** Like `el.closest`, also for a form with a control named "closest". */
+export const closest = (el: Element, selector: string): Element | null => Element.prototype.closest.call(el, selector);
+
+/** Like `el.querySelectorAll`, also for a form with a control named "querySelectorAll". */
+export const queryAll = (el: Element, selector: string): Element[] =>
+  Array.from(Element.prototype.querySelectorAll.call(el, selector));
+
 /** The file inputs of a form, also one outside it with form="...". */
 export function fileInputs(form: HTMLFormElement): HTMLInputElement[] {
   return Array.from(formElements(form)).filter(

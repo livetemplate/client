@@ -33,6 +33,7 @@
  * any unrelated re-render.
  */
 
+import { lvtElElements } from "../utils/lvt-el-elements";
 import { resetForm } from "./form-methods";
 import { actionNamesMatch } from "../utils/action-name";
 import { recordAttr, recordClass } from "./client-owned-state";
@@ -221,13 +222,10 @@ export function processReactiveAttributes(
   lifecycle: LifecycleEvent,
   actionName?: string
 ): void {
-  // Scan every element. CSS has no attribute-name-starts-with selector, and a
-  // selector built from the action name would find only one spelling of it:
-  // a scoped trigger written on:save-draft:pending must fire for the action
+  // Not a selector built from the action name: it would find only one spelling.
+  // A scoped trigger written on:save-draft:pending must fire for the action
   // saveDraft (see utils/action-name.ts).
-  const candidates = document.querySelectorAll("*");
-
-  candidates.forEach((element) => {
+  lvtElElements(document).forEach((element) => {
     Array.from(element.attributes).forEach((attr) => {
       if (!attr.name.startsWith("lvt-el:") || !attr.name.includes(":on:")) {
         return;

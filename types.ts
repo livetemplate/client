@@ -85,6 +85,8 @@ export interface UpdateResponse {
    * action. A push has no number, and an event of Stream is a push too.
    */
   answers?: number;
+  /** Fields and elements that show the value of the server again (ctx.ResetField): names and ids. */
+  reset?: string[];
 }
 
 import type { Logger, LogLevel } from "./utils/logger";

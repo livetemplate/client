@@ -34,6 +34,7 @@
  * ships, and from the duplicate-registration warning below.
  */
 
+import type { Changes } from "./state/changes";
 import { lvtSelector } from "./utils/lvt-selector";
 import { createLogger } from "./utils/logger";
 
@@ -52,7 +53,7 @@ export type SendFn = (message: { action: string; data: Record<string, unknown> }
  *   fire-on-change   — every render. For handlers reacting to a VALUE changing
  *                      on an element that already exists (a highlight flash, a
  *                      scroll-to, a re-read of the attribute).
- *   wire-idempotent  — only when morphdom added nodes or touched a directive
+ *   wire-idempotent  — only when an element was added or got a new `lvt-*`
  *                      attribute. For handlers that walk many descendants to
  *                      attach listeners; skipping saves ~150-200ms per render
  *                      at 80k nodes.
@@ -70,6 +71,14 @@ export type SendFn = (message: { action: string; data: Record<string, unknown> }
  * afterwards.
  */
 export type HandlerCategory = "fire-on-change" | "wire-idempotent";
+
+/** Where to look for elements of a handler. */
+export interface Roots {
+  scanRoot: Element;
+  wrapperRoot: Element;
+  /** Without it, each element in scanRoot can be new. */
+  changes?: Changes;
+}
 
 interface BaseHandler {
   /**
@@ -181,8 +190,8 @@ export interface DeclarativeHandler extends BaseHandler {
   /** Once per element, the first time it matches. */
   onElementAdded?(el: Element, ctx: ElementContext): void;
   /**
-   * Every run, for every currently matching element. Read `ctx` here; attach
-   * listeners in `onElementAdded`, which fires once per arming.
+   * Every run, for every currently matching element, the oldest first. Read
+   * `ctx` here; attach listeners in `onElementAdded`, which fires once per arming.
    */
   onElement?(el: Element, ctx: ElementContext): void;
   /**
@@ -341,9 +350,9 @@ const resolved = new WeakMap<AttributeHandler, { category: HandlerCategory; sele
  * every render; and two empty attributes on one element report only the first,
  * silently swallowing the second template bug.
  *
- * The empty-value check runs on every render, because an element with no value
- * is deliberately never tracked so it can heal the moment a real value arrives.
- * This is what stops that check becoming one warning per render — once per
+ * An element with no value is deliberately never tracked, so it can heal the
+ * moment a real value arrives, and each scan of the full page checks it again.
+ * This is what stops that check becoming one warning per scan — once per
  * element per handler, cleared when it heals so a value that empties again is
  * reported again.
  */
@@ -628,7 +637,7 @@ export function getRegisteredAttributes(): readonly AttributeHandler[] {
  * render.
  */
 export function runRegisteredHandlers(
-  roots: { scanRoot: Element; wrapperRoot: Element },
+  roots: Roots,
   send: SendFn,
   domChanged: boolean
 ): void {
@@ -683,7 +692,7 @@ export function attachRegistryRoot(root: RegistryRoot): void {
  */
 export function runConnectPass(
   handlers: readonly AttributeHandler[],
-  roots: { scanRoot: Element; wrapperRoot: Element },
+  roots: Roots,
   send: SendFn
 ): void {
   for (const handler of handlers) {
@@ -784,7 +793,7 @@ export function hasLiveRoots(): boolean {
  */
 export function runHandler(
   handler: AttributeHandler,
-  roots: { scanRoot: Element; wrapperRoot: Element },
+  roots: Roots,
   send: SendFn,
   domChanged = true
 ): void {
@@ -813,16 +822,15 @@ export function runHandler(
   //           disarmed element holding its listeners, which is a correctness
   //           bug and the single most common failure in the hardcoded handlers
   //           this registry replaced.
-  //   scan  — a querySelectorAll walk. Skipping it costs nothing when nothing
-  //           was added, which is exactly what `wire-idempotent` is for.
+  //   scan  — a look at the new elements, or at the full page. Skipping it
+  //           costs nothing when nothing was added, which is exactly what
+  //           `wire-idempotent` is for.
   //
   // Gating both on the category broke the most natural handler shape there is:
   // onElementAdded + onElementRemoved derives `wire-idempotent`, so removal
   // notifications were deferred to the next render that happened to add a node.
-  // Worse, the flag can never see the render that matters — the morphdom hook
-  // that sets `directiveTouchedThisRender` inspects the NEW element's
-  // attributes, so it detects an attribute being added and never one being
-  // removed.
+  // Worse, the flag can never see the render that matters: the client notes an
+  // attribute that is added and never one that is removed.
   const seen = trackedMap(handler);
   sweep(handler, seen);
 
@@ -841,7 +849,7 @@ export function runHandler(
  */
 export function runHandlers(
   handlers: readonly AttributeHandler[],
-  roots: { scanRoot: Element; wrapperRoot: Element },
+  roots: Roots,
   send: SendFn,
   domChanged: boolean
 ): void {
@@ -920,7 +928,7 @@ function untrack(handler: DeclarativeHandler, map: Map<Element, ElementEntry>, e
 
 function dispatchDeclarative(
   handler: DeclarativeHandler,
-  roots: { scanRoot: Element; wrapperRoot: Element },
+  roots: Roots,
   seen: Map<Element, ElementEntry>,
   channel: SendFn | undefined
 ): void {
@@ -932,9 +940,11 @@ function dispatchDeclarative(
   const wantsEvery = !!handler.onElement;
   if (!wantsAdded && !wantsEvery) return;
 
-  // querySelectorAll returns a STATIC NodeList, so it is safe to iterate
-  // directly even though the callbacks below can mutate the DOM.
-  const matches = roots.scanRoot.querySelectorAll<Element>(resolved.get(handler)!.selector);
+  // Both give a list that stays the same when the callbacks below change the DOM.
+  // The client notes only new attributes whose name starts with lvt-.
+  const { selector } = resolved.get(handler)!;
+  const changes = attribute.toLowerCase().startsWith("lvt-") ? roots.changes : undefined;
+  const matches = changes?.find(selector) ?? roots.scanRoot.querySelectorAll(selector);
   for (const el of matches) {
     let entry = seen.get(el);
 
@@ -972,13 +982,16 @@ function dispatchDeclarative(
         }
       }
     }
+  }
 
-    if (wantsEvery) {
-      try {
-        handler.onElement!(el, entry.ctx);
-      } catch (error) {
-        reportHookError(handler, "onElement", error);
-      }
+  if (!wantsEvery) return;
+  for (const [el, { ctx }] of Array.from(seen)) {
+    // Another client on the page can have elements of this handler too.
+    if (!roots.scanRoot.contains(el)) continue;
+    try {
+      handler.onElement!(el, ctx);
+    } catch (error) {
+      reportHookError(handler, "onElement", error);
     }
   }
 }

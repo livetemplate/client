@@ -1,0 +1,313 @@
+import type { EndedAction } from "./open-actions";
+
+/**
+ * What a field shows: a text, a tick, the choice of a radio group or a select (null
+ * for none), or the choices of a select with more than one, in the sequence of the page.
+ */
+export type Value = string | boolean | null | readonly string[];
+
+/** These attributes stay as they are while a date is typed only in part. A write of one removes that part. */
+export const HELD_WHILE_PART_TYPED: readonly string[] = ["value", "min", "max", "step"];
+
+/** An action whose answer or later result an update is. */
+export interface Action {
+  /** Counts up with each action that starts. */
+  n: number;
+  /**
+   * The user did not ask for it, for example a save during the typing or the end of an
+   * upload. It counts only for the text that it sent, and never as a later action for a
+   * different field. Its answer does not write in the field with the focus.
+   */
+  automatic: boolean;
+}
+
+/** What an update says about one field. */
+export interface Update {
+  /**
+   * "connect" is the first tree of a new connection, and "full" the answer to
+   * `__full__`. An answer over HTTP has its action, also if its tree is full.
+   */
+  from: "push" | "connect" | "full" | Action;
+  /** Left out if the update does not have the field. */
+  value?: Value;
+  /**
+   * The actions that end with this update. A later result of an action ends none. For
+   * the first tree, these are the replies that waited for the full page.
+   */
+  ended?: readonly EndedAction[];
+  /** For the full page: the replies that waited for it. Their actions end after it. */
+  held?: readonly EndedAction[];
+  /** The app asked for the value of the server with `ctx.ResetField`. */
+  reset?: boolean;
+  /** The field has the focus. */
+  focused?: boolean;
+}
+
+interface Save {
+  n: number;
+  value: Value;
+}
+
+/** An edit goes when the client writes a value that is different from the text of the user. */
+interface Edit {
+  /** The value of the server from before the first edit. */
+  before: Value;
+  /** The last action that started before the first edit. A save up to it had the text of an earlier edit. */
+  first: number;
+  /** The last action that started before the last input. */
+  after: number;
+  /** The last save that the server accepted, or the text that a first tree sent back. */
+  accepted?: Save;
+  /** The server sent the text of the user back. */
+  sentBack: boolean;
+  /** The server has this text for the one that the user saved. Only the next first tree reads it as an edit. */
+  made?: boolean;
+}
+
+/** One control, or one radio group. The functions below never change it. */
+export interface Field {
+  readonly shown: Value;
+  /** The last value that the server sent. The user sees it only if the field shows it too. */
+  readonly server: Value;
+  /**
+   * The answer to a save of this field brought `server`, so it can be what the server
+   * has for the saved text. A value from anyone else never takes the place of this text.
+   */
+  readonly fromSave: boolean;
+  readonly edit?: Edit;
+  /** The saves without an answer yet. */
+  readonly open: readonly Save[];
+  /** The saves that got no answer, up to the next first tree. The server possibly has their text. */
+  readonly lost: readonly Save[];
+  /** Set while the value of the server is kept back: until a save ends, or until the user leaves the field. */
+  readonly kept?: "save" | "leave";
+  /** A date, a time or a number that is typed only in part. */
+  readonly part: boolean;
+  /** The click on this checkbox or radio button that started an action. */
+  readonly clicked?: number;
+  /** The updates that arrived while the user composes a character. */
+  readonly waiting?: readonly Update[];
+}
+
+export interface Decision {
+  field: Field;
+  /** The value to write in the page. Left out if the page stays as it is. */
+  write?: Value;
+  /** The value of the server waits. */
+  keptBack: boolean;
+  /** The attributes that keep their old value in the page. */
+  hold: readonly string[];
+}
+
+export function sameValue(a: Value, b: Value): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * A field as the server rendered it. If the user typed before the script was loaded,
+ * the caller then calls `userEdits` with what the field shows.
+ */
+export function newField(server: Value): Field {
+  return { shown: server, server, fromSave: false, open: [], lost: [], part: false };
+}
+
+/**
+ * The user changed the field. `after` is the number of the last action that started.
+ * The browser sends no event for a date that is typed only in part, so the caller
+ * looks at the key events, and passes `part`.
+ */
+export function userEdits(field: Field, value: Value, after: number, part = false): Decision {
+  // A browser sends input and change after a click that already counted.
+  if (!part && !field.part && sameValue(value, field.shown)) return stay(field);
+  const { before, first, accepted } = field.edit ?? { before: field.server, first: after, accepted: undefined };
+  return stay({
+    ...field,
+    shown: value,
+    edit: { before, first, after, accepted, sentBack: false },
+    kept: field.kept && "save",
+    part,
+    clicked: undefined,
+  });
+}
+
+/** Before an update, the caller looks if the field with the focus is typed only in part. */
+export function lookAtPart(field: Field, part: boolean, after: number): Decision {
+  if (part === field.part) return stay(field);
+  return part ? userEdits(field, field.shown, after, true) : stay({ ...field, part });
+}
+
+/**
+ * An action starts, and its message has this field. `value` is what the message has. If
+ * the input or change event of the field itself started the action, it is what the field
+ * shows, because a checkbox sends `on` for a tick and for no tick. `clicked` says that
+ * `lvt-on:click` of this checkbox or radio button started it.
+ */
+export function saveStarts(field: Field, action: Action, value: Value, clicked = false): Decision {
+  const f = clicked ? userEdits(field, value, action.n - 1).field : field;
+  return stay({
+    ...f,
+    open: [...f.open, { n: action.n, value }],
+    clicked: clicked ? action.n : f.clicked,
+  });
+}
+
+/** An action ended without an update, for example because the socket closed. */
+export function saveEnds(field: Field, ended: EndedAction): Decision {
+  return update(field, { from: "push", ended: [ended] });
+}
+
+export function compositionStarts(field: Field): Decision {
+  return stay({ ...field, waiting: field.waiting ?? [] });
+}
+
+/** The table decides now about the updates that waited, with the text of now. */
+export function compositionEnds({ waiting = [], ...field }: Field): Decision {
+  const now = waiting.reduce<Field>((f, u) => update(f, u).field, field);
+  return sameValue(now.shown, field.shown) ? stay(now) : { ...stay(now), write: now.shown };
+}
+
+/**
+ * The focus went to a different element or to none. A `blur` that comes from the
+ * window, the tab or a locked `<fieldset>` is not this.
+ */
+export function userLeaves(field: Field): Decision {
+  return field.kept === "leave" ? write(field) : stay(field);
+}
+
+/** The numbers are the rows of the table in core, docs/plans/update-flow/details/m4b.md. */
+export function update(field: Field, u: Update): Decision {
+  if (field.waiting) return stay({ ...field, waiting: [...field.waiting, u] });
+
+  const f = takeValue(endSaves(field, u.ended ?? []), u);
+  const changed = !sameValue(f.server, field.server);
+  const isEdit =
+    f.edit && !f.edit.made &&
+    (f.part || field.open.length > 0 || hasOther(f, f.lost) || !sameValue(f.shown, field.server));
+  const accepted = isAccepted(f);
+
+  const action = typeof u.from === "object" ? u.from : undefined;
+  const isReply = u.ended?.some((e) => e.n === action?.n && e.result !== "lost");
+  const isSaveReply = isReply && field.open.some((s) => s.n === action?.n);
+  const sentText =
+    !f.part &&
+    [...field.open, f.edit?.accepted].some((s) => s && s.n === action?.n && sameValue(s.value, f.shown));
+  const writeUnlessItWaits = () => (action?.automatic && u.focused ? keep(f, "leave") : write(f));
+
+  if (u.reset) {
+    if (!action || !f.edit || f.edit.made || f.edit.after < action.n) return write(f);
+    return changed ? keep(f, "save") : stay(f);
+  }
+
+  // 1
+  if (u.from === "connect") {
+    return firstTree(f, accepted || (!f.part && (!!f.edit?.sentBack || sameValue(f.shown, field.server))));
+  }
+  if (f.part && u.focused) return changed ? keep(f, "leave") : stay(f);
+  // 2
+  if (isReply && f.clicked === action?.n) return write(f);
+  // 3
+  if (isSaveReply && accepted && !f.open.length && !changed && f.kept) return writeUnlessItWaits();
+  // 4
+  if (!changed) return stay(f);
+  // 5
+  if (!isEdit) return writeUnlessItWaits();
+  // 6
+  if (action && action.n > f.edit!.after && (!action.automatic || sentText)) return writeUnlessItWaits();
+  // 7
+  if (f.open.length || !accepted) return keep(f, "save");
+  // 8
+  return writeUnlessItWaits();
+}
+
+/** `u` can bring a new value of the server. The saves that end with it have ended already. */
+function takeValue(f: Field, { from, value, ended, held }: Update): Field {
+  if (value === undefined || sameValue(value, f.server)) return f;
+  const saved = f.edit?.accepted?.n;
+  const fromSave =
+    from === "full"
+      ? !!held?.some((e) => e.result === "accepted" && f.open.some((s) => s.n === e.n))
+      : from === "connect"
+        ? !!ended?.some((e) => e.n === saved && e.result === "accepted")
+        : from !== "push" && from.n === saved;
+  return { ...f, server: value, fromSave };
+}
+
+/** The last save that the server accepted has the text of the user, and no lost save after it has a different one. */
+function isAccepted(f: Field): boolean {
+  const save = f.edit?.accepted;
+  return !f.part && !!save && sameValue(save.value, f.shown) && !hasOther(f, f.lost);
+}
+
+/** `known` says that the server had the text of the user before the connection stopped. */
+function firstTree(f: Field, known: boolean): Decision {
+  const next = { ...f, lost: [], kept: undefined };
+  const { edit } = f;
+  if (!edit) return write(next);
+  if (!f.part && sameValue(f.server, f.shown)) {
+    // The server has this text, and not one that it accepted before: it possibly stored a lost save.
+    const n = Math.max(edit.accepted?.n ?? 0, ...f.lost.map((s) => s.n));
+    return write({ ...next, edit: { ...edit, accepted: { n, value: f.shown } } });
+  }
+  const sure = edit.made || !hasOther(f, [...f.lost, ...f.open]);
+  if (known && sure && !sameValue(f.server, edit.before)) return write(next);
+  // From now on, the text counts as not sent, because the server does not have it.
+  const isNew = !sameValue(f.server, edit.before);
+  return stay({
+    ...next,
+    edit: { ...edit, accepted: undefined, sentBack: false, made: false },
+    kept: isNew ? "save" : undefined,
+  });
+}
+
+/**
+ * One of these saves has a text that the user changed after it, and the server possibly
+ * stored it. Its value must not bring the old text back.
+ */
+function hasOther(f: Field, saves: readonly Save[]): boolean {
+  return saves.some((s) => s.n > (f.edit?.accepted?.n ?? 0) && !sameValue(s.value, f.shown));
+}
+
+function endSaves(field: Field, ended: readonly EndedAction[]): Field {
+  let { open, lost, edit } = field;
+  for (const { n, result } of ended) {
+    const save = open.find((s) => s.n === n);
+    if (!save) continue;
+    open = open.filter((s) => s !== save);
+    if (result === "lost") lost = [...lost, save];
+    // Over HTTP, the answers can come in a different sequence.
+    if (result === "accepted" && edit && n > (edit.accepted?.n ?? 0)) {
+      edit = { ...edit, accepted: n > edit.first ? save : undefined, sentBack: edit.sentBack && sameValue(save.value, field.shown) };
+      lost = lost.filter((s) => s.n > n);
+    }
+  }
+  return { ...field, open, lost, edit };
+}
+
+function stay(field: Field): Decision {
+  return { field, keptBack: !!field.kept, hold: field.part ? HELD_WHILE_PART_TYPED : [] };
+}
+
+function keep(f: Field, until: "save" | "leave"): Decision {
+  if (!f.part && sameValue(f.server, f.shown)) return write(f);
+  return stay({ ...f, kept: until });
+}
+
+function write(f: Field): Decision {
+  const { edit, server } = f;
+  if (!f.part && sameValue(server, f.shown)) {
+    return stay({ ...f, kept: undefined, edit: edit && { ...edit, sentBack: true } });
+  }
+  const save = f.fromSave && (edit?.made || isAccepted(f)) ? edit?.accepted : undefined;
+  const next: Field = {
+    ...f,
+    shown: server,
+    // After a lost state, the page then shows this value as the text of the user.
+    edit: edit && save && { ...edit, accepted: { n: save.n, value: server }, sentBack: true, made: true },
+    lost: [], // the text that they could replace is gone
+    kept: undefined,
+    part: false,
+    clicked: undefined,
+  };
+  return { ...stay(next), write: server };
+}

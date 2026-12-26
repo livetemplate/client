@@ -5,6 +5,7 @@
  * following the Phoenix LiveView optimization approach.
  */
 
+import { matches } from "./dom/form-methods";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { keepChoice, unpickDefault } from "./utils/select-choice";
 import { NodeKeys } from "./utils/node-key";
@@ -49,9 +50,10 @@ import {
   RANGE_PLACEHOLDER_ATTR,
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
-import { ChangeAutoWirer } from "./state/change-auto-wirer";
-import { NO_NUMBER, OpenActions } from "./state/open-actions";
-import { FULL_PAGE, Repair, type Reply } from "./state/repair";
+import { ChangeAutoWirer, OWN_FORM } from "./state/change-auto-wirer";
+import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
+import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
+import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
 import { UploadHandler } from "./upload/upload-handler";
@@ -142,8 +144,6 @@ function isAnswer(text: string, action: string): boolean {
 /** Where a message comes from. */
 interface Origin {
   overSocket?: boolean;
-  /** The form or button that it can answer. */
-  submission?: number;
   /** An answer over HTTP comes again, after the full page of the socket. */
   again?: boolean;
 }
@@ -170,12 +170,29 @@ function fill(wrapper: Element, html: string): void {
   wrapper.replaceChildren(...Array.from(shown.childNodes));
 }
 
+/** The fields of a form that goes as multipart. A name with more than one value has a list. */
+function fieldsOf(form: FormData): Record<string, unknown> {
+  const fields = new Map<string, unknown[]>();
+  form.forEach((value, name) => {
+    const values = fields.get(name);
+    if (values) values.push(value);
+    else fields.set(name, [value]);
+  });
+  return Object.fromEntries(Array.from(fields, ([name, values]) => [name, values.length > 1 ? values : values[0]]));
+}
+
 /** What the client knows about a message that it sends. */
-interface Sent {
-  /** The number of the action. */
-  n: number;
-  /** The form that waits for the reply, if there is one. */
-  submission?: number;
+type Known = Pick<OpenAction, "submission" | "element" | "automatic">;
+type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number };
+
+/** A message that the client gives to `send`, which a page can replace. */
+interface Passed {
+  message: any;
+  known: Known;
+  /** The message went out, or a copy with its name. */
+  isOut: boolean;
+  /** A message with a different name went out. */
+  other?: Sent;
 }
 
 export class LiveTemplateClient {
@@ -186,8 +203,8 @@ export class LiveTemplateClient {
   private domBehindState = false;
   /** The stage of the update that runs now. */
   private stage: "merge" | "render" | "patch" = "merge";
-  private nodesAddedThisRender: number = 0;
-  private directiveTouchedThisRender: boolean = false;
+  /** Without it, the next look for lvt-* attributes reads the full page. */
+  private changes: Changes | undefined;
   private readonly focusManager: FocusManager;
   private readonly logger: Logger;
 
@@ -200,12 +217,14 @@ export class LiveTemplateClient {
   // Messages sent while connect() is still choosing a transport. Handlers arm
   // on the SSR'd markup before the handshake, so a click can land before there
   // is anywhere to send it; null outside that window.
-  private pendingSends: { message: unknown; sent: Sent; send: unknown }[] | null = null;
+  private pendingSends: { message: any; sent: Sent; send: unknown }[] | null = null;
   // Bumped by each connect() and by disconnect(). A connect() whose generation
   // is stale when its handshake returns was superseded or torn down, so it
   // stops there: it must neither end a later connect's queue window nor set up
   // listeners on a disconnected client.
   private connectGeneration: number = 0;
+  // Bumped by disconnect(): the answer to an earlier request is for a page that went away.
+  private page = 0;
   // Set once a connect() has chosen a transport; cleared by disconnect(). While
   // false the delegator leaves form submits to the browser (see
   // EventDelegationContext.hasTransport).
@@ -238,8 +257,14 @@ export class LiveTemplateClient {
    * on only the message, so this is not a parameter of it.
    */
   private readonly sends = new WeakMap<object, Partial<Sent>>();
+  private passed: Passed | undefined;
 
-  private readonly actions = new OpenActions();
+  private readonly actions = new OpenActions((end) => this.actionEnded(end));
+
+  /** The answers over HTTP that the page shows and that a full page can lack, while a late one can come. */
+  private shownAnswers: Reply[] = [];
+  /** The last action that started before the socket opened. The first tree is newer than a late answer to it. */
+  private beforeSocket = 0;
 
   /**
    * One `send` for the client's whole life, so the per-render dispatch does not
@@ -274,10 +299,10 @@ export class LiveTemplateClient {
   private wireWarned = false;
   private fullPageRequest = 0;
   private readonly repair = new Repair({
-    ask: () => this.askForFullPage(),
+    ask: (newer) => this.askForFullPage(newer),
     use: (replies) => {
       this.useReplies(replies);
-      for (const { meta } of replies) if (meta) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
+      for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
     gaveUp: () => {
       this.logger.error("The page does not show the state of the server.");
@@ -412,9 +437,7 @@ export class LiveTemplateClient {
       nodeKeys: this.nodeKeys,
       renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      onNodeAdded: () => {
-        this.nodesAddedThisRender++;
-      },
+      onNodeAdded: (row) => this.changes?.add(row),
     });
     this.focusManager = new FocusManager(this.logger.child("FocusManager"));
 
@@ -424,7 +447,7 @@ export class LiveTemplateClient {
 
     // Initialize upload handler
     this.uploadHandler = new UploadHandler(
-      (message) => this.send(message),
+      (message) => this.passOn(message, { automatic: true }),
       {
         onProgress: (entry) => {
           // Trigger DOM update to refresh upload progress
@@ -473,8 +496,8 @@ export class LiveTemplateClient {
         getRateLimitedHandlers: () => this.rateLimitedHandlers,
         parseValue: (value: string) => this.parseValue(value),
         send: (message: any, submission?: number) => {
-          if (submission !== undefined) this.sends.set(message, { submission });
-          this.send(message);
+          if (submission === undefined) this.send(message);
+          else this.passOn(message, { submission, element: this.formLifecycleManager.form(submission) });
         },
         sendHTTPMultipart: (
           form: HTMLFormElement,
@@ -519,7 +542,7 @@ export class LiveTemplateClient {
     this.observerManager = new ObserverManager(
       {
         getWrapperElement: () => this.wrapperElement,
-        send: (message: any) => this.send(message),
+        send: (message: any) => this.passOn(message, { automatic: true }),
       },
       this.logger.child("ObserverManager")
     );
@@ -527,7 +550,7 @@ export class LiveTemplateClient {
     this.changeAutoWirer = new ChangeAutoWirer(
       {
         getWrapperElement: () => this.wrapperElement,
-        send: (message) => this.send(message),
+        send: (message) => this.passOn(message, { automatic: true }),
       },
       this.logger.child("ChangeAutoWirer")
     );
@@ -537,6 +560,8 @@ export class LiveTemplateClient {
       logger: this.logger.child("Transport"),
       onConnected: () => {
         this.ws = this.webSocketManager.getSocket();
+        this.shownAnswers = [];
+        this.beforeSocket = this.actions.newest;
         this.logger.info("WebSocket connected");
 
         // Clear flash-related query params from URL to prevent stale flash on reload
@@ -550,12 +575,18 @@ export class LiveTemplateClient {
         this.startHeartbeat();
       },
       onDisconnected: () => {
+        this.repair.closed();
         this.actions.socketClosed();
         this.uploadHandler.connectionLost();
         this.ws = null;
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
         this.wrapperElement?.dispatchEvent(new Event("lvt:disconnected"));
+        // The full page went away with the socket. A new connection brings its own, and
+        // after this call a close by the client itself is complete.
+        queueMicrotask(() => {
+          if (this.repair.waits) this.askForFullPage();
+        });
       },
       onMessage: (text) => this.receive(text),
       onReconnectAttempt: () => {
@@ -693,14 +724,8 @@ export class LiveTemplateClient {
     this.act(decode(text), { overSocket: true });
   }
 
-  /**
-   * Acts on one message of the server, whichever transport brought it.
-   * submission is the form whose request it answers, if there is one.
-   */
-  private act(
-    message: Message,
-    from: Origin = {}
-  ): void {
+  /** Acts on one message of the server, whichever transport brought it. */
+  private act(message: Message, from: Origin = {}): void {
     switch (message.kind) {
       case "pong":
         this.onPong();
@@ -741,13 +766,8 @@ export class LiveTemplateClient {
     }
     const element = this.wrapperElement;
     if (!element) return;
-    const reply: Reply = {
-      meta: update.meta,
-      answers: update.answers,
-      submission: from.submission ?? this.formLifecycleManager.waiting,
-      message: from.overSocket || from.again ? undefined : message,
-    };
-    if (!this.repair.takes(message, reply)) {
+    const reply = this.replyIn(message, from);
+    if (!this.repair.takes(message, reply, this.shownAnswers)) {
       if (update.number !== undefined) this.sendRecord(notApplied(message), from.overSocket);
       return;
     }
@@ -771,36 +791,100 @@ export class LiveTemplateClient {
     } finally {
       this.record = undefined;
     }
+    const tell = () => {
+      if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
+    };
     const replies = this.repair.took(rules.ok, reply);
     const again = from.overSocket ? replies.filter((r) => r.message) : [];
-    const done = replies.filter((r) => !again.includes(r));
+    const done = replies.filter((r) => !again.includes(r) && !r.used);
+    const fullOverHTTP = !from.overSocket && update.meta?.action === FULL_PAGE;
+    if (fullOverHTTP) {
+      tell(); // the errors come from the answers before, and not from this message
+      this.showErrors(element, replies);
+    }
     this.useReplies(done);
+    if (!this.actions.hasLate) this.shownAnswers = [];
+    else if (reply.message && done.includes(reply)) {
+      const before = this.useHTTP ? [] : this.shownAnswers; // over HTTP, the full page has their changes
+      this.shownAnswers = [...before, { ...reply, used: true }];
+    }
     if (typeof update.title === "string") this.setDocumentTitle(update.title);
     if (update.tags && this.ownsPage) this.pageTags?.update(update.tags, "s" in update.tree);
-    if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
+    if (!fullOverHTTP) tell();
     for (const { meta } of done) this.dispatchUpdated(meta, rules);
-    for (const { message, submission } of again) this.actOnPage(message!, { submission, again: true });
+    // The newest one last, because it wins.
+    for (const { message, used } of again.sort((a, b) => (a.answers ?? 0) - (b.answers ?? 0))) {
+      const { tree, title, tags } = message!.update;
+      this.actOnPage(used ? { ...message!, update: { tree, title, tags } } : message!, { again: true });
+    }
+  }
+
+  private replyIn(message: PageMessage, from: Origin): Reply {
+    const { meta, answers, reset } = message.update;
+    const { actions, formLifecycleManager: forms } = this;
+    const found = meta && actions.answer(answers, meta.action);
+    let submission = found ? (found.action.submission ?? 0) : forms.named(meta?.action);
+    // An older core refuses an action without its name, as it refuses a ping.
+    if (meta && !meta.success && !meta.action && answers === undefined && !actions.hasNumbers) {
+      submission = forms.waiting;
+    }
+    const late = !from.again && found?.late;
+    const isOld = late && found!.action.n <= this.beforeSocket;
+    return {
+      meta,
+      answers: found?.action.n ?? answers,
+      reset,
+      submission,
+      message: from.overSocket || from.again || isOld ? undefined : message,
+      late,
+    };
   }
 
   private useReplies(replies: Reply[]): void {
-    for (const { meta, answers, submission } of replies) {
-      if (!meta) continue;
-      if (answers !== undefined) this.actions.end(answers, meta.success ? "accepted" : "refused");
+    for (const { meta, answers, submission, used } of replies) {
+      if (!meta || used) continue;
+      if (answers !== undefined) {
+        this.actions.end(answers, meta.success ? "accepted" : "refused");
+        if (!submission) this.formLifecycleManager.releaseUnsent();
+      }
       this.formLifecycleManager.handleResponse(meta, submission);
     }
   }
 
-  /** Asks for the full page, because an update failed. */
-  private askForFullPage(): void {
+  /** Hears of the end of each action, one time, the oldest first. */
+  private actionEnded({ result, over, submission }: ActionEnd): void {
+    if (result === "lost" && over === "socket") this.formLifecycleManager.release(submission);
+  }
+
+  /** Puts the errors of the answers back that the full page over HTTP does not have. */
+  private showErrors(element: Element, replies: Reply[]): void {
+    const newest = replies.filter((r) => r.used).pop(); // its action removed the errors of those before
+    for (const reply of replies) {
+      const { meta, message } = reply;
+      if (!message || !meta || meta.success || (reply.used && reply !== newest)) continue;
+      const parts = errorParts(message.update.tree, this.getTreeState(), Object.values(meta.errors ?? {}));
+      if (parts && !this.updateDOM(element, parts).ok) {
+        this.repair.took(false, { submission: 0 });
+        return;
+      }
+    }
+  }
+
+  /**
+   * Asks for the full page, because the page is wrong. newer: the answer that is on its
+   * way can be too old. Over the socket it is not, because it never has the changes of HTTP.
+   */
+  private askForFullPage(newer?: boolean): void {
     if (!this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN) {
-      this.webSocketManager.send(JSON.stringify({ action: FULL_PAGE }));
+      if (!newer) this.webSocketManager.send(JSON.stringify({ action: FULL_PAGE }));
       return;
     }
     const request = ++this.fullPageRequest;
+    const { page } = this;
     let movedTo: string | undefined;
     void fetchInitialState(this.getLiveUrl(), this.logger, (url) => (movedTo = url)).then((message) => {
       // Another answer or a new connection brought the page, or a later request asks for it.
-      if (!this.repair.waits || request !== this.fullPageRequest) return;
+      if (!this.repair.waits || request !== this.fullPageRequest || page !== this.page) return;
       if (movedTo) {
         this.performFullNavigation(movedTo);
         return;
@@ -876,18 +960,22 @@ export class LiveTemplateClient {
     this.eventDelegator.setupWindowEventDelegation();
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
+    this.forgetChanges();
+    this.changes = new Changes(this.wrapperElement);
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
     try {
       connectionResult = await this.webSocketManager.connect();
     } catch (error) {
-      if (generation === this.connectGeneration && this.pendingSends?.length) {
-        this.logger.warn(
-          `connect() failed; dropping ${this.pendingSends.length} message(s) sent before it finished`
-        );
+      if (generation === this.connectGeneration) {
+        const queued = this.pendingSends ?? [];
+        this.pendingSends = null;
+        if (queued.length) {
+          this.logger.warn(`connect() failed; dropping ${queued.length} message(s) sent before it finished`);
+        }
+        for (const { message, sent } of queued) this.handleFailedRequest(message.action, sent);
       }
-      if (generation === this.connectGeneration) this.pendingSends = null;
       throw error;
     }
     if (generation !== this.connectGeneration) return;
@@ -958,10 +1046,11 @@ export class LiveTemplateClient {
           this.sendFor(message, sent);
           continue;
         }
-        this.sends.set(message as object, sent);
-        this.send(message);
+        this.actions.forget(sent.n);
+        this.passOn(message, sent);
       } catch (error) {
         this.logger.warn("Failed to send a message queued during connect():", error);
+        this.handleFailedRequest(message.action, sent);
       }
     }
   }
@@ -972,6 +1061,7 @@ export class LiveTemplateClient {
   disconnect(): void {
     this.pendingSends = null;
     this.connectGeneration++;
+    this.page++;
     this.transportChosen = false;
     this.webSocketManager.disconnect();
     this.ws = null;
@@ -1030,8 +1120,10 @@ export class LiveTemplateClient {
   // loading indicator shows, forms are enabled, data-lvt-loading is removed.
   private resetSessionState(): void {
     this.treeRenderer.reset();
+    this.shownAnswers = [];
     this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
+    this.forgetChanges();
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
     this.loadingIndicator.hide();
@@ -1356,10 +1448,61 @@ export class LiveTemplateClient {
    * @param message - Message to send (will be JSON stringified)
    */
   send(message: any): void {
-    const { submission, n = this.actions.next() } = this.sends.get(message) ?? {};
-    if (submission !== undefined) this.sends.set(message, { submission }); // the same message, sent again, has a new number
-    else this.sends.delete(message);
-    this.sendFor(message, { n, submission });
+    const { n = this.actions.next(), ...known } = this.sends.get(message) ?? {};
+    const sent: Sent = { n, ...known };
+    if (this.sends.has(message)) this.sends.set(message, known); // the same message, sent again, has a new number
+    else this.findOrigin(message, sent);
+    if (message === this.passed?.message) this.passed!.isOut = true;
+    if (sent.submission !== undefined) this.formLifecycleManager.isSent(sent.submission);
+    this.sendFor(message, sent);
+  }
+
+  /** Gives `send` a message of the client, with what the message has no place for. */
+  private passOn(message: any, { submission, element, automatic, ...sent }: Known & Partial<Sent>): void {
+    const known = { submission, element, automatic };
+    if (submission !== undefined) this.formLifecycleManager.hasAction(submission, message.action);
+    this.sends.set(message, { ...known, ...sent });
+    const passed: Passed = { message, known, isOut: false };
+    const before = this.passed;
+    this.passed = passed;
+    try {
+      this.send(message);
+    } finally {
+      this.passed = before;
+    }
+    // The page sent something else for it.
+    if (!passed.isOut && passed.other) this.belongsTo(passed.other, known);
+  }
+
+  /** The page sends a message of its own, or a copy of one that the client gave it now or before. */
+  private findOrigin(message: any, sent: Sent): void {
+    const { passed, formLifecycleManager: forms } = this;
+    if (passed && message.action !== passed.message.action) {
+      passed.other = sent;
+    } else if (passed && !passed.isOut) {
+      passed.isOut = true;
+      Object.assign(sent, passed.known);
+    } else if (!passed) {
+      const submission = forms.named(message.action);
+      if (submission) Object.assign(sent, { submission, element: forms.form(submission) });
+    }
+  }
+
+  /** The action is out already. */
+  private belongsTo(sent: Sent, known: Known): void {
+    Object.assign(sent, known);
+    const action = this.actions.get(sent.n);
+    if (action) Object.assign(action, known);
+    if (known.submission === undefined) return;
+    this.formLifecycleManager.isSent(known.submission);
+    if (action?.over === "request") this.formLifecycleManager.waitForRequest(known.submission);
+  }
+
+  /** The action waits for its answer from now on. */
+  private startWaiting(over: OpenAction["over"], sent: Sent, action?: string, data?: object): void {
+    if (over !== "request" && NO_NUMBER.has(action!)) return;
+    if (over === "request" && sent.submission !== undefined) this.formLifecycleManager.waitForRequest(sent.submission);
+    this.actions.sent({ ...sent, over, action, data: { ...data } });
   }
 
   private sendFor(message: any, sent: Sent): void {
@@ -1367,6 +1510,7 @@ export class LiveTemplateClient {
     if (message.action !== "upload_chunk" && message.action !== "upload_complete") this.repair.userActs();
     message = redactOutgoingMessage(message);
     if (this.pendingSends) {
+      this.startWaiting("queue", sent, message.action, message.data);
       this.pendingSends.push({ message, sent, send: this.send });
       return;
     }
@@ -1386,10 +1530,8 @@ export class LiveTemplateClient {
       this.sendHTTP(message, sent);
     } else if (readyState === 1) { // WebSocket.OPEN = 1
       this.logger.debug("Sending via WebSocket");
-      if (!NO_NUMBER.has(message.action)) {
-        this.actions.sent(sent.n, "socket");
-        message = { ...message, n: sent.n };
-      }
+      this.startWaiting("socket", sent, message.action, message.data);
+      if (!NO_NUMBER.has(message.action)) message = { ...message, n: sent.n };
       this.webSocketManager.send(JSON.stringify(message));
     } else if (readyState !== undefined) {
       this.logger.warn(
@@ -1498,6 +1640,7 @@ export class LiveTemplateClient {
    * which answer belongs to it.
    */
   private sendHTTP(message: any, sent: Sent = { n: this.actions.next() }): Promise<void> {
+    this.startWaiting("request", sent, message.action, message.data);
     return this.postAction(message.action, sent, () => JSON.stringify(message), {
       "Content-Type": "application/json",
     });
@@ -1509,13 +1652,14 @@ export class LiveTemplateClient {
     body: () => BodyInit,
     headers: Record<string, string> = {}
   ): Promise<void> {
-    const { n, submission } = sent;
-    if (submission !== undefined) this.formLifecycleManager.waitForRequest(submission);
-    this.actions.sent(n, "request");
+    const { n } = sent;
+    const { page } = this;
     try {
       const response = await this.post("HTTP request", body(), headers);
+      if (page !== this.page) return;
       const leave = () => {
         this.actions.end(n, "lost"); // the page stays if the address is a download
+        this.formLifecycleManager.release(sent.submission);
         this.performFullNavigation(response.url);
       };
       if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
@@ -1523,6 +1667,7 @@ export class LiveTemplateClient {
         return;
       }
       const text = await response.text();
+      if (page !== this.page) return;
       // The action redirected to another page of the app. An update of this page, or
       // the answer to this action from another address, stays here.
       if (
@@ -1534,18 +1679,19 @@ export class LiveTemplateClient {
         return;
       }
       // Only a page has the reply for which a form waits.
-      if (this.actOnAnswer(text, sent).kind !== "page") this.handleFailedRequest(action, sent);
+      if (this.actOnAnswer(text, n).kind !== "page") this.handleFailedRequest(action, sent);
     } catch (error) {
+      if (page !== this.page) return;
       this.logger.error("Failed to send HTTP request:", error);
       this.handleFailedRequest(action, sent);
     }
   }
 
   /** Acts on the answer to the request n, and returns it. */
-  private actOnAnswer(text: string, { n, submission }: Sent): Message {
+  private actOnAnswer(text: string, n: number): Message {
     const message = decode(text);
     if (message.kind === "page") message.update.answers = n;
-    this.act(message, { submission });
+    this.act(message);
     return message;
   }
 
@@ -1572,11 +1718,11 @@ export class LiveTemplateClient {
 
   /**
    * Ends the wait for a request that got no reply, as a refusal of the server
-   * does: the form opens and keeps its text. Without a submission, no form waits.
+   * does: the form opens and keeps its text.
    */
   private handleFailedRequest(action: string, { n, submission }: Sent): void {
     this.actions.end(n, "lost");
-    if (submission === undefined) return;
+    if (!submission) return;
     const meta: ResponseMetadata = {
       success: false,
       errors: { _general: "The request failed. Please try again." },
@@ -1606,7 +1752,12 @@ export class LiveTemplateClient {
   ): void {
     this.repair.userActs();
     // No Content-Type: the browser sets it, with the multipart boundary.
-    void this.postAction(action, { n: this.actions.next(), submission }, () => redactFormData(formData, form));
+    const sent: Sent = { n: this.actions.next(), submission, element: form };
+    void this.postAction(action, sent, () => {
+      const body = redactFormData(formData, form);
+      this.startWaiting("request", sent, action, fieldsOf(body));
+      return body;
+    });
   }
 
   /**
@@ -1666,11 +1817,13 @@ export class LiveTemplateClient {
     signal?: AbortSignal
   ): Promise<void> {
     const n = this.actions.next();
-    this.actions.sent(n, "request");
+    const { page } = this;
+    this.startWaiting("request", { n, automatic: true });
     let meta: ResponseMetadata | undefined;
     try {
-      const response = await this.post(what, body, headers, signal);
-      const answer = this.actOnAnswer(await response.text(), { n });
+      const text = await (await this.post(what, body, headers, signal)).text();
+      if (page !== this.page) return;
+      const answer = this.actOnAnswer(text, n);
       if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
       meta = answer.update.meta;
     } catch (error) {
@@ -2008,6 +2161,7 @@ export class LiveTemplateClient {
       rules.ok = false;
       rules.failed = { stage: this.stage, because: String(error) };
       this.domBehindState = true;
+      this.forgetChanges();
       this.focusManager.restoreFocusedElement();
       return rules;
     } finally {
@@ -2023,20 +2177,9 @@ export class LiveTemplateClient {
   /** Merge, Render and Patch. Returns false when the page stays as it is. */
   private changePage(element: Element, update: TreeNode, rules: UpdateRules): boolean {
     this.stage = "merge";
-    // Reset per-render counters before applying the update.
-    // - nodesAddedThisRender: incremented by morphdom.onNodeAdded and the
-    //   applier's onNodeAdded callback for i/a/p ops.
-    // - directiveTouchedThisRender: set by morphdom.onBeforeElUpdated when
-    //   it processes an element carrying a directive attribute (lvt-fx:*,
-    //   lvt-on:*, lvt-el:*) — covers attribute-only morphs that don't add
-    //   nodes but do change directive bindings, so the post-render scans
-    //   still need to wire them.
-    // Either signal triggers the wrapper-wide directive scans below.
-    this.nodesAddedThisRender = 0;
     this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
+    if (this.changes?.element !== element) this.forgetChanges();
     const domBehindState = this.domBehindState;
-    // A failed update can leave new elements that no handler saw.
-    this.directiveTouchedThisRender = domBehindState;
 
     // Apply update to internal state and get reconstructed HTML.
     // A top-level list that canApplyTargeted accepts comes as targetedOps for the
@@ -2204,6 +2347,7 @@ export class LiveTemplateClient {
     }
 
     this.stage = "patch";
+    this.changes?.patch();
     this.nodeKeys.update(result.rowIds); // not for an update that waits
 
     // Build morphdom options once so the applier's `u` op (which morphdoms
@@ -2284,14 +2428,9 @@ export class LiveTemplateClient {
           reapplyClientOwnedState(f, t);
         }
 
-        // Track newly-introduced directive attributes so the post-render
-        // scan can wire any new lvt-fx:/lvt-on:/lvt-el: bindings even on
-        // renders that wouldn't otherwise trigger a wrapper-wide scan.
-        // Only flag when the directive attribute is NEW on toEl (not
-        // already present on fromEl) — otherwise high-frequency `u` ops
-        // on rows that ALREADY carry a directive (e.g. Todos rows with
-        // `lvt-fx:animate`) would trigger a wrapper-wide scan on every
-        // render even though no new binding needs wiring.
+        // An element that gets a new lvt-* attribute can need a handler. One
+        // whose empty attribute gets a value too, because the registry skips an
+        // empty one.
         if (
           toEl.nodeType === Node.ELEMENT_NODE &&
           fromEl.nodeType === Node.ELEMENT_NODE
@@ -2306,9 +2445,10 @@ export class LiveTemplateClient {
               n.charCodeAt(1) === 0x76 /* v */ &&
               n.charCodeAt(2) === 0x74 /* t */ &&
               n.charCodeAt(3) === 0x2d /* - */ &&
-              !fromElement.hasAttribute(n)
+              !fromElement.getAttribute(n) &&
+              (toAttrs[i].value !== "" || !fromElement.hasAttribute(n))
             ) {
-              this.directiveTouchedThisRender = true;
+              this.changes?.touched.add(fromElement);
               break;
             }
           }
@@ -2340,7 +2480,7 @@ export class LiveTemplateClient {
           for (let i = 0; i < fromAttrs.length; i++) {
             const attr = fromAttrs[i];
             if (!toElement.hasAttributeNS(attr.namespaceURI, attr.localName)) {
-              toElement.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+              toElement.setAttributeNode(attr.cloneNode() as Attr);
             }
           }
         }
@@ -2482,6 +2622,11 @@ export class LiveTemplateClient {
         }
 
         if (fromEl.isEqualNode(toEl)) return false;
+        if (toEl.hasAttribute("name")) this.changes?.named.add(fromEl);
+        // The client watches the fields in this form from now on.
+        if (fromEl.localName === "form" && matches(fromEl, OWN_FORM) && !matches(toEl, OWN_FORM)) {
+          this.changes?.add(fromEl);
+        }
         return true;
       },
       // The text of a textarea is the server's, and its value is the user's. A
@@ -2517,7 +2662,7 @@ export class LiveTemplateClient {
           node.value = node.textContent ?? "";
         }
         if (node.nodeType === Node.ELEMENT_NODE) {
-          this.nodesAddedThisRender++;
+          this.changes?.add(node);
         }
       },
     };
@@ -2563,6 +2708,7 @@ export class LiveTemplateClient {
       decide(!placed ? "z4" : !applied ? "z5" : !morphAroundRows ? "z6" : "z7");
       if (!morphAroundRows) {
         if (!applied) {
+          this.forgetChanges(); // an operation can stop before it notes its row
           this.logger.warn(
             "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from the new tree for a full morphdom sync"
           );
@@ -2602,6 +2748,7 @@ export class LiveTemplateClient {
           }
         }
         if (pass === 1) {
+          this.forgetChanges(); // the pass can stop before it notes an element
           Object.assign(rules.z[0], { applied: false, because: "an element lost its place" });
           decide("z8");
         }
@@ -2650,12 +2797,18 @@ export class LiveTemplateClient {
     // A handler's category decides whether it runs on a render that changed
     // nothing structural (see attribute-registry.ts). `wire-idempotent`
     // handlers only attach listeners, and find nothing new on a page with the
-    // same elements, so they are skipped unless morphdom added a node or touched a directive attribute.
-    const domChanged =
-      this.nodesAddedThisRender > 0 || this.directiveTouchedThisRender;
+    // same elements, so they are skipped unless an element was added or got a
+    // new lvt-* attribute.
+    const { changes } = this;
+    // Both note what a handler adds: this look for the handlers after it, and the
+    // next look for all.
+    changes?.watch();
+    this.changes = new Changes(element);
+    const domChanged = changes?.any ?? true;
     const roots = {
       scanRoot: element,
       wrapperRoot: this.wrapperElement || element,
+      changes,
     };
     runRegisteredHandlers(roots, this.boundSend, domChanged);
 
@@ -2664,7 +2817,7 @@ export class LiveTemplateClient {
       // (lvt-on:, lvt-mod:, lvt-key) must remain single-implementation, and a
       // second delegator would fork the protocol. Handlers extend the event
       // SET via `delegatedEvents`, never the routing.
-      this.eventDelegator.setupDOMEventTriggerDelegation(element);
+      this.eventDelegator.setupDOMEventTriggerDelegation(changes);
     }
 
     // Instance-bound built-ins: handlers that need a per-client object rather
@@ -2674,7 +2827,14 @@ export class LiveTemplateClient {
 
     // changeAutoWirer always runs: its eviction loop must process
     // wirings on removed elements too, regardless of additions.
-    this.changeAutoWirer.wireElements();
+    this.changeAutoWirer.wireElements(changes);
+    changes?.stop();
+  }
+
+  /** The next look for lvt-* attributes reads the full page. */
+  private forgetChanges(): void {
+    this.changes?.stop();
+    this.changes = undefined;
   }
 
   /**

@@ -257,25 +257,26 @@ describe("a form that waits for its reply", () => {
 
   describe("over the WebSocket", () => {
     it.each([
-      ["{}", {}],
-      ["null, from an older core", null],
-    ])("opens with its text after a refusal with the tree %s", async (_, tree) => {
+      ["{}", { tree: {}, answers: 1 }],
+      ["null, from an older core that gives no number", { tree: null }],
+    ])("opens with its text after a refusal with the tree %s", async (_, message) => {
       await submit();
-      receive({ tree, meta: { success: false, errors: { _rate_limit: "Too many requests." } } });
+      receive({ ...message, meta: { success: false, errors: { _rate_limit: "Too many requests." } } });
       expectOpenWithText();
       expect(events.map((e) => e.split(" ")[0])).toEqual(["lvt:done", "lvt:error"]);
       expect(wrapper.querySelector("p")!.textContent).toBe("one");
     });
 
-    it("changes the page and tells the app when an upload failed", async () => {
+    it("stays closed with its text when the end of an upload has its own reply", async () => {
       await submit();
       receive({
         tree: { 0: "The disk is full." },
         meta: { success: false, errors: { _general: "The disk is full." }, action: "upload_photo_complete" },
       });
       expect(wrapper.querySelector("p")!.textContent).toBe("The disk is full.");
-      expectOpenWithText();
-      expect(events.map((e) => e.split(" ")[0])).toEqual(["lvt:done", "lvt:error"]);
+      expect(form().getAttribute("aria-busy")).toBe("true");
+      expect(input().value).toBe("typed");
+      expect(events).toEqual([]);
     });
 
     it("waits through an update without meta, which changes the page", async () => {
