@@ -368,7 +368,11 @@ export class UserState implements FieldRule {
   }
 
   private lookAt(k: Kept): void {
-    const { field } = rule.pageShows(k.field, shownValue(k));
+    const { edit, shown } = k.field;
+    const now = shownValue(k);
+    // The first option of a select counts as no choice when its mark went, but the user can have chosen it.
+    const isSame = now === null && !!edit && k.kind === "one" && k.el.value === shown;
+    const { field } = rule.pageShows(k.field, isSame ? shown : now);
     this.carryOut(k, rule.lookAtPart(field, isPart(k.el), this.host.newest()));
   }
 

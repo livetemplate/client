@@ -390,6 +390,14 @@ describe("a checkbox, a radio group and a select", () => {
     expect(el("s").value).toBe("a");
   });
 
+  it("a select keeps the first option that the user chose, also after each mark went", () => {
+    show(select(">a", ">b", " selected>c"));
+    choose("a");
+    show(select(">a", ">b", ">c"));
+    show(select(">a", " selected>b", ">c"));
+    expect(el("s").value).toBe("a");
+  });
+
   it("a select shows what the server says when the chosen option goes", () => {
     show(select(">a", ">b", ">c"));
     choose("b");
