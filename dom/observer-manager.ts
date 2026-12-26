@@ -33,11 +33,14 @@ export class ObserverManager {
   // intersection can re-trigger the load.
   private loadMoreTimeoutId: number | null = null;
   private static readonly LOAD_MORE_TIMEOUT_MS = 30000;
+  private static readonly FIRST_PAUSE_MS = 1000;
   /**
-   * The last load_more failed, so the next one waits until the end of the list left the
-   * view. Otherwise, an update that makes the sentinel new sends it again and again.
+   * The last load_more failed, and the end of the list is still in view. The client tries
+   * again after a pause, or as soon as the end of the list comes into view again.
    */
-  private failedInView = false;
+  private pauses = false;
+  /** How often load_more failed since the end of the list came into view. */
+  private failures = 0;
   /** What the browser reported last about the end of the list. */
   private inView = false;
 
@@ -71,7 +74,7 @@ export class ObserverManager {
         this.observedSentinel = null;
       }
       this.releaseLoadMore();
-      this.failedInView = false;
+      this.endPause();
       return;
     }
 
@@ -112,8 +115,8 @@ export class ObserverManager {
     let comes = false;
     for (const { isIntersecting } of entries) {
       this.inView = isIntersecting;
-      if (!isIntersecting) this.failedInView = false;
-      else if (!this.failedInView) comes = true;
+      if (!isIntersecting) this.endPause();
+      else if (!this.pauses) comes = true;
     }
     return comes;
   }
@@ -129,14 +132,16 @@ export class ObserverManager {
       const detail = (e as CustomEvent).detail;
       if (detail?.action !== "load_more") return;
       this.releaseLoadMore();
-      this.failedInView = detail.success === false && this.inView;
-      if (detail.success === false) return;
+      if (detail.success === false) {
+        if (this.inView) this.pause();
+        return;
+      }
+      this.endPause();
       // Force a fresh IntersectionObserver so its immediate callback fires
       // with the post-mutation intersection state — lets the auto-advance
       // cascade continue if the sentinel is still visible after the new
       // rows are appended.
-      this.observedSentinel = null;
-      this.setupInfiniteScrollObserver();
+      this.observeAgain();
     };
     wrapper.addEventListener("lvt:updated", this.updatedListener);
     this.updatedListenerWrapper = wrapper;
@@ -152,9 +157,29 @@ export class ObserverManager {
       this.loadMorePending = false;
       // Force the next intersection to re-trigger by rebuilding the
       // observer, since the sentinel may still be visible.
-      this.observedSentinel = null;
-      this.setupInfiniteScrollObserver();
+      this.observeAgain();
     }, ObserverManager.LOAD_MORE_TIMEOUT_MS);
+  }
+
+  /** The browser tells a new observer at once if the end of the list is in view. */
+  private observeAgain(): void {
+    this.observedSentinel = null;
+    this.setupInfiniteScrollObserver();
+  }
+
+  private pause(): void {
+    const time = ObserverManager.FIRST_PAUSE_MS * 2 ** this.failures++;
+    this.pauses = true;
+    this.loadMoreTimeoutId = window.setTimeout(() => {
+      this.pauses = false;
+      this.observeAgain();
+    }, Math.min(time, ObserverManager.LOAD_MORE_TIMEOUT_MS));
+  }
+
+  private endPause(): void {
+    if (this.pauses) this.clearLoadMoreTimeout();
+    this.pauses = false;
+    this.failures = 0;
   }
 
   private releaseLoadMore(): void {
@@ -209,7 +234,7 @@ export class ObserverManager {
     this.updatedListenerWrapper = null;
     this.observedSentinel = null;
     this.releaseLoadMore();
-    this.failedInView = false;
+    this.endPause();
     this.inView = false;
   }
 }

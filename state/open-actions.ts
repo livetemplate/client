@@ -26,6 +26,8 @@ export interface OpenAction {
    * the end of a list that came into view.
    */
   readonly automatic?: boolean;
+  /** The end of an upload over HTTP. The form of its file can be a request at the same time. */
+  readonly upload?: boolean;
   /** The fields as the message has them. A redacted field has no value here. */
   readonly data: Readonly<Record<string, unknown>>;
 }
@@ -42,7 +44,12 @@ interface Entry {
   action: OpenAction;
   /** Its reply arrived. The reply can still wait for the full page. */
   answered: boolean;
-  /** The answer to a later request arrived first. */
+  /**
+   * The highest order of the answers that came in front of this one, or 0. It is Infinity
+   * when the page has the answer to a later action.
+   */
+  overtakenBy: number;
+  /** The page has a newer answer. */
   late: boolean;
 }
 
@@ -71,7 +78,7 @@ export class OpenActions {
   /** The action goes out now, or into the queue. */
   sent(action: OpenAction): void {
     this.open.delete(action.n); // from the queue it goes to the end of the sequence
-    this.open.set(action.n, { action, answered: false, late: false });
+    this.open.set(action.n, { action, answered: false, overtakenBy: 0, late: false });
   }
 
   get(n: number): OpenAction | undefined {
@@ -92,9 +99,9 @@ export class OpenActions {
     return this.get(n)?.automatic ?? this.automatic.has(n);
   }
 
-  /** Is there a request whose answer is late? */
-  get hasLate(): boolean {
-    for (const { late, answered } of this.open.values()) if (late && !answered) return true;
+  /** Is there a request whose answer can be late? */
+  get hasOvertaken(): boolean {
+    for (const { overtakenBy, answered } of this.open.values()) if (overtakenBy && !answered) return true;
     return false;
   }
 
@@ -106,17 +113,26 @@ export class OpenActions {
   /**
    * Finds the action of a reply that arrives now. An older core gives no number, and
    * then the name decides. The action stays open until `end`.
+   *
+   * Over HTTP, an answer is late after the answer to a later action: core read the data for
+   * it before the later action changed them. For the end of an upload, the order of core
+   * decides. An older core gives none, and then the answer that arrives last wins. The full
+   * page would hide the results of the form and of its file.
    */
-  answer(n: number | undefined, name: string | undefined): Readonly<Entry> | undefined {
+  answer(n: number | undefined, name: string | undefined, order?: number): Readonly<Entry> | undefined {
     const entry = n === undefined ? this.oldest(name) : this.open.get(n);
     if (!entry) return undefined;
     if (n !== undefined && entry.action.over === "socket") this.numbered = true;
     entry.answered = true;
     if (entry.action.over === "request") {
-      for (const earlier of this.open.values()) {
-        if (earlier === entry) break;
-        if (earlier.action.over === "request" && !earlier.answered) earlier.late = true;
+      let isLater = false;
+      for (const other of this.open.values()) {
+        if (other === entry) isLater = true;
+        if (other.action.over !== "request" || other.answered) continue;
+        if (entry.action.upload || other.action.upload) other.overtakenBy = Math.max(other.overtakenBy, order ?? 0);
+        else if (!isLater) other.overtakenBy = Infinity;
       }
+      entry.late = (order ?? 0) < entry.overtakenBy;
     }
     return entry;
   }

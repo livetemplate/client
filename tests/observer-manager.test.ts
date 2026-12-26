@@ -301,12 +301,46 @@ describe("ObserverManager", () => {
 
       it("sends the next one when the end of the list comes into view again", () => {
         answer(false);
-        expect(MockIntersectionObserver.instances.length).toBe(1);
-        jest.advanceTimersByTime(60000);
-        expect(mockSend).toHaveBeenCalledTimes(1);
         latest().triggerIntersection(false);
         latest().triggerIntersection(true);
         expect(mockSend).toHaveBeenCalledTimes(2);
+        jest.advanceTimersByTime(20000);
+        latest().triggerIntersection(true);
+        expect(mockSend).toHaveBeenCalledTimes(2);
+      });
+
+      // In a short list, the end is always in view.
+      it("sends the next one after a pause that grows, while the end of the list stays in view", () => {
+        for (const pause of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+          const sent = mockSend.mock.calls.length;
+          answer(false);
+          jest.advanceTimersByTime(pause - 1);
+          latest().triggerIntersection(true);
+          expect(mockSend).toHaveBeenCalledTimes(sent);
+          jest.advanceTimersByTime(1);
+          latest().triggerIntersection(true);
+          expect(mockSend).toHaveBeenCalledTimes(sent + 1);
+        }
+        answer(true);
+        latest().triggerIntersection(true);
+        answer(false);
+        const sent = mockSend.mock.calls.length;
+        jest.advanceTimersByTime(1000);
+        latest().triggerIntersection(true);
+        expect(mockSend).toHaveBeenCalledTimes(sent + 1);
+      });
+
+      it("sends none after the pause if the end of the list is not in view or gone", () => {
+        for (const goAway of [() => latest().triggerIntersection(false), () => wrapper.replaceChildren(), () => manager.teardown()]) {
+          newSentinel();
+          latest().triggerIntersection(true);
+          answer(false);
+          goAway();
+          manager.setupInfiniteScrollObserver();
+          const observers = MockIntersectionObserver.instances.length;
+          jest.advanceTimersByTime(60000);
+          expect(MockIntersectionObserver.instances.length).toBe(observers);
+        }
       });
 
       it("sends none if the update made the end of the list new", () => {

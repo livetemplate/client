@@ -210,6 +210,43 @@ describe("an input with lvt-upload and no name", () => {
   });
 });
 
+describe("an update of the uploads only", () => {
+  const receive = (message: object) => (client as any).act({ kind: "page", rule: { rule: "o5" }, update: message }, { overSocket: true });
+  const field = (attrs: string) => [`<form>`, `<input type="file" ${attrs} aria-invalid="`, `"><button>Save</button></form>`];
+  const error = { s: ["<p>no</p>"] };
+
+  beforeEach(() => ((client as any).wrapperElement = wrapper));
+
+  it.each([`name="doc"`, `lvt-upload="doc"`, `name="doc" lvt-upload="doc" multiple`])("keeps the files of an input with %s", (attrs) => {
+    receive({ tree: { s: field(attrs), 0: "", 1: "false" } });
+    const input = inputs()[0];
+    choose(input, "one.txt");
+    for (const change of [{ 0: error, 1: "true" }, { 0: "", 1: "false" }]) {
+      receive({ tree: change, uploads: true });
+      expect([inputs()[0].getAttribute("aria-invalid"), ...files()]).toEqual([change[1], "one.txt"]);
+      expect(inputs()[0]).toBe(input);
+    }
+    receive({ tree: { 1: "true" } });
+    expect(files()).toEqual([""]);
+  });
+
+  it("keeps each file in its form and row", () => {
+    const row = [`<li data-key="`, `">`, `<form><input type="file" lvt-upload="doc"></form><form><input type="file" lvt-upload="doc"></form></li>`];
+    receive({ tree: { s: ["<ul>", "</ul>"], 0: list(row, ["a", ""], ["b", ""]) } });
+    choose(inputs()[1], "one.txt");
+    choose(inputs()[2], "two.txt");
+    receive({ tree: { 0: [["u", "a", { 1: error }], ["u", "b", { 1: error }]] }, uploads: true });
+    expect([wrapper.querySelectorAll("p").length, ...files()]).toEqual([2, "", "one.txt", "two.txt", ""]);
+  });
+
+  it("puts no file into an input for a different field", () => {
+    receive({ tree: { s: ["<div>", "</div>"], 0: `<input type="file" name="a">` } });
+    choose(inputs()[0], "one.txt");
+    receive({ tree: { 0: `<p>x</p><input type="file" name="b">` }, uploads: true });
+    expect(files()).toEqual([""]);
+  });
+});
+
 describe("random pages", () => {
   interface El {
     tag: string;

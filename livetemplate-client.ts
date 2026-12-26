@@ -12,7 +12,7 @@ import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
 import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
-import { decode, WIRE, type ErrorMessage, type Message, type PageMessage, type UploadMessage } from "./state/decode";
+import { decode, IS_PAGE, WIRE, type ErrorMessage, type Message, type PageMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
@@ -52,6 +52,7 @@ import {
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer, OWN_FORM } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
+import { InOrder } from "./state/in-order";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
@@ -66,6 +67,7 @@ import type {
   LiveTemplateClientOptions,
   ResponseMetadata,
   TreeNode,
+  UpdateResponse,
   UpdateRules,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
@@ -131,6 +133,11 @@ const MAX_MORPH_PASSES = 5;
 // input's value is the server's, as before.
 const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 
+/** The server sent the browser to a page that is no message. */
+function isOtherPage(response: Response): boolean {
+  return response.redirected && !response.headers.get("Content-Type")?.includes("json");
+}
+
 /** Another page of the app can also answer with JSON, which is no message. */
 function isAnswer(text: string, action: string): boolean {
   try {
@@ -187,7 +194,7 @@ function fieldsOf(form: FormData): Record<string, unknown> {
 }
 
 /** What the client knows about a message that it sends. */
-type Known = Pick<OpenAction, "submission" | "element" | "automatic">;
+type Known = Pick<OpenAction, "submission" | "element" | "automatic" | "upload">;
 type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number };
 
 /** A message that the client gives to `send`, which a page can replace. */
@@ -268,8 +275,13 @@ export class LiveTemplateClient {
 
   /** The answers over HTTP that the page shows and that a full page can lack, while a late one can come. */
   private shownAnswers: Reply[] = [];
+  /** Without a WebSocket: the answers that a late one belongs to. */
+  private readonly inOrder = new InOrder();
   /** The last action that started before the socket opened. The first tree is newer than a late answer to it. */
   private beforeSocket = 0;
+
+  /** Set while the page changes only for its uploads, see UpdateResponse.uploads. */
+  private keepsFiles = false;
 
   /**
    * One `send` for the client's whole life, so the per-render dispatch does not
@@ -779,6 +791,7 @@ export class LiveTemplateClient {
     const element = this.wrapperElement;
     if (!element) return;
     const reply = this.replyIn(message, from);
+    const before = this.getTreeState();
     if (!this.repair.takes(message, reply, this.shownAnswers)) {
       if (update.number !== undefined) this.sendRecord(notApplied(message), from.overSocket);
       return;
@@ -795,13 +808,15 @@ export class LiveTemplateClient {
     // rendered templates are detected as they appear in updates.
     this.changeAutoWirer.analyzeStatics(update.tree);
 
-    const record = update.number === undefined ? undefined : new UpdateRecord(element, message, this.getTreeState());
+    const record = update.number === undefined ? undefined : new UpdateRecord(element, message, before);
     this.record = record;
     let rules: UpdateRules;
     try {
+      this.keepsFiles = update.uploads === true;
       rules = this.updateDOM(element, update.tree);
     } finally {
       this.record = undefined;
+      this.keepsFiles = false;
     }
     const tell = () => {
       if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
@@ -815,13 +830,8 @@ export class LiveTemplateClient {
       this.showErrors(element, replies);
     }
     this.useReplies(done);
-    if (!this.actions.hasLate) this.shownAnswers = [];
-    else if (reply.message && done.includes(reply)) {
-      const before = this.useHTTP ? [] : this.shownAnswers; // over HTTP, the full page has their changes
-      this.shownAnswers = [...before, { ...reply, used: true }];
-    }
-    if (typeof update.title === "string") this.setDocumentTitle(update.title);
-    if (update.tags && this.ownsPage) this.pageTags?.update(update.tags, "s" in update.tree);
+    this.keepAnswer(reply, before, done);
+    this.showTags(update);
     if (!fullOverHTTP) tell();
     for (const { meta } of done) this.dispatchUpdated(meta, rules);
     // The newest one last, because it wins.
@@ -831,16 +841,35 @@ export class LiveTemplateClient {
     }
   }
 
+  /** Keeps an answer over HTTP that the page shows, while a late one can come. */
+  private keepAnswer(reply: Reply, before: TreeNode, done: Reply[]): void {
+    if (!this.actions.hasOvertaken) {
+      this.shownAnswers = [];
+      this.inOrder.forget();
+    } else if (reply.message && done.includes(reply)) {
+      const shown = this.useHTTP ? [] : this.shownAnswers; // over HTTP, the full page has their changes
+      this.shownAnswers = [...shown, { ...reply, used: true }];
+      this.inOrder.add(reply.message.update, before);
+    }
+  }
+
+  private showTags({ title, tags, tree }: UpdateResponse): void {
+    if (typeof title === "string") this.setDocumentTitle(title);
+    if (tags && this.ownsPage) this.pageTags?.update(tags, "s" in tree);
+  }
+
   private replyIn(message: PageMessage, from: Origin): Reply {
     const { meta, answers, reset } = message.update;
     const { actions, formLifecycleManager: forms } = this;
-    const found = meta && actions.answer(answers, meta.action);
+    const found = meta && actions.answer(answers, meta.action, message.update.order);
     let submission = found ? (found.action.submission ?? 0) : forms.named(meta?.action);
     // An older core refuses an action without its name, as it refuses a ping.
     if (meta && !meta.success && !meta.action && answers === undefined && !actions.hasNumbers) {
       submission = forms.waiting;
     }
     const late = !from.again && found?.late;
+    if (late && found!.overtakenBy < Infinity) this.inOrder.addLate(message.update);
+    else if (late) this.inOrder.forget();
     const isOld = late && found!.action.n <= this.beforeSocket;
     return {
       meta,
@@ -891,6 +920,13 @@ export class LiveTemplateClient {
       if (!newer) this.webSocketManager.send(JSON.stringify({ action: FULL_PAGE }));
       return;
     }
+    const known = this.useHTTP ? this.inOrder.page() : undefined;
+    if (known) {
+      this.actOnFullPage({ tree: known.tree, wire: WIRE });
+      known.answers.forEach((answer) => this.showTags(answer));
+      return;
+    }
+    this.inOrder.forget(); // the page of the server has changes that they do not have
     const request = ++this.fullPageRequest;
     const { page } = this;
     let movedTo: string | undefined;
@@ -905,9 +941,13 @@ export class LiveTemplateClient {
         this.repair.failed();
         return;
       }
-      message.update.meta = { success: true, errors: {}, action: FULL_PAGE };
-      this.act(message);
+      this.actOnFullPage(message.update);
     });
+  }
+
+  private actOnFullPage(update: UpdateResponse): void {
+    const meta = { success: true, errors: {}, action: FULL_PAGE };
+    this.actOnPage({ kind: "page", rule: IS_PAGE, update: { ...update, meta } }, {});
   }
 
   private actOnUpload(message: UploadMessage): void {
@@ -1133,6 +1173,7 @@ export class LiveTemplateClient {
   private resetSessionState(): void {
     this.treeRenderer.reset();
     this.shownAnswers = [];
+    this.inOrder.forget();
     this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
     this.forgetChanges();
@@ -1677,7 +1718,7 @@ export class LiveTemplateClient {
         this.formLifecycleManager.release(sent.submission);
         this.performFullNavigation(response.url);
       };
-      if (response.redirected && !response.headers.get("Content-Type")?.includes("json")) {
+      if (isOtherPage(response)) {
         leave();
         return;
       }
@@ -1799,7 +1840,9 @@ export class LiveTemplateClient {
     signal?: AbortSignal
   ): Promise<UploadStartResponse> {
     const headers = { "Content-Type": "application/json", "X-Lvt-Upload": "start" };
+    const { page } = this;
     const response = await this.post("upload_start handshake", JSON.stringify(message), headers, signal);
+    this.follow(response, page);
     const answer = decode(await response.text());
     if (answer.kind === "upload" && answer.step === "start") return answer.reply;
     throw new Error("The server gave no answer to the start of the upload");
@@ -1820,6 +1863,13 @@ export class LiveTemplateClient {
     await this.postUpload("upload_complete handshake", JSON.stringify(message), headers, signal);
   }
 
+  /** Goes to the page to which the server sent an upload, for example to log in. */
+  private follow(response: Response, page: number): void {
+    if (!isOtherPage(response)) return;
+    if (page === this.page) this.performFullNavigation(response.url);
+    throw new Error("The server sent the browser to a different page");
+  }
+
   /** Posts a finished upload. Its answer is an update of the page, also if the app refused the file. */
   private async postUpload(
     what: string,
@@ -1829,10 +1879,12 @@ export class LiveTemplateClient {
   ): Promise<void> {
     const n = this.actions.next();
     const { page } = this;
-    this.startWaiting("request", { n, automatic: true });
+    this.startWaiting("request", { n, automatic: true, upload: true });
     let meta: ResponseMetadata | undefined;
     try {
-      const text = await (await this.post(what, body, headers, signal)).text();
+      const response = await this.post(what, body, headers, signal);
+      this.follow(response, page);
+      const text = await response.text();
       if (page !== this.page) return;
       const answer = this.actOnAnswer(text, n);
       if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
@@ -2374,7 +2426,7 @@ export class LiveTemplateClient {
     // the row's key, so a row's controls rarely share one. The main
     // morph counts again after them.
     let controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
-    const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
+    const emptyMovedFiles = rememberRows(element, this.nodeKeys, this.keepsFiles, (input) => this.uploadHandler.inputEmptied(input));
     const guardAnswers = new Map<Node, boolean>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
@@ -2630,6 +2682,11 @@ export class LiveTemplateClient {
           fromEl.getAttribute("value") === toEl.getAttribute("value")
         ) {
           toEl.value = fromEl.value;
+        }
+
+        // morphdom copies the value of toEl, and "" empties a file input.
+        if (this.keepsFiles && fromEl.type === "file" && toEl.type === "file") {
+          Object.defineProperty(toEl, "value", { value: fromEl.value });
         }
 
         if (fromEl.isEqualNode(toEl)) return false;

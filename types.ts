@@ -87,6 +87,13 @@ export interface UpdateResponse {
   answers?: number;
   /** Fields and elements that show the value of the server again (ctx.ResetField): names and ids. */
   reset?: string[];
+  /** Only the state of the uploads changed, so each file input is for the same record as before. */
+  uploads?: boolean;
+  /**
+   * Only in an answer over HTTP: core made an answer with a higher number after this one.
+   * Its data can still be older, see OpenActions.answer. An older core sends none.
+   */
+  order?: number;
 }
 
 import type { Logger, LogLevel } from "./utils/logger";
