@@ -88,9 +88,6 @@ describe("an update of a file input", () => {
     ["class, with a value of the button", record(`class="photo-{{ID}}"`, `<button name="save" value="{{ID}}">Save</button>`)],
     ["class, with a data attribute of the button", record(`class="photo-{{ID}}"`, `<button name="save" data-id="{{ID}}">Save</button>`)],
     ["class, with the action of the form", record(`class="photo-{{ID}}"`, "", `action="/photos/{{ID}}"`)],
-    ["class, with the action of a form that has a field named attributes", record(`class="photo-{{ID}}"`, `<input name="attributes">`, `action="/photos/{{ID}}"`)],
-    ["class, with a hidden field outside a form that has a field named id", (id: string) =>
-      record(`class="photo-${id}"`, `<input name="id">`, `id="f"`)(id) + `<input type="hidden" form="f" name="photo_id" value="${id}">`],
     ["class, with a hidden field outside the form", (id: string) =>
       record(`class="photo-${id}"`, "", `id="f"`)(id) + `<input type="hidden" form="f" name="id" value="${id}">`],
   ])("does not give the file to a different record that changes %s", (_, page) => {

@@ -1791,11 +1791,13 @@ describe("EventDelegator", () => {
         submit();
         expect(context.sendHTTPMultipart).not.toHaveBeenCalled();
         expect(context.send).toHaveBeenCalledTimes(1);
-        expect(context.triggerPendingUploads).not.toHaveBeenCalledWith("avatar");
+        expect((context.triggerPendingUploads as jest.Mock).mock.calls.map(([name]) => name)).toEqual(["doc"]);
       });
 
       it("finds them in a form that has a control with the name elements", () => {
         const { context, choose, submit } = submitWithFile(`<input name="elements" />`);
+        // as a browser does, and jsdom does not
+        Object.defineProperty(document.getElementById("f")!, "elements", { value: document.querySelector("[name=elements]") });
         choose("outside-plain");
         submit();
         expect(context.sendHTTPMultipart).toHaveBeenCalledTimes(1);

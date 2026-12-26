@@ -1,4 +1,5 @@
 import morphdom from "morphdom";
+import { parentOf as parentNodeOf } from "../dom/form-methods";
 import type { NodeKeys } from "./node-key";
 
 /**
@@ -164,7 +165,7 @@ function morphOnce(
   let lostPlace = false;
   const kept = new Set<Node>();
   const isKept = (node: Node): boolean => {
-    for (let n: Node | null = node; n && n !== from; n = n.parentNode) {
+    for (let n: Node | null = node; n && n !== from; n = parentNodeOf(n)) {
       if (kept.has(n)) return true;
     }
     return false;

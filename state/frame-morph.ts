@@ -1,3 +1,4 @@
+import { matches } from "../dom/form-methods";
 import { morphByKey } from "../utils/repeated-keys";
 import { keepChoice, unpickDefault } from "../utils/select-choice";
 
@@ -18,8 +19,7 @@ const NEEDS_A_LOOK = "[lvt-guard],input,textarea,select";
 
 function needsALook(n: ChildNode): boolean {
   if (n.nodeType !== Node.ELEMENT_NODE) return false;
-  const el = n as Element;
-  return el.matches(NEEDS_A_LOOK) || within(n, NEEDS_A_LOOK).length > 0;
+  return matches(n as Element, NEEDS_A_LOOK) || within(n, NEEDS_A_LOOK).length > 0;
 }
 
 /**

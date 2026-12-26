@@ -699,8 +699,10 @@ it("a torn down client listens no more", () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-it.each(["matches", "getRootNode", "parentElement", "closest"])("a click works in a form with a field named %s", (name) => {
+// closest() of jsdom reads parentElement, so the e2e tests of lvt have that name
+it.each(["matches", "getRootNode", "closest"])("a click works in a form with a field named %s", (name) => {
   page(`<form name="save"><input name="${name}"><p lvt-on:click="open">Open</p><a href="/other">Other</a><button name="save">Save</button></form>`);
+  Object.defineProperty($("form"), name, { value: $("input") }); // as a browser does, and jsdom does not
   click("p");
   click("a");
   click("[name=save]:not(form)");

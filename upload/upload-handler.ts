@@ -9,7 +9,7 @@
  * - Upload cancellation
  */
 
-import { formElements } from "../dom/form-methods";
+import { formElements, matches } from "../dom/form-methods";
 import { S3Uploader } from "./s3-uploader";
 import type {
   ExternalUploadMeta,
@@ -149,8 +149,7 @@ export class UploadHandler {
         return;
       case "volume":
       default: {
-        // entry.mode is normalized to a concrete mode at ingest (see
-        // handleUploadStartResponse), so the default is just the Volume path.
+        // beginUploads gives each entry a concrete mode, so the default is just the Volume path.
         // Volume stages bytes over the WebSocket chunk transport; with the
         // socket down, fall back to a single multipart POST that the server
         // stages to the field's Dir (#449).
@@ -556,8 +555,8 @@ export class UploadHandler {
       this.fail(entry, error instanceof Error ? error.message : String(error));
     } finally {
       if (entry.abortController) this.pendingUploads.delete(entry.abortController);
-      // Release the DOM reference once the upload is done — the entry may linger
-      // until the cleanup timer fires, and only uploadMultipart ever reads it.
+      // Release the DOM reference once the upload is done: the entry may linger
+      // until the cleanup timer fires.
       entry.sourceInput = undefined;
     }
   }
@@ -677,7 +676,7 @@ export class UploadHandler {
       }
     };
     // querySelectorAll skips the root itself, so match it explicitly.
-    if (root.matches("[data-lvt-upload-preview]")) apply(root);
+    if (matches(root, "[data-lvt-upload-preview]")) apply(root);
     root
       .querySelectorAll<HTMLElement>("[data-lvt-upload-preview]")
       .forEach(apply);

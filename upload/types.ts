@@ -139,7 +139,8 @@ export interface UploadEntry {
   // Unset means the handler's default.
   chunkSize?: number;
   abortController?: AbortController;
-  // The file input that triggered this upload, when known. Proxied uploads use
+  // The file input that triggered this upload, when known. The client takes the
+  // file out of it when the upload ends. Proxied uploads also use
   // its enclosing form to serialize the form's value fields (e.g. a record id)
   // into the multipart POST, so the server can associate the streamed bytes with
   // a record inside OnUpload.

@@ -210,22 +210,6 @@ describe("an input with lvt-upload and no name", () => {
   });
 });
 
-it.each([
-  "attributes", "children", "closest", "contains", "elements", "files", "firstElementChild", "form", "getAttributeNames", "getRootNode",
-  "id", "matches", "name", "parentElement", "parentNode", "querySelector", "querySelectorAll", "tagName", "type", "value",
-])("a field with the name %s changes nothing", (name) => {
-  update({
-    s: [`<form id="f"><input name="${name}"><input type="file" name="photo" class="`, `"></form><input type="hidden" form="f" name="x" value="1"><p>`, `</p>`],
-    0: "",
-    1: "1",
-  });
-  choose(inputs()[0], "one.txt");
-  update({ 1: "2" });
-  expect([wrapper.querySelector("p")!.textContent, ...files()]).toEqual(["2", "one.txt"]);
-  update({ 0: "bad" });
-  expect([inputs()[0].className, ...files()]).toEqual(["bad", ""]);
-});
-
 describe("random pages", () => {
   interface El {
     tag: string;

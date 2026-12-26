@@ -23,6 +23,12 @@ export function parentOf(node: Node): Node | null {
   return parentNode.call(node);
 }
 
+/** The parent element of an element, also of a form with a control named "parentElement". */
+export function parentElementOf(el: Element): Element | null {
+  const parent = parentOf(el);
+  return parent instanceof Element ? parent : null;
+}
+
 /** Like `el.matches`, also for a form with a control named "matches". */
 export const matches = (el: Element, selector: string): boolean => Element.prototype.matches.call(el, selector);
 

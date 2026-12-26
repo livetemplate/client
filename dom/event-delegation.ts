@@ -2,7 +2,7 @@ import { debounce, throttle } from "../utils/rate-limit";
 import { buttonAction, elementPath, isCancelled, listenLast } from "./cancelled";
 import { redactActionData } from "./redact";
 import { holdAttr } from "./client-owned-state";
-import { fileInputs } from "./form-methods";
+import { fileInputs, parentElementOf } from "./form-methods";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
 import type { Logger } from "../utils/logger";
@@ -915,7 +915,7 @@ export class EventDelegator {
                 processElementInteraction(target, trigger);
                 return; // Stop at closest match
               }
-              target = target.parentElement;
+              target = parentElementOf(target);
             }
             // Also check wrapper itself
             if (target === wrapperElement) {

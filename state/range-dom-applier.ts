@@ -1,3 +1,4 @@
+import { parentElementOf } from "../dom/form-methods";
 import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
@@ -170,7 +171,7 @@ export class RangeDomApplier {
         return no("y7", "lvt-ignore or lvt-guard ancestor");
       }
       if (cur === wrapper) break;
-      cur = cur.parentElement;
+      cur = parentElementOf(cur);
     }
 
     range.onPage = onPage;
@@ -452,8 +453,8 @@ export class RangeDomApplier {
         if (frame && frame.live !== live) return undefined;
         if (!frame) frames.set(to, { live, rows: new Map() });
         if (atTop) break;
-        live = live.parentElement;
-        to = to.parentElement;
+        live = parentElementOf(live);
+        to = parentElementOf(to);
       }
       const frame = frames.get(placeholder.parentElement!)!;
       if (rows.length > 0) {
