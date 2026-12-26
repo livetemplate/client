@@ -778,7 +778,7 @@ export class LiveTemplateClient {
     this.record = record;
     let rules: UpdateRules;
     try {
-      rules = this.updateNow(element, update.tree);
+      rules = this.updateInTurn(element, update.tree);
     } finally {
       this.record = undefined;
     }
@@ -854,7 +854,7 @@ export class LiveTemplateClient {
       const { meta, message } = reply;
       if (!message || !meta || meta.success || (reply.used && reply !== newest)) continue;
       const parts = errorParts(message.update.tree, this.getTreeState(), Object.values(meta.errors ?? {}));
-      if (parts && !this.updateNow(element, parts).ok) {
+      if (parts && !this.updateInTurn(element, parts).ok) {
         this.repair.took(false, { submission: 0 });
         return;
       }
@@ -2151,6 +2151,11 @@ export class LiveTemplateClient {
     let rules: UpdateRules = { ok: true, y: [], z: [] };
     this.turns.take(() => (rules = this.updateNow(element, update, meta)));
     return rules;
+  }
+
+  /** A page can replace `updateDOM`, so the messages of the server go through it too. */
+  private updateInTurn(element: Element, update: TreeNode): UpdateRules {
+    return this.turns.asPart(() => this.updateDOM(element, update));
   }
 
   private updateNow(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {

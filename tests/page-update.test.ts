@@ -68,6 +68,24 @@ describe("an update that comes while another one changes the page", () => {
     expect(seen).toEqual(["first b", "second c", "third d"]);
   });
 
+  it("goes through an updateDOM that the page put in the client", () => {
+    const { updateDOM } = client;
+    const results: string[] = [];
+    client.updateDOM = function (...args: any[]) {
+      const rules = updateDOM.apply(this, args);
+      results.push(`${ruleOf(rules)} ${find("p").textContent}`);
+      return rules;
+    };
+    const message = (tree: any) => client.receive(JSON.stringify({ tree }));
+    message(first);
+    atRemoval(() => {
+      message({ 1: "c" });
+      message({ 1: "d" });
+    });
+    message({ 0: "", 1: "b" });
+    expect(results).toEqual(["z3 a", "z3 b", "z3 c", "z3 d"]);
+  });
+
   it("comes before an update that an event of that one starts later", () => {
     client.updateDOM(wrapper, first);
     atRemoval(() => client.updateDOM(wrapper, { 1: "from the change" }));

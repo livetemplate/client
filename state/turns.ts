@@ -13,11 +13,13 @@ export class Turns {
   private readonly waiting: (() => void)[] = [];
   private changing = false;
   private running = false;
+  /** The next update is a part of the one that runs. */
+  private isPart = false;
 
   constructor(private readonly logger: Logger) {}
 
   take(work: () => void): void {
-    if (this.running && !this.changing && this.waiting.length === 0) return work();
+    if (this.running && !this.changing && (this.isPart || this.waiting.length === 0)) return work();
     this.waiting.push(work);
     // With others before it, a run comes that has all of them.
     if (!this.running && this.waiting.length === 1) this.run();
@@ -26,10 +28,21 @@ export class Turns {
   /** The part of an update that must be alone. */
   change<T>(work: () => T): T {
     this.changing = true;
+    this.isPart = false;
     try {
       return work();
     } finally {
       this.changing = false;
+    }
+  }
+
+  /** An update in work does not wait for the updates after the one that runs. */
+  asPart<T>(work: () => T): T {
+    this.isPart = true;
+    try {
+      return work();
+    } finally {
+      this.isPart = false;
     }
   }
 
