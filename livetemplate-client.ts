@@ -195,7 +195,14 @@ export class LiveTemplateClient {
   private changes: Changes | undefined;
   private readonly focus = new FocusKeeper();
   /** What the user made in the page, and the rule for it. */
-  private readonly user = new UserState(() => this.actions.newest, (el) => this.changeAutoWirer.forget(el));
+  private readonly user = new UserState({
+    newest: () => this.actions.newest,
+    wrote: (el) => {
+      this.changeAutoWirer.forget(el);
+      if (el instanceof HTMLInputElement && el.type === "file") this.uploadHandler.inputEmptied(el);
+    },
+    unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
+  });
   private readonly fields = new UserFields(this.user);
   /** The next first tree is of a new connection. */
   private awaitsFirstTree = false;
@@ -2243,7 +2250,7 @@ export class LiveTemplateClient {
     const rules: UpdateRules = { ok: true, y: [], z: [] };
     const cause = this.cause ?? { from: "push" };
     this.cause = undefined;
-    this.user.start(element);
+    this.user.start(element, cause);
     let changed: boolean;
     try {
       changed = this.turns.change(() => this.changePage(element, update, rules));

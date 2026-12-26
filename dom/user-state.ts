@@ -4,7 +4,8 @@ import type { FieldRule } from "../state/patch";
 import { sentValue } from "../state/sent-value";
 import * as rule from "../state/user-edits";
 import { holdAttributes } from "../state/update-record";
-import { findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
+import { findAll, findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
+import { OpenState } from "./open-state";
 import {
   choiceOf, groupOf, isInGroup, kindOf, serverValue, setAttributes, shownValue, showValue,
   type Choice, type Control, type ControlElement, type Kind,
@@ -33,6 +34,16 @@ interface Kept extends Control {
 
 const CHOICES = new Set<Kind>(["radio", "one", "many"]);
 
+/** What the client does for the fields. */
+export interface FieldHost {
+  /** The number of the last action that started. */
+  newest(): number;
+  /** The value of the server replaced what the element showed. */
+  wrote(el: Element): void;
+  /** ctx.ResetField has a name that is not in the page. */
+  unknownName(name: string): void;
+}
+
 /** The events of a field that send the value of the field itself. */
 const OWN_EVENTS = new Set(["input", "change", "search"]);
 
@@ -53,26 +64,29 @@ export class UserState implements FieldRule {
   /** The saves without an answer. A field gets its record later, if the user did not change it yet. */
   private readonly saves = new Map<number, { data: Readonly<Record<string, unknown>>; element?: Element }>();
 
-  /**
-   * newest: the number of the last action that started. wrote: the value of the server
-   * replaced what the element showed.
-   */
-  constructor(
-    private readonly newest: () => number,
-    private readonly wrote: (el: Element) => void = () => {}
-  ) {}
+  /** The files that the user chose, by the last action that started before. */
+  private readonly chosen = new WeakMap<Element, number>();
+  private readonly open = new OpenState();
+  /** No first tree came yet. The user can be faster than the script of the page. */
+  private isNew = true;
+  private isFirst = false;
+
+  constructor(private readonly host: FieldHost) {}
 
   attach(wrapper: Element): void {
     if (wrapper === this.wrapper) return;
     this.detach();
     this.wrapper = wrapper;
     for (const [type, listener] of this.listeners) document.addEventListener(type, listener, true);
+    this.open.attach(wrapper);
+    this.isNew = true;
     if (canHaveEdits()) this.findEdits(wrapper);
     this.enter(document.activeElement);
   }
 
   detach(): void {
     for (const [type, listener] of this.listeners) document.removeEventListener(type, listener, true);
+    this.open.detach();
     this.wrapper = null;
     this.current = undefined;
     this.kept.clear();
@@ -81,9 +95,11 @@ export class UserState implements FieldRule {
   }
 
   /** Before an update of what is in `root`. */
-  start(root: Element): void {
+  start(root: Element, cause: Cause): void {
     if (!this.wrapper) this.attach(root); // a page can call updateDOM without a connection
     this.changing = true;
+    this.isFirst = this.isNew && cause.from === "connect";
+    this.open.start();
     this.look();
     for (const k of this.records) if (CHOICES.has(k.kind)) k.choice = choiceOf(k);
   }
@@ -91,6 +107,8 @@ export class UserState implements FieldRule {
   /** The update is over. `cause` is missing if it failed, and then the next one decides. */
   end(cause?: Cause): void {
     this.changing = false;
+    this.open.end();
+    if (cause) this.isNew = false;
     const { activeElement, body } = document;
     if (activeElement !== body) this.enter(activeElement);
     else if (this.current) this.leave(this.current);
@@ -101,6 +119,10 @@ export class UserState implements FieldRule {
   update(live: Element, to: Element, write: () => void): boolean {
     const el = live as ControlElement;
     const kind = kindOf(live);
+    if (!kind && !(live instanceof HTMLInputElement)) {
+      this.open.update(live, to, write, this.isFirst);
+      return true;
+    }
     if (this.records.size && (kind === "radio" || kindOf(to) === "radio") && !isEqual(live, to)) this.sawRadio(getAttribute(live, "name"), getAttribute(to, "name"));
     if (!kind || kindOf(to) !== kind) {
       this.becomes(el, kind, write);
@@ -151,7 +173,7 @@ export class UserState implements FieldRule {
 
   /** The rule looks at each field. The page has the new attributes. */
   decide({ from, ended, held, reset, unseen }: Cause): void {
-    const again = new Set(this.named(reset));
+    const again = new Set(reset?.length ? this.named(reset, from) : undefined);
     for (const k of unseen ? again : this.records) {
       if (k.group && !this.findGroup(k)) continue;
       const { waiting, part, shown } = k.field;
@@ -220,6 +242,7 @@ export class UserState implements FieldRule {
   /** The user changed the field after action n started, or composes a character in it now. */
   isNewer(el: Element, n: number): boolean {
     this.look();
+    if ((this.chosen.get(el) ?? -1) >= n) return true;
     const field = this.kept.get(el)?.field;
     return !!field && (!!field.waiting || (!!field.edit && !field.edit.made && field.edit.after >= n));
   }
@@ -235,7 +258,7 @@ export class UserState implements FieldRule {
   ]);
 
   private edited(e: Event): void {
-    this.on(e, (k) => rule.userEdits(k.field, shownValue(k), this.newest(), isPart(k.el)));
+    this.on(e, (k) => rule.userEdits(k.field, shownValue(k), this.host.newest(), isPart(k.el)));
   }
 
   /** The browser sends no input event for a part of a date. */
@@ -251,6 +274,7 @@ export class UserState implements FieldRule {
 
   private on({ target }: Event, decide: (k: Kept) => rule.Decision): void {
     const kind = target instanceof Element && this.wrapper?.contains(target) ? kindOf(target) : undefined;
+    if (kind === "file") this.chosen.set(target as Element, this.host.newest());
     if (!kind || kind === "file") return;
     const k = this.kept.get(target as Element) ?? this.keep(target as ControlElement, kind);
     this.carryOut(k, decide(k));
@@ -331,7 +355,7 @@ export class UserState implements FieldRule {
 
   private lookAt(k: Kept): void {
     const { field } = rule.pageShows(k.field, shownValue(k));
-    this.carryOut(k, rule.lookAtPart(field, isPart(k.el), this.newest()));
+    this.carryOut(k, rule.lookAtPart(field, isPart(k.el), this.host.newest()));
   }
 
   private carryOut(k: Kept, { field, write, hold }: rule.Decision): void {
@@ -345,7 +369,7 @@ export class UserState implements FieldRule {
     if (write !== undefined) {
       if (k.kind === "tick") tick(k.el as HTMLInputElement, write as boolean);
       else showValue(k, write);
-      for (const el of k.group ?? [k.el]) this.wrote(el);
+      for (const el of k.group ?? [k.el]) this.host.wrote(el);
     }
     if (rule.isIdle(field)) this.drop(k);
   }
@@ -358,20 +382,29 @@ export class UserState implements FieldRule {
       if (kind === "text" && el.value === (el as HTMLInputElement).defaultValue && !isPart(el)) continue;
       if (kind === "radio" && (el as HTMLInputElement).checked === (el as HTMLInputElement).defaultChecked) continue;
       const k = this.keep(el, kind);
-      this.carryOut(k, rule.userEdits(k.field, shownValue(k), this.newest(), isPart(el)));
+      this.carryOut(k, rule.userEdits(k.field, shownValue(k), this.host.newest(), isPart(el)));
     }
   }
 
-  /** The fields with a name of ctx.ResetField. They show what they show now, also without an edit. */
-  private *named(names: readonly string[] = []): Iterable<Kept> {
-    const wanted = new Set(names.filter(Boolean));
-    if (!wanted.size) return;
-    for (const el of this.wrapper?.querySelectorAll("[id],[name]") ?? []) {
-      if (!wanted.has(el.id) && !wanted.has(getAttribute(el, "name")!)) continue;
+  /**
+   * The fields with a name of ctx.ResetField. They show what they show now, also without an
+   * edit. A <details>, a dialog and a popover go back at once.
+   */
+  private *named(names: readonly string[], from: rule.Update["from"]): Iterable<Kept> {
+    const unknown = new Set(names.filter(Boolean));
+    const wanted = new Set(unknown);
+    this.open.start();
+    for (const el of wanted.size && this.wrapper ? findAll(this.wrapper, "[id],[name]") : []) {
+      const found = [getAttribute(el, "id")!, getAttribute(el, "name")!].filter((name) => wanted.has(name));
+      if (!found.length) continue;
       const kind = kindOf(el);
-      if (!kind) continue;
-      yield this.kept.get(el) ?? this.keepAsShown(el as ControlElement, kind);
+      if (!kind && !this.open.reset(el)) continue;
+      found.forEach((name) => unknown.delete(name));
+      const isLater = kind === "file" && typeof from === "object" && this.isNewer(el, from.n);
+      if (kind && !isLater) yield this.kept.get(el) ?? this.keepAsShown(el as ControlElement, kind);
     }
+    this.open.end();
+    unknown.forEach((name) => this.host.unknownName(name));
   }
 }
 

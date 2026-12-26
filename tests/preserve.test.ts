@@ -61,7 +61,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
   });
 
   it("does not preserve elements without lvt-ignore (control)", () => {
-    // Same shape, no lvt-ignore. Verify the open state IS clobbered
+    // Same shape, no lvt-ignore. Verify that a class of a script goes
     // here — confirming the preservation guarantee in the test above
     // is actually doing work and not just always passing.
     const initialTree = {
@@ -74,8 +74,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, initialTree);
 
     const details = wrapper.querySelector("details") as HTMLDetailsElement;
-    details.setAttribute("open", "");
-    expect(details.open).toBe(true);
+    details.classList.add("mine");
 
     const updateTree = { 0: "one two three" };
     client.updateDOM(wrapper, updateTree);
@@ -83,8 +82,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const detailsAfter = wrapper.querySelector(
       "details"
     ) as HTMLDetailsElement;
-    // Without lvt-ignore, morphdom diff removes the user's open attr.
-    expect(detailsAfter.open).toBe(false);
+    expect(detailsAfter.className).toBe("picker");
   });
 
   it("lvt-ignore-attrs keeps own attributes but still diffs children", () => {
@@ -726,25 +724,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const after = wrapper.querySelector("details") as HTMLDetailsElement;
     expect(after.open).toBe(true); // stays open
     expect(wrapper.querySelector("a.file")!.className).toBe("file selected");
-  });
-
-  it("bare <details> (no lvt-ignore-attrs) keeps default server-wins behaviour", () => {
-    // Control: without the opt-in, the user's open state is clobbered by the
-    // server's HTML, matching the documented default.
-    const initialTree = {
-      s: [`<details data-key="d4"><summary>src</summary>`, `</details>`],
-      0: `<a class="file" data-key="f4">c.go</a>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const details = wrapper.querySelector("details") as HTMLDetailsElement;
-    details.setAttribute("open", "");
-    expect(details.open).toBe(true);
-
-    client.updateDOM(wrapper, { 0: `<a class="file x" data-key="f4">c.go</a>` });
-
-    const after = wrapper.querySelector("details") as HTMLDetailsElement;
-    expect(after.open).toBe(false); // clobbered — server wins
   });
 
   it("preserves the element's children as well", () => {

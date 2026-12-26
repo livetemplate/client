@@ -1,3 +1,4 @@
+import { openPopovers } from "./helpers/open-popovers";
 import "./helpers/frozen-merge";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { KeptRenderer } from "./helpers/kept-renderer";
@@ -602,19 +603,17 @@ describe("rows that need care", () => {
     expect(y.isConnected).toBe(true);
   });
 
-  it("leaves what is beside the rows alone in an open popover", () => {
+  it("changes what is beside the rows in an open popover", () => {
     const page = open({
       s: ["<div popover>", "", "</div>"],
       "0": { s: ["<em>one</em>"] },
       "1": range("a"),
     });
     const pop = page.wrapper.firstElementChild!;
-    const matches = pop.matches.bind(pop);
-    (pop as any).matches = (s: string) => s.includes("popover-open") || matches(s);
-    expect(() =>
-      page.update({ "0": { s: ["<b>two</b>"] }, "1": append("b") })
-    ).toThrow(); // shown when the popover closes
-    expect(pop.textContent).toBe("oneab");
+    openPopovers.add(pop);
+    page.update({ "0": { s: ["<b>two</b>"] }, "1": append("b") });
+    expect(page.wrapper.firstElementChild).toBe(pop);
+    expect(pop.textContent).toBe("twoab");
   });
 
   it("does not put a row in a list that now shows something else", () => {
