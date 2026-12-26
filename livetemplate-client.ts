@@ -572,10 +572,10 @@ export class LiveTemplateClient {
         this.startHeartbeat();
       },
       onDisconnected: () => {
+        this.ws = null;
         this.repair.closed();
         this.actions.socketClosed();
         this.uploadHandler.connectionLost();
-        this.ws = null;
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
         this.wrapperElement?.dispatchEvent(new Event("lvt:disconnected"));
@@ -891,9 +891,12 @@ export class LiveTemplateClient {
 
   /** Hears of the end of each action, one time, the oldest first. */
   private actionEnded(end: ActionEnd): void {
-    const { result, over, submission } = end;
+    const { result, over, submission, action, automatic, element } = end;
     this.user.saveEnds(end);
-    if (result === "lost" && over === "socket") this.formLifecycleManager.release(submission);
+    if (result !== "lost" || over !== "socket") return;
+    this.formLifecycleManager.release(submission);
+    // Without a socket, a later message cannot be the reason that it has no answer.
+    if (!this.ws && automatic && action === "change" && element) this.changeAutoWirer.sendAgain(element as HTMLElement);
   }
 
   /** Puts the errors of the answers back that the full page over HTTP does not have. */
@@ -1549,6 +1552,7 @@ export class LiveTemplateClient {
     if (over !== "request" && NO_NUMBER.has(action!)) return;
     if (over === "request" && sent.submission !== undefined) this.formLifecycleManager.waitForRequest(sent.submission);
     const { from, ...known } = sent;
+    if (known.automatic) known.element ??= from?.element;
     this.actions.sent({ ...known, over, action, data: { ...data } });
     if (sent.n <= this.lastNoted) return; // it waited in the queue
     this.lastNoted = sent.n;
@@ -2205,7 +2209,8 @@ export class LiveTemplateClient {
   /**
    * Update a live DOM element with new tree data
    * @param element - DOM element containing the LiveTemplate content (the wrapper div)
-   * @param update - Tree update object from LiveTemplate server
+   * @param update - Tree update object from LiveTemplate server. The client keeps parts of
+   * it, so do not change it after the call.
    * @param meta - Optional metadata about the update (action, success, errors)
    * @returns The rules that decided how the page changes, and ok. When ok is false, the
    * page is wrong: ask the server for the full tree, and call this again with it and

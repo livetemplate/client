@@ -38,6 +38,8 @@ export class ChangeAutoWirer {
   private elementCleanups: Map<Element, () => void> = new Map();
   /** The fields whose save waits for a pause in the typing. */
   private readonly waiting = new Map<HTMLElement, { name: string; timer: number; send: () => void; isDue?: boolean }>();
+  /** The last save of each field. */
+  private readonly saves = new WeakMap<Element, { name: string; send: () => void; isRepeated?: boolean }>();
 
   constructor(
     private readonly context: ChangeAutoWirerContext,
@@ -121,6 +123,18 @@ export class ChangeAutoWirer {
       this.waiting.delete(el);
       if (!isInAction) send();
     }
+  }
+
+  /**
+   * The socket closed before the answer to the save of this field came. The text of the
+   * field goes out again after the first tree. It does so only one time, because the server
+   * can have closed the socket for this message.
+   */
+  sendAgain(el: HTMLElement): void {
+    const save = this.saves.get(el);
+    if (!save || save.isRepeated || this.waiting.has(el)) return;
+    save.isRepeated = true;
+    this.waiting.set(el, { ...save, timer: 0, isDue: true });
   }
 
   /** The field shows the value of the server now, so there is nothing to save. */
@@ -297,6 +311,7 @@ export class ChangeAutoWirer {
       }, wait);
       this.waiting.delete(element); // the last change goes out last
       this.waiting.set(element, { name: fieldName, timer, send: sendChange });
+      this.saves.set(element, { name: fieldName, send: sendChange });
     };
 
     // Discrete events (checkbox toggle, select change) use 'change';

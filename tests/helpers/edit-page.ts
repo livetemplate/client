@@ -34,6 +34,7 @@ export class ClientPage implements EditPage {
   private min = 2000;
   private messages = 0;
   private fails = false;
+  private again: string[] = [];
   private readonly parts = new Map<string, { text: string; attributes: string }>();
 
   private constructor(first: Values, private readonly html: string[]) {
@@ -201,8 +202,16 @@ export class ClientPage implements EditPage {
       reset: reset.length ? reset : undefined,
     };
     this.fails = fails;
+    const socket = mockSockets[mockSockets.length - 1];
+    const { length } = socket.sent;
     this.client.receive(JSON.stringify(message));
     this.fails = false;
+    const out = socket.sent.slice(length).map((m: string) => JSON.parse(m));
+    this.again = out.filter((m: any) => m.action === "change").flatMap((m: any) => Object.keys(m.data));
+  }
+
+  sentAgain(): string[] {
+    return this.again.splice(0);
   }
 
   shows(name: string): { value: Value; part: string } {

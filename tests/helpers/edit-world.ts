@@ -87,6 +87,7 @@ interface Sent {
   t: number;
   fields: Values;
   box?: string;
+  does: Does;
   ended?: { result: ActionResult; t: number };
   /** Set if the server accepted it: what it then had. */
   stored?: { values: Values; t: number };
@@ -135,6 +136,8 @@ export interface EditPage {
   close(): void;
   connect(): void;
   receive(answer: Answer, fails: boolean): void;
+  /** The fields whose lost save the client sent again by itself after the last message. */
+  sentAgain(): string[];
   /** The time after the last letter is over, but the date is typed only in part. */
   timeIsOver(name: string): void;
   shows(name: string): { value: Value; part: string };
@@ -366,7 +369,11 @@ export class EditWorld {
       ? this.held.flatMap(({ from, result }) => (typeof from === "number" && result ? { n: from, result } : []))
       : [];
     this.o.page?.receive(a, fails && !isWhole && !this.asksFull);
-    if (this.o.page) return this.received1(a, isWhole, fails);
+    if (this.o.page) {
+      this.received1(a, isWhole, fails);
+      for (const name of this.o.page.sentAgain()) this.sendsAgain(name);
+      return;
+    }
     if (this.asksFull && !isWhole) {
       this.held.push(a);
     } else if (!isWhole && (fails || (this.o.http && a.seq < this.applied))) {
@@ -464,6 +471,24 @@ export class EditWorld {
 
   private act(by: Sent["by"], names: string[], does: Does, box?: string): number {
     if (this.o.page) this.connect(); // without a socket, the client uses HTTP
+    const n = this.notes(by, names, does, box);
+    if (this.o.page && this.o.page.act(by, names, box) !== n) this.fault("the client counts in a different way");
+    for (const name of names) {
+      const { [name]: field } = this.fields;
+      const { action, fields } = this.sent.get(n)!;
+      this.decided(name, () => rule.saveStarts(field, action, fields[name], box === name), { at: "event" });
+    }
+    return n;
+  }
+
+  private sendsAgain(name: string): void {
+    const lost = this.saves(name).filter(({ by }) => by === "automatic").pop();
+    if (lost?.ended?.result !== "lost") this.fault(`the client saves ${name} again, but no save of it is lost`);
+    this.notes("automatic", [name], lost.does);
+  }
+
+  /** An action goes out, with what the page shows now. Returns its number. */
+  private notes(by: Sent["by"], names: string[], does: Does, box?: string): number {
     const action: Action = { n: ++this.last, automatic: by === "automatic" };
     const fields: Values = {};
     for (const name of names) {
@@ -471,12 +496,7 @@ export class EditWorld {
       fields[name] = Array.isArray(v) && this.o.onlyLastChoice ? sentOf(v, by === "automatic" && !!this.o.page) : v;
     }
     this.say(`action ${action.n} (${by}${box ? " on a box" : ""}) ${JSON.stringify(fields)}`);
-    this.sent.set(action.n, { action, by, t: ++this.t, fields, box, told: new Set() });
-    if (this.o.page && this.o.page.act(by, names, box) !== action.n) this.fault("the client counts in a different way");
-    for (const name of names) {
-      const { [name]: field } = this.fields;
-      this.decided(name, () => rule.saveStarts(field, action, fields[name], box === name), { at: "event" });
-    }
+    this.sent.set(action.n, { action, by, t: ++this.t, fields, box, does, told: new Set() });
     const m = { seq: ++this.seq, n: action.n, fields, does };
     (this.connected ? this.toServer : this.queue).push(m);
     return action.n;

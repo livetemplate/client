@@ -241,6 +241,20 @@ describe("a save that waits for a pause in the typing", () => {
     expect(sent().map(([action]) => action)).toEqual(["change", "search"]);
   });
 
+  it("goes out again, but only one time, if the socket closes before its answer", () => {
+    wait("note", "mine");
+    page.act("automatic", ["note"]);
+    const again = () => {
+      page.close();
+      page.connect();
+      page.receive({ from: "connect", t: ++t, seq: 0, values: { ...FIRST }, reset: [] }, false);
+      return sent().map(([, data]) => data.note);
+    };
+    expect(again()).toEqual(["mine", "mine"]);
+    expect(shows("note")).toBe("mine");
+    expect(again()).toEqual(["mine", "mine"]);
+  });
+
   it("has no text of a date that is typed only in part", () => {
     wait("day", "2020-10-10");
     user("day", "", "1");
