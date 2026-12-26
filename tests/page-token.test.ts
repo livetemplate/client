@@ -44,6 +44,9 @@ describe("PageToken", () => {
     expect(token(ID).headers(`${location.origin}/a`)).toEqual({ "X-Lvt-Page": ID });
     expect(token(ID).headers("https://api.example/a", 3)).toEqual({});
     expect(token(null).headers("/a", 3)).toEqual({});
+    expect(token(ID).dialogHeader("/a")).toEqual({ "X-Lvt-Dialog": "1" });
+    expect(token(ID).dialogHeader("https://api.example/a")).toEqual({});
+    expect(token(null).dialogHeader("/a")).toEqual({}); // core v0.39.12
   });
 });
 
@@ -248,6 +251,26 @@ describe("the page of a client", () => {
     it("says its number and the page", () => {
       submit();
       expect(posts()[0].headers).toEqual({ Accept: "application/json", "X-Lvt-Page": ID, "X-Lvt-N": "1" });
+    });
+
+    it("says if its button only closes a dialog, and the console names one without a method", async () => {
+      const warn = jest.spyOn(client.logger, "warn");
+      wrapper.querySelector("p")!.insertAdjacentHTML("afterend", `<dialog><form method="dialog"><input type="file" name="doc"><button name="cancel"></button></form></dialog>`);
+      const dialog = wrapper.querySelector("dialog")!;
+      Object.assign(dialog, { open: true, close: () => (dialog.open = false) }); // jsdom has no close
+      Object.defineProperty(dialog.querySelector("input")!, "files", { value: [new File(["x"], "x.txt")] });
+      dialog.querySelector("button")!.click();
+      expect(posts()[0].headers).toMatchObject({ "X-Lvt-Dialog": "1", "X-Lvt-N": "1" });
+
+      const reply = { tree: {}, answers: 1, meta: { success: true, errors: {}, action: "cancel" } };
+      receive({ ...reply, meta: { ...reply.meta, noMethod: true } });
+      expect(dialog.open).toBe(false);
+      expect(events).toEqual(["lvt:success"]);
+      expect(warn.mock.calls).toEqual([[expect.stringContaining('"cancel"')]]);
+
+      client.send({ action: "cancel", data: {} });
+      receive({ ...reply, answers: 2 });
+      expect(warn).toHaveBeenCalledTimes(1);
     });
 
     it("ends with the update that comes before the 204", async () => {

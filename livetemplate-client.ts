@@ -527,8 +527,9 @@ export class LiveTemplateClient {
           form: HTMLFormElement,
           action: string,
           formData: FormData,
-          submission?: number
-        ) => this.sendHTTPMultipart(form, action, formData, submission),
+          submission?: number,
+          dialog?: boolean
+        ) => this.sendHTTPMultipart(form, action, formData, submission, dialog),
         setActiveSubmission: (
           form: HTMLFormElement | null,
           button: HTMLButtonElement | null,
@@ -895,6 +896,9 @@ export class LiveTemplateClient {
   private useReplies(replies: Reply[]): void {
     for (const { meta, answers, submission, used } of replies) {
       if (!meta || used) continue;
+      if (meta.noMethod) {
+        this.logger.warn(`No method has the name of the button "${meta.action}". It only closes its dialog.`);
+      }
       if (answers !== undefined) {
         this.uploadEnds.get(answers)?.(meta);
         this.actions.end(answers, meta.success ? "accepted" : "refused");
@@ -1833,12 +1837,14 @@ export class LiveTemplateClient {
    * disabled fieldsets exclude all child fields. The caller is also
    * responsible for setting the "lvt-action" entry; this method will
    * not mutate the passed FormData. Redacted fields are replaced in a copy.
+   * dialog says that the action is the name of a button that only closes a dialog.
    */
   sendHTTPMultipart(
     form: HTMLFormElement,
     action: string,
     formData: FormData,
-    submission?: number
+    submission?: number,
+    dialog?: boolean
   ): void {
     this.repair.userActs();
     // No Content-Type: the browser sets it, with the multipart boundary.
@@ -1847,7 +1853,7 @@ export class LiveTemplateClient {
       const body = redactFormData(formData, form);
       this.startWaiting("request", sent, action, fieldsOf(body));
       return body;
-    });
+    }, dialog ? this.pageToken.dialogHeader(this.getLiveUrl()) : {});
   }
 
   /**

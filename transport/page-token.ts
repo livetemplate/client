@@ -3,6 +3,8 @@ const PARAM = "lvt-page";
 const HEADER = "X-Lvt-Page";
 /** The number of the action. It says that the client has a WebSocket for the answer. */
 const NUMBER_HEADER = "X-Lvt-N";
+/** For a form with a file: the same as `dialog` in a message. */
+const DIALOG_HEADER = "X-Lvt-Dialog";
 /** In the status 204, if the action worked. */
 const DONE_HEADER = "X-Lvt-Done";
 
@@ -45,8 +47,16 @@ export class PageToken {
    * come on the WebSocket.
    */
   headers(address: string, n?: number): Record<string, string> {
-    if (!this.text || new URL(address, location.href).origin !== location.origin) return {};
+    if (!this.canSendTo(address)) return {};
     return { [HEADER]: this.text, ...(n !== undefined && { [NUMBER_HEADER]: String(n) }) };
+  }
+
+  dialogHeader(address: string): Record<string, string> {
+    return this.canSendTo(address) ? { [DIALOG_HEADER]: "1" } : {};
+  }
+
+  private canSendTo(address: string): boolean {
+    return this.text !== "" && new URL(address, location.href).origin === location.origin;
   }
 }
 

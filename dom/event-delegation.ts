@@ -151,7 +151,8 @@ export interface EventDelegationContext {
     form: HTMLFormElement,
     action: string,
     formData: FormData,
-    submission?: number
+    submission?: number,
+    dialog?: boolean
   ): void;
   setActiveSubmission(
     form: HTMLFormElement | null,
@@ -274,6 +275,7 @@ export class EventDelegator {
           let action = element.getAttribute(attrName);
           let actionElement = element;
           let isOrphanButton = false;
+          let isDialogButton = false;
 
           // Orphan button detection (Tier 1: formless standalone buttons).
           // A <button name="action"> outside any form triggers the named action directly.
@@ -306,6 +308,10 @@ export class EventDelegator {
               } else {
                 if (submitter instanceof HTMLButtonElement && submitter.name) {
                   action = submitter.name;
+                  // The browser never sends such a form, so core gives no error if the
+                  // button has no method.
+                  const method = submitter.getAttribute("formmethod") ?? element.getAttribute("method");
+                  isDialogButton = method?.toLowerCase() === "dialog";
                 } else if (element.getAttribute("name")) {
                   action = element.getAttribute("name")!;
                 } else {
@@ -473,6 +479,8 @@ export class EventDelegator {
                 }
               }
 
+              if (isDialogButton) message.dialog = true;
+
               if (isOrphanButton) {
                 this.extractButtonData(actionElement as HTMLButtonElement, message.data);
               }
@@ -606,7 +614,8 @@ export class EventDelegator {
                   targetElement as HTMLFormElement,
                   action,
                   tier1FormData,
-                  submission
+                  submission,
+                  isDialogButton
                 );
                 return;
               }

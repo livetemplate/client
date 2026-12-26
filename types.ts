@@ -57,6 +57,8 @@ export interface ResponseMetadata {
   success: boolean;
   errors: { [key: string]: string };
   action?: string;
+  /** The action is the name of a button in a <form method="dialog">, and no method has it. */
+  noMethod?: boolean;
   capabilities?: string[];
   /** Every lvt-* attribute name the template uses, authored spelling (initial render only). */
   attributes?: string[];

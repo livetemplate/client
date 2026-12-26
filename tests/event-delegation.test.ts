@@ -1748,6 +1748,35 @@ describe("EventDelegator", () => {
       expect((formData as FormData).get("lvt-submitter")).toBe("save");
     });
 
+    // Core gives no error for such a button if it has no method.
+    describe("a button of a form that the browser does not send", () => {
+      it.each([
+        ["in the form", true, `<dialog><form method="dialog"><button name="cancel">x</button></form></dialog>`],
+        ["in capitals", true, `<dialog><form method="DIALOG"><button name="cancel">x</button></form></dialog>`],
+        ["outside with form=", true, `<dialog><form method="dialog" id="f"></form></dialog><button name="cancel" form="f">x</button>`],
+        ["in a dialog in a dialog", true, `<dialog><form></form><dialog><form method="dialog"><button name="cancel">x</button></form></dialog></dialog>`],
+        ["without a dialog", true, `<form method="dialog"><button name="cancel">x</button></form>`],
+        ["with formmethod=dialog", true, `<dialog><form method="post"><button name="cancel" formmethod="dialog">x</button></form></dialog>`],
+        ["with a field that has the name method", true, `<form method="dialog"><input name="method"><button name="cancel">x</button></form>`],
+        ["with formmethod=post", false, `<dialog><form method="dialog"><button name="cancel" formmethod="post">x</button></form></dialog>`],
+        ["of an ordinary form in a dialog", false, `<dialog><form method="post"><button name="cancel" formnovalidate>x</button></form></dialog>`],
+        ["of an ordinary form with form=", false, `<form id="f"></form><dialog><form method="dialog"><button name="cancel" form="f">x</button></form></dialog>`],
+        ["of a form with lvt-form:action", false, `<form method="dialog" lvt-form:action="cancel"><button name="other">x</button></form>`],
+        ["without a name, in a form with one", false, `<form method="dialog" name="cancel"><button>x</button></form>`],
+      ])("%s: %s", (_, dialog, page) => {
+        const { wrapper, context } = setupForm(page, "wrapper-dialog-button");
+        const button = [...wrapper.querySelectorAll("button")].pop()!;
+        wrapper.querySelectorAll("dialog").forEach((d) => (d.close = () => {})); // jsdom has no close
+        dispatchSubmit(button.form!, button);
+
+        expect(context.send).toHaveBeenCalledTimes(1);
+        const [message] = context.send.mock.calls[0];
+        expect(message.action).toBe("cancel");
+        expect(message.dialog).toBe(dialog || undefined);
+        expect("dialog" in message).toBe(dialog);
+      });
+    });
+
     describe("the file inputs of a form", () => {
       const submitWithFile = (html: string) => {
         const { context } = setupForm(
