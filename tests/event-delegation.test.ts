@@ -1747,6 +1747,62 @@ describe("EventDelegator", () => {
       expect((formData as FormData).get("lvt-action")).toBe("save");
       expect((formData as FormData).get("lvt-submitter")).toBe("save");
     });
+
+    describe("the file inputs of a form", () => {
+      const submitWithFile = (html: string) => {
+        const { context } = setupForm(
+          `<form id="f">${html}<button id="go" name="save">Save</button></form>
+          <form id="other"></form>
+          <input type="file" id="outside-plain" form="f" name="photo" />
+          <input type="file" id="outside-upload" form="f" lvt-upload="doc" />`,
+          "wrapper-file-inputs"
+        );
+        return {
+          context,
+          choose: (id: string) =>
+            Object.defineProperty(document.getElementById(id)!, "files", { value: [new File(["data"], "a.txt")] }),
+          submit: () =>
+            dispatchSubmit(
+              document.getElementById("f") as HTMLFormElement,
+              document.getElementById("go") as HTMLButtonElement
+            ),
+        };
+      };
+
+      it("sends the file of an input outside it with form=", () => {
+        const { context, choose, submit } = submitWithFile("");
+        choose("outside-plain");
+        submit();
+        expect(context.sendHTTPMultipart).toHaveBeenCalledTimes(1);
+      });
+
+      it("starts the upload of an input outside it with form=", () => {
+        const { context, submit } = submitWithFile("");
+        submit();
+        expect((context.triggerPendingUploads as jest.Mock).mock.calls.map(([name, input]) => [name, input.getAttribute("lvt-upload")])).toEqual([["doc", "doc"]]);
+      });
+
+      it("leaves out an input inside it that belongs to a different form", () => {
+        const { context, choose, submit } = submitWithFile(
+          `<input type="file" id="plain" form="other" name="photo" />
+          <input type="file" id="upload" form="other" lvt-upload="avatar" />`
+        );
+        choose("plain");
+        submit();
+        expect(context.sendHTTPMultipart).not.toHaveBeenCalled();
+        expect(context.send).toHaveBeenCalledTimes(1);
+        expect((context.triggerPendingUploads as jest.Mock).mock.calls.map(([name]) => name)).toEqual(["doc"]);
+      });
+
+      it("finds them in a form that has a control with the name elements", () => {
+        const { context, choose, submit } = submitWithFile(`<input name="elements" />`);
+        // as a browser does, and jsdom does not
+        Object.defineProperty(document.getElementById("f")!, "elements", { value: document.querySelector("[name=elements]") });
+        choose("outside-plain");
+        submit();
+        expect(context.sendHTTPMultipart).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });
 

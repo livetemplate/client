@@ -1,3 +1,5 @@
+import { matches } from "./form-methods";
+import { elementPath, isCancelled, listenLast } from "./cancelled";
 import { isHashLinkTarget, activateHashTarget } from "./hash-link";
 
 export interface LinkInterceptorContext {
@@ -26,7 +28,7 @@ export interface LinkInterceptorContext {
  *   new HTML and hands it to handleNavigationResponse, which decides
  *   between same-handler DOM replace and cross-handler reconnect.
  * - External links, target="_blank", download, and lvt-nav:no-intercept
- *   are skipped.
+ *   are skipped, and so is a click with a modifier key.
  *
  * Uses AbortController to cancel in-flight fetches when a new navigation
  * starts (rapid clicks, back/forward during fetch).
@@ -65,14 +67,8 @@ export class LinkInterceptor {
 
     if (!wrapperId) return;
     const listenerKey = `__lvt_link_intercept_${wrapperId}`;
-    const existing = (document as any)[listenerKey];
-    if (existing) {
-      // Explicit capture flag (false) for consistency with
-      // EventDelegator.teardownForWrapper — defaults match but
-      // explicit is clearer.
-      document.removeEventListener("click", existing, false);
-      delete (document as any)[listenerKey];
-    }
+    (document as any)[listenerKey]?.();
+    delete (document as any)[listenerKey];
   }
 
   setup(wrapper: Element): void {
@@ -84,19 +80,18 @@ export class LinkInterceptor {
 
     const wrapperId = wrapper.getAttribute("data-lvt-id");
     const listenerKey = `__lvt_link_intercept_${wrapperId}`;
-    const existing = (document as any)[listenerKey];
-    if (existing) {
-      document.removeEventListener("click", existing);
-    }
+    (document as any)[listenerKey]?.();
 
     const listener = (e: Event) => {
-      const target = (e.target as Element)?.closest("a[href]") as HTMLAnchorElement | null;
+      const currentWrapper = this.context.getWrapperElement();
+      if (!currentWrapper) return;
+
+      const target = elementPath(e, currentWrapper).find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
       if (!target) return;
 
-      const currentWrapper = this.context.getWrapperElement();
-      if (!currentWrapper || !currentWrapper.contains(target)) return;
+      if (isCancelled(e)) return;
 
-      if (this.shouldSkip(target)) return;
+      if (this.shouldSkip(target, e as MouseEvent)) return;
 
       if (target.pathname === window.location.pathname && target.search === window.location.search && target.hash) {
         const hashId = target.hash.slice(1);
@@ -111,8 +106,7 @@ export class LinkInterceptor {
       this.navigate(target.href);
     };
 
-    document.addEventListener("click", listener);
-    (document as any)[listenerKey] = listener;
+    (document as any)[listenerKey] = listenLast("click", listener);
 
     // Handle back/forward navigation
     if (!this.popstateListener) {
@@ -129,7 +123,9 @@ export class LinkInterceptor {
     }
   }
 
-  private shouldSkip(link: HTMLAnchorElement): boolean {
+  private shouldSkip(link: HTMLAnchorElement, click: MouseEvent): boolean {
+    // A new tab, a new window or a download
+    if (click.button || click.ctrlKey || click.metaKey || click.shiftKey || click.altKey) return true;
     // External links
     if (link.origin !== window.location.origin) return true;
     // target="_blank" or other targets

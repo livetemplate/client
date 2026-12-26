@@ -7,6 +7,7 @@
 
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { NodeKeys } from "./utils/node-key";
+import { rememberRows } from "./utils/chosen-files";
 import { parsePage } from "./utils/parse-page";
 import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
@@ -115,6 +116,14 @@ interface Origin {
   overSocket?: boolean;
   /** An answer over HTTP comes again, after the full page of the socket. */
   again?: boolean;
+}
+
+const UPLOAD_REFUSED = "The server refused the upload";
+
+/** Why the app refused an upload. Its action is upload_<field>_complete. */
+function refusalOf({ errors, action }: ResponseMetadata): string {
+  const field = /^upload_(.*)_complete$/.exec(action ?? "")?.[1] ?? "";
+  return errors?.[field] ?? Object.values(errors ?? {})[0] ?? UPLOAD_REFUSED;
 }
 
 function decide({ z }: UpdateRules, rule: string): void {
@@ -494,8 +503,8 @@ export class LiveTemplateClient {
             originalButtonText
           ),
         getWebSocketReadyState: () => this.webSocketManager.getReadyState(),
-        triggerPendingUploads: (uploadName: string) =>
-          this.uploadHandler.triggerPendingUploads(uploadName),
+        triggerPendingUploads: (uploadName: string, input: HTMLInputElement) =>
+          this.uploadHandler.triggerPendingUploads(uploadName, input),
         hasTransport: () => this.transportChosen,
       },
       this.logger.child("EventDelegator")
@@ -555,6 +564,7 @@ export class LiveTemplateClient {
       onDisconnected: () => {
         this.repair.closed();
         this.actions.socketClosed();
+        this.uploadHandler.connectionLost();
         this.ws = null;
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
@@ -1663,7 +1673,7 @@ export class LiveTemplateClient {
         return;
       }
       // Only a page has the reply for which a form waits.
-      if (!this.actOnAnswer(text, n)) this.handleFailedRequest(action, sent);
+      if (this.actOnAnswer(text, n).kind !== "page") this.handleFailedRequest(action, sent);
     } catch (error) {
       if (page !== this.page) return;
       this.logger.error("Failed to send HTTP request:", error);
@@ -1671,12 +1681,12 @@ export class LiveTemplateClient {
     }
   }
 
-  /** Acts on the answer to the request n. It returns false when the answer is no page. */
-  private actOnAnswer(text: string, n: number): boolean {
+  /** Acts on the answer to the request n, and returns it. */
+  private actOnAnswer(text: string, n: number): Message {
     const message = decode(text);
     if (message.kind === "page") message.update.answers = n;
     this.act(message);
-    return message.kind === "page";
+    return message;
   }
 
   /** Posts to the page. It throws when the server refuses, with the reason. */
@@ -1793,7 +1803,7 @@ export class LiveTemplateClient {
     await this.postUpload("upload_complete handshake", JSON.stringify(message), headers, signal);
   }
 
-  /** Posts a finished upload. Its answer is an update of the page. */
+  /** Posts a finished upload. Its answer is an update of the page, also if the app refused the file. */
   private async postUpload(
     what: string,
     body: BodyInit,
@@ -1803,13 +1813,18 @@ export class LiveTemplateClient {
     const n = this.actions.next();
     const { page } = this;
     this.startWaiting("request", { n, automatic: true });
+    let meta: ResponseMetadata | undefined;
     try {
       const text = await (await this.post(what, body, headers, signal)).text();
-      if (page === this.page && !this.actOnAnswer(text, n)) throw new Error("The server refused the upload");
+      if (page !== this.page) return;
+      const answer = this.actOnAnswer(text, n);
+      if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
+      meta = answer.update.meta;
     } catch (error) {
       this.actions.end(n, "lost");
       throw error;
     }
+    if (meta?.success === false) throw new Error(refusalOf(meta));
   }
 
   /**
@@ -2237,17 +2252,20 @@ export class LiveTemplateClient {
     this.focusManager.rememberFocus();
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
     const hooks = new PageHooks(this.focusManager, this.changes);
-    if (!onlyRows) {
-      decide(rules, "z3");
-      this.compare(element, rendered, wanted, hooks, tree, rules);
-      return;
-    }
-    // What is beside the rows is paired by its order, so it must have the same elements as before.
-    const canPair = shown !== undefined && rendered.marks + rendered.lists.length === 0;
-    const { done, now } = this.changeRows(element, wanted, canPair, result, shown, hooks, rules);
-    if (!done) {
+    const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
+    try {
+      if (!onlyRows) {
+        decide(rules, "z3");
+        return this.compare(element, rendered, wanted, hooks, tree, rules);
+      }
+      // What is beside the rows is paired by its order, so it must have the same elements as before.
+      const canPair = shown !== undefined && rendered.marks + rendered.lists.length === 0;
+      const { done, now } = this.changeRows(element, wanted, canPair, result, shown, hooks, rules);
+      if (done) return;
       const again = render(tree, now);
       this.compare(element, again, parsePage(element, again.html), hooks, tree, rules);
+    } finally {
+      emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
   }
 

@@ -2,7 +2,7 @@ import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
 import { keyAttribute, type KeyAttribute, type NodeKeys } from "../utils/node-key";
-import { childAround, closest, moveNode } from "../utils/read-node";
+import { childAround, closest, moveNode, parentElementOf } from "../utils/read-node";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
 import { decodeHtml } from "../utils/decode-html";
@@ -171,7 +171,7 @@ export class RangeDomApplier {
         return no("y7", "lvt-ignore or lvt-guard ancestor");
       }
       if (cur === wrapper) break;
-      cur = cur.parentElement;
+      cur = parentElementOf(cur);
     }
 
     range.onPage = onPage;
@@ -196,7 +196,7 @@ export class RangeDomApplier {
   ): LiveRange | undefined {
     const sameKey = Array.from(wrapper.querySelectorAll(`[${attr}="${cssEscape(keys[0])}"]`));
     const rowsAt = (el: Element): LiveRange | undefined => {
-      const container = el.parentElement!;
+      const container = parentElementOf(el)!;
       // Directly in the wrapper there is no container element to skip.
       const whole = alone && container !== wrapper;
       const rows = whole
@@ -261,8 +261,8 @@ export class RangeDomApplier {
     let container: Element | null = null;
     for (const el of Array.from(wrapper.querySelectorAll(`[${attr}]`))) {
       if (!known.has(el.getAttribute(attr))) continue;
-      if (container && el.parentElement !== container) return undefined;
-      container = el.parentElement;
+      if (container && parentElementOf(el) !== container) return undefined;
+      container = parentElementOf(el)!;
     }
     if (!container || container === wrapper) return undefined;
     const range = this.childrenAsRows(container, attr);
@@ -455,8 +455,8 @@ export class RangeDomApplier {
         if (frame && frame.live !== live) return undefined;
         if (!frame) frames.set(to, { live, rows: new Map() });
         if (atTop) break;
-        live = live.parentElement;
-        to = to.parentElement;
+        live = parentElementOf(live);
+        to = parentElementOf(to);
       }
       const frame = frames.get(placeholder.parentElement!)!;
       if (rows.length > 0) {

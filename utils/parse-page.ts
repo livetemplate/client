@@ -1,4 +1,4 @@
-import { fill } from "./read-node";
+import { fill, nameOf } from "./read-node";
 
 /**
  * A document that is not shown. In the shown one, Chrome can need 25 s for 10,000 forms
@@ -16,7 +16,7 @@ export function parsePage(live: Element, html: string): Element {
     const doctype = document.compatMode === "BackCompat" ? "" : "<!DOCTYPE html>";
     hidden = new DOMParser().parseFromString(doctype, "text/html");
   }
-  const wanted = hidden!.createElement(live.tagName);
+  const wanted = hidden!.createElement(nameOf(live));
   fill(wanted, html);
   return wanted;
 }

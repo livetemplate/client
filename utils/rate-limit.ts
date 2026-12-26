@@ -21,25 +21,19 @@ export function debounce<T extends (...args: any[]) => any>(
 }
 
 /**
- * Throttle function: limits execution to at most once per time period
- * First call executes immediately, subsequent calls are delayed
+ * Throttle function: limits execution to at most once per time period.
+ * The first call executes at once, and the calls in the period after it do nothing.
+ * It reads the clock, because an open window.confirm() stops the timers of the page.
  */
 export function throttle<T extends (...args: any[]) => any>(
   func: T,
   limit: number
 ): (...args: Parameters<T>) => void {
-  let inThrottle = false;
+  let next = -Infinity;
 
   return function throttleWrapper(this: unknown, ...args: Parameters<T>) {
-    const context = this;
-
-    if (!inThrottle) {
-      func.apply(context, args);
-      inThrottle = true;
-
-      setTimeout(() => {
-        inThrottle = false;
-      }, limit);
-    }
+    if (performance.now() < next) return;
+    func.apply(this, args);
+    next = performance.now() + limit;
   };
 }

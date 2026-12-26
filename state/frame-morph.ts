@@ -1,6 +1,8 @@
 import { controlKey, countControlKeys } from "../utils/control-key";
 import type { NodeKeys } from "../utils/node-key";
-import { findFrom, isElement, matches, removeNode } from "../utils/read-node";
+import {
+  findAll, findFrom, firstOf, insertBefore, isElement, isEqual, matches, nextOf, nodesIn, removeNode,
+} from "../utils/read-node";
 import { Pairing } from "./pairing";
 import { patchElement, writeElement } from "./patch";
 import { FIELDS, LOOK_INSIDE, type PageBefore } from "./patch-plan";
@@ -57,11 +59,11 @@ export function planFrames(
 
     const changed: ChildNode[] = [];
     const gone: ChildNode[] = [];
-    const simple = (to as Element).querySelector(NEEDS_A_LOOK) === null;
+    const simple = findAll(to as Element, NEEDS_A_LOOK).length === 0;
     wanted.gaps.forEach((gap, i) => {
       // Most children look the same as before: pair those from both ends first.
       const isSame = (a: ChildNode | undefined, b: ChildNode | undefined): boolean => {
-        if (!a || !b || !a.isEqualNode(b) || page.needsALook(a)) return false;
+        if (!a || !b || !isEqual(a, b) || page.needsALook(a)) return false;
         if (!simple && isElement(b) && findFrom(b, NEEDS_A_LOOK).length > 0) return false;
         pairs.set(b, a);
         same.add(b);
@@ -125,7 +127,7 @@ function splitLive(frame: Frame, frames: Frames) {
   const inner = new Set<Node>(Array.from(frames.values(), ({ live }) => live));
   const fixed: Node[] = [];
   const gaps: ChildNode[][] = [[]];
-  for (let n = frame.live.firstChild; n; n = n.nextSibling) {
+  for (let n = firstOf(frame.live); n; n = nextOf(n)) {
     if (lastRow.has(n) || inner.has(n)) {
       fixed.push(n);
       gaps.push([]);
@@ -141,7 +143,7 @@ function splitLive(frame: Frame, frames: Frames) {
 function splitRebuilt(to: Node, frame: Frame, frames: Frames) {
   const fixed: Node[] = [];
   const gaps: ChildNode[][] = [[]];
-  to.childNodes.forEach((n) => {
+  nodesIn(to).forEach((n) => {
     const live = frame.rows.get(n)?.first ?? frames.get(n)?.live;
     if (live) {
       fixed.push(live);
@@ -201,7 +203,7 @@ function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
   const { frames, pairs, same, unpaired, page } = plan;
   unpaired.get(frame)?.forEach(removeNode);
   let before: ChildNode | null = null;
-  for (const to of Array.from(toParent.childNodes)) {
+  for (const to of nodesIn(toParent)) {
     const rows = frame.rows.get(to);
     const inner = frames.get(to);
     const from = pairs.get(to);
@@ -217,7 +219,7 @@ function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
       if (from instanceof Element) before = patchElement(from, to as Element, page);
       else if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
     } else {
-      frame.live.insertBefore(to, before ? before.nextSibling : frame.live.firstChild);
+      insertBefore(frame.live, to, before ? nextOf(before) : firstOf(frame.live));
       if (to instanceof Element) page.hooks.added(to);
       before = to;
     }

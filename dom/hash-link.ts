@@ -10,6 +10,9 @@
  * hashchange events that could cause double-activation errors.
  */
 
+import { matches } from "./form-methods";
+import { elementPath, isCancelled, listenLast } from "./cancelled";
+
 /** @internal */
 export function safeMatchesPopoverOpen(el: HTMLElement): boolean {
   try {
@@ -65,13 +68,10 @@ function findHandler(el: Element): HashLinkHandler | undefined {
 const SHOW_COMMANDS = new Set(["show-modal", "show-popover"]);
 
 function handleClick(e: Event): void {
-  const el = e.target;
-  if (!el || !(el instanceof Element)) return;
-
-  const button = el.closest(
-    "button[command][commandfor]"
-  ) as HTMLButtonElement | null;
-  if (!button || button.disabled) return;
+  const button = elementPath(e).find((el) =>
+    matches(el, "button[command][commandfor]")
+  ) as HTMLButtonElement | undefined;
+  if (!button || button.disabled || isCancelled(e)) return;
 
   const command = button.getAttribute("command");
   if (!command) return;
@@ -171,13 +171,12 @@ export function activateHashTarget(id: string): void {
   handler.open(el);
 }
 
-let installed = false;
+let removeClick: (() => void) | null = null;
 
 export function setupHashLink(): void {
-  if (installed) return;
-  installed = true;
+  if (removeClick) return;
 
-  document.addEventListener("click", handleClick);
+  removeClick = listenLast("click", handleClick);
   document.addEventListener("close", handleClose, true);
   document.addEventListener("toggle", handleToggle, true);
   window.addEventListener("popstate", handlePopstate);
@@ -187,10 +186,10 @@ export function setupHashLink(): void {
 
 /** @internal Remove all hash-link event listeners. */
 export function teardownHashLink(): void {
-  if (!installed) return;
-  installed = false;
+  if (!removeClick) return;
 
-  document.removeEventListener("click", handleClick);
+  removeClick();
+  removeClick = null;
   document.removeEventListener("close", handleClose, true);
   document.removeEventListener("toggle", handleToggle, true);
   window.removeEventListener("popstate", handlePopstate);

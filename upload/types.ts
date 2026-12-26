@@ -130,6 +130,8 @@ export interface UploadEntry {
   bytesUploaded: number;
   valid: boolean;
   done: boolean;
+  /** Its transfer runs or ran, also before the first progress. */
+  started?: boolean;
   error?: string;
   mode?: UploadMode;
   external?: ExternalUploadMeta;
@@ -137,11 +139,16 @@ export interface UploadEntry {
   // Unset means the handler's default.
   chunkSize?: number;
   abortController?: AbortController;
-  // The file input that triggered this upload, when known. Proxied uploads use
+  // The file input that triggered this upload, when known. The client takes the
+  // file out of it when the upload ends. Proxied uploads also use
   // its enclosing form to serialize the form's value fields (e.g. a record id)
   // into the multipart POST, so the server can associate the streamed bytes with
   // a record inside OnUpload.
   sourceInput?: HTMLInputElement;
+  /** sourceInput showed the file when the upload began, so it must still do so when the bytes go. */
+  isShown?: boolean;
+  /** The connection closed while it waited for the submit, and core forgot it. */
+  isLost?: boolean;
 }
 
 export type UploadProgressCallback = (entry: UploadEntry) => void;

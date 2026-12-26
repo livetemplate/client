@@ -1,5 +1,6 @@
 import { DEFAULT_CHUNK_SIZE, UploadHandler } from "../upload/upload-handler";
 import type { UploadEntry, UploadStartResponse } from "../upload/types";
+import { choose } from "./helpers/choose-file";
 
 // Mock FileReader to simulate async file reading behavior.
 // The UploadHandler uses FileReader.readAsDataURL() to convert file chunks
@@ -1006,6 +1007,125 @@ describe("UploadHandler", () => {
           entry_id: "entry-1",
         })
       );
+    });
+
+    describe.each([
+      ["proxied", "proxied", true],
+      ["volume without a WebSocket", "volume", false],
+      ["volume", "volume", true],
+      ["direct", "direct", true],
+    ] as const)("in the mode %s", (_, mode, connected) => {
+      const start = async (autoUpload: boolean) => {
+        const sent = jest.fn();
+        let finish = () => {};
+        const running = new Promise<void>((resolve) => (finish = resolve));
+        const response: UploadStartResponse = {
+          upload_name: "doc",
+          entries: [
+            {
+              entry_id: "1",
+              client_name: "a.txt",
+              valid: true,
+              auto_upload: autoUpload,
+              mode,
+              external: mode === "direct" ? { uploader: "slow", url: "https://storage.test/a" } : undefined,
+            },
+          ],
+        };
+        const uploads = new UploadHandler(
+          (message) => {
+            if (message.action === "upload_chunk") sent();
+          },
+          {
+            isConnected: () => connected,
+            postMultipartUpload: () => (sent(), running),
+            postUploadStart: async () => response,
+          }
+        );
+        uploads.registerUploader("slow", { upload: () => (sent(), running) });
+        await uploads.startUpload("doc", [createMockFile("a.txt")]);
+        if (connected) await uploads.handleUploadStartResponse(response);
+        return { uploads, sent, finish };
+      };
+
+      it("starts a file one time, also if the user submits while it runs", async () => {
+        const { uploads, sent, finish } = await start(true);
+        uploads.triggerPendingUploads("doc");
+        finish();
+        await jest.advanceTimersByTimeAsync(100);
+        uploads.triggerPendingUploads("doc");
+        await jest.runAllTimersAsync();
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+
+      it("starts a file that waits for the submit one time", async () => {
+        const { uploads, sent, finish } = await start(false);
+        expect(sent).not.toHaveBeenCalled();
+        uploads.triggerPendingUploads("doc");
+        uploads.triggerPendingUploads("doc");
+        finish();
+        await jest.runAllTimersAsync();
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe("the input of a file that did not arrive", () => {
+    const refused = { entry_id: "1", client_name: "a.txt", valid: false, auto_upload: true, error: "File too large" };
+    const accepted = { entry_id: "1", client_name: "a.txt", valid: true, auto_upload: true };
+    const fail = () => Promise.reject(new Error("503"));
+
+    const inputWith = (...files: File[]) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      choose(input, ...files);
+      return input;
+    };
+    const start = async (input: HTMLInputElement, entry: object, options = {}) => {
+      const uploads = new UploadHandler(mockSendMessage, options);
+      uploads.registerUploader("broken", { upload: fail });
+      await uploads.startUpload("doc", Array.from(input.files!), input);
+      await uploads.handleUploadStartResponse({ upload_name: "doc", entries: [entry] } as UploadStartResponse);
+      await jest.runAllTimersAsync();
+    };
+
+    it.each([
+      ["the server refuses it", refused, {}],
+      ["the storage refuses it", { ...accepted, mode: "direct", external: { uploader: "broken", url: "https://storage.test/a" } }, {}],
+      ["a direct upload has no address", { ...accepted, mode: "direct" }, {}],
+      ["the request fails", { ...accepted, mode: "proxied" }, { postMultipartUpload: fail }],
+      ["there is no way to send it", { ...accepted, mode: "proxied" }, {}],
+    ])("is empty when %s, so the user can choose the same file again", async (_, entry, options) => {
+      const input = inputWith(createMockFile("a.txt"));
+      await start(input, entry, options);
+      expect(input.files!.length).toBe(0);
+    });
+
+    it("is empty when the user chose too many files, and only the first one has an entry", async () => {
+      const input = inputWith(createMockFile("a.txt"), createMockFile("b.txt"));
+      await start(input, { ...refused, error: "too many files: 2 exceeds maximum 1" });
+      expect(input.files!.length).toBe(0);
+    });
+
+    it("is empty when the start of the upload fails without a WebSocket", async () => {
+      const input = inputWith(createMockFile("a.txt"));
+      const uploads = new UploadHandler(mockSendMessage, { isConnected: () => false, postUploadStart: fail });
+      await uploads.startUpload("doc", Array.from(input.files!), input);
+      expect(input.files!.length).toBe(0);
+    });
+
+    it("keeps a different file that the user chose since, and the files of other inputs", async () => {
+      const [first, second] = [createMockFile("a.txt"), createMockFile("b.txt")];
+      const input = inputWith(second);
+      const other = inputWith(createMockFile("a.txt"));
+      other.setAttribute("lvt-upload", "doc");
+      document.body.append(other);
+      const uploads = new UploadHandler(mockSendMessage);
+      await uploads.startUpload("doc", [first], input);
+      await uploads.handleUploadStartResponse({ upload_name: "doc", entries: [refused] } as UploadStartResponse);
+      expect(Array.from(input.files!)).toEqual([second]);
+      expect(other.files!.length).toBe(1);
+      other.remove();
     });
   });
 

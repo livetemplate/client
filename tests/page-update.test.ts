@@ -7,6 +7,7 @@ import { recordClass, recordedIn } from "../dom/client-owned-state";
 import { PageHooks } from "../state/page-hooks";
 import * as rendering from "../state/render";
 import * as parsing from "../utils/parse-page";
+import { choose, chosen } from "./helpers/choose-file";
 import { trapForms } from "./helpers/trap-forms";
 
 let client: any;
@@ -286,11 +287,13 @@ describe("a field", () => {
 it("reads no property of a form, so that Chrome moves the rows quickly", () => {
   const rows = (...keys: string[]) => keys.map((k) => ({ 0: k, 1: "" }));
   const list = {
-    s: [`<form data-key="`, `"`, `><input name="id"><button name="parentNode" lvt-el:toggleClass:on:mouseenter="on">x</button></form>`],
+    s: [`<form data-key="`, `"`, `><input name="id"><p><input type="file"></p><button name="parentNode" lvt-el:toggleClass:on:mouseenter="on">x</button></form>`],
     d: rows("a", "b", "c", "d"),
     m: { idKey: "0" },
   };
   client.updateDOM(wrapper, { s: ["<p>", "</p>", ""], 0: "", 1: list });
+  const file = find<HTMLInputElement>("[type=file]");
+  choose(file, "a.txt");
   const { parsePage } = parsing;
   jest.spyOn(parsing, "parsePage").mockImplementation((...args) => {
     const wanted = parsePage(...args);
@@ -305,6 +308,7 @@ it("reads no property of a form, so that Chrome moves the rows quickly", () => {
   expect(Array.from(wrapper.querySelectorAll("form"), (f) => forms.indexOf(f))).toEqual([3, 2, 1, 0]);
   expect(client.updateDOM(wrapper, full(d, { ...c, 1: ` class="x"` }, a, { 0: "n", 1: "" })).ok).toBe(true);
   expect(wrapper.querySelectorAll("form").length).toBe(4);
+  expect(chosen(file)).toBe("a.txt");
 });
 
 describe("HTML with a <script>", () => {

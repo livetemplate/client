@@ -1,4 +1,5 @@
 import { cssEscape } from "../utils/css-escape";
+import { closest } from "../utils/read-node";
 import { debounce } from "../utils/rate-limit";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import type { TreeNode } from "../types";
@@ -90,7 +91,7 @@ export class ChangeAutoWirer {
       if (this.elementCleanups.has(el)) continue;
       if (el.hasAttribute("lvt-input") || el.hasAttribute("lvt-change")) continue;
       if (el.hasAttribute("data-lvt-redact")) continue;
-      if (el.closest(OWN_FORM)) continue;
+      if (closest(el, OWN_FORM)) continue;
       if (el instanceof HTMLButtonElement) continue;
       if (el instanceof HTMLInputElement && ["hidden", "submit", "button"].includes(el.type)) continue;
 

@@ -7,14 +7,14 @@
  * Spec: https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/command
  */
 
-let installed = false;
+import { matches } from "./form-methods";
+import { elementPath, isCancelled, listenLast } from "./cancelled";
+
+let removeClick: (() => void) | null = null;
 
 function handleClick(e: Event): void {
-  const el = e.target;
-  if (!el || !(el instanceof Element)) return;
-
-  const button = el.closest("button[commandfor]") as HTMLButtonElement | null;
-  if (!button || button.disabled) return;
+  const button = elementPath(e).find((el) => matches(el, "button[commandfor]")) as HTMLButtonElement | undefined;
+  if (!button || button.disabled || isCancelled(e)) return;
 
   const targetId = button.getAttribute("commandfor");
   if (!targetId) return;
@@ -42,16 +42,11 @@ function handleClick(e: Event): void {
 
 export function setupInvokerPolyfill(): void {
   if ("commandForElement" in HTMLButtonElement.prototype) return;
-  if (installed) return;
-
-  installed = true;
-  document.addEventListener("click", handleClick);
+  removeClick ??= listenLast("click", handleClick);
 }
 
 /** @internal Reset polyfill state. Test-only — do not call from production code. */
 export function teardownInvokerPolyfill(): void {
-  if (installed) {
-    document.removeEventListener("click", handleClick);
-    installed = false;
-  }
+  removeClick?.();
+  removeClick = null;
 }

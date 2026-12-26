@@ -9,7 +9,7 @@
  * - Upload cancellation
  */
 
-import { formElements } from "../dom/form-methods";
+import { formElements, matches } from "../dom/form-methods";
 import { S3Uploader } from "./s3-uploader";
 import type {
   ExternalUploadMeta,
@@ -39,11 +39,46 @@ function serverChunkSize(value: unknown): number | undefined {
   return size > 0 ? size : undefined;
 }
 
+/** One choice of files that waits for the answer to its upload_start. */
+interface UploadStart {
+  uploadName: string;
+  files: File[];
+  input?: HTMLInputElement;
+  /** The input shows the files. A drop zone can start an upload of other files. */
+  isShown: boolean;
+  /** Files that the user replaced, or that an update took out of the input. */
+  replaced: Set<File>;
+  /** Those of them that an update took out. The user did not do this. */
+  takenOut: Set<File>;
+  overHTTP: boolean;
+}
+
+/** A browser can make a new File object when a script sets the files of an input. */
+function isSameFile(a: File, b: File): boolean {
+  return a === b || (a.name === b.name && a.size === b.size && a.lastModified === b.lastModified);
+}
+
+function shows(input: HTMLInputElement, file: File): boolean {
+  return Array.from(input.files ?? []).some((shown) => isSameFile(shown, file));
+}
+
+/**
+ * The file of each entry of an answer. The entries are in the order of the files,
+ * and two files can have the same name.
+ */
+function filesOf(infos: { client_name: string }[], files: File[]): (File | undefined)[] {
+  let next = 0;
+  return infos.map((info) => {
+    const i = files.findIndex((file, i) => i >= next && file.name === info.client_name);
+    if (i < 0) return undefined;
+    next = i + 1;
+    return files[i];
+  });
+}
+
 export class UploadHandler {
   private entries: Map<string, UploadEntry> = new Map();
-  private pendingFiles: Map<string, File[]> = new Map(); // uploadName -> files
-  private pendingInputs: Map<string, HTMLInputElement> = new Map(); // uploadName -> triggering input
-  private autoUploadConfig: Map<string, boolean> = new Map(); // uploadName -> autoUpload
+  private starts: UploadStart[] = []; // those without an answer, the oldest first
   private chunkSize: number;
   private uploaders: Map<string, Uploader> = new Map();
   private onProgress?: (entry: UploadEntry) => void;
@@ -95,6 +130,7 @@ export class UploadHandler {
    * (no mode) fall back to the Direct path for backward compatibility.
    */
   private dispatchUpload(entry: UploadEntry): void {
+    entry.started = true;
     switch (entry.mode) {
       case "preview":
         this.uploadPreview(entry);
@@ -108,16 +144,12 @@ export class UploadHandler {
         } else {
           // Direct requires presign metadata; surface the misconfig instead of
           // silently abandoning the entry.
-          const msg = "direct upload mode requires presigned upload metadata";
-          entry.error = msg;
-          if (this.onError) this.onError(entry, msg);
-          this.cleanupEntries(entry.uploadName);
+          this.fail(entry, "direct upload mode requires presigned upload metadata");
         }
         return;
       case "volume":
       default: {
-        // entry.mode is normalized to a concrete mode at ingest (see
-        // handleUploadStartResponse), so the default is just the Volume path.
+        // beginUploads gives each entry a concrete mode, so the default is just the Volume path.
         // Volume stages bytes over the WebSocket chunk transport; with the
         // socket down, fall back to a single multipart POST that the server
         // stages to the field's Dir (#449).
@@ -133,7 +165,7 @@ export class UploadHandler {
 
   /**
    * Mark an upload finished and run the shared post-completion steps: fire the
-   * onComplete callback, clear the file input, and schedule entry cleanup.
+   * onComplete callback, take the file out of its input, and schedule entry cleanup.
    * Callers that talk to the server (chunked/external) send their own
    * upload_complete message first.
    */
@@ -149,8 +181,36 @@ export class UploadHandler {
     if (this.onComplete) {
       this.onComplete(entry.uploadName, [entry]);
     }
-    this.clearFileInput(entry.uploadName);
+    this.removeFromInput(entry.sourceInput, [entry.file]);
     this.cleanupEntries(entry.uploadName);
+  }
+
+  /** An upload that started and did not arrive. */
+  private fail(entry: UploadEntry, message: string): void {
+    entry.error = message;
+    this.removeFromInput(entry.sourceInput, [entry.file]);
+    if (this.onError) this.onError(entry, message);
+    this.cleanupEntries(entry.uploadName);
+  }
+
+  /**
+   * Take files that arrived, or that will not, out of their input. A browser sends
+   * no change event for a file that the input still shows, so the user could not
+   * choose the same file again.
+   */
+  private removeFromInput(input: HTMLInputElement | undefined, files: File[]): void {
+    const others = Array.from(input?.files ?? []);
+    const count = others.length;
+    for (const file of files) {
+      const same = others.includes(file) ? others.indexOf(file) : others.findIndex((other) => isSameFile(file, other));
+      if (same >= 0) others.splice(same, 1);
+    }
+    if (!input || others.length === count) return;
+    input.value = "";
+    if (others.length === 0) return;
+    const rest = new DataTransfer();
+    for (const file of others) rest.items.add(file);
+    input.files = rest.files;
   }
 
   /**
@@ -172,14 +232,15 @@ export class UploadHandler {
       }
 
       // Create new handler
-      const handler = (e: Event) => {
-        const files = (e.target as HTMLInputElement).files;
-        if (!files || files.length === 0) return;
+      const handler = () => {
+        this.cancelReplaced(input);
+        const files = this.newFiles(input);
+        if (files.length === 0) return;
 
         // Always send upload_start to get validation and config
         // But only proceed with chunks if autoUpload is true. Pass the triggering
         // input so a Proxied upload can serialize its enclosing form's fields.
-        this.startUpload(uploadName, Array.from(files), input);
+        this.startUpload(uploadName, files, input);
       };
 
       input.addEventListener("change", handler);
@@ -196,13 +257,16 @@ export class UploadHandler {
     files: File[],
     sourceInput?: HTMLInputElement
   ): Promise<void> {
-    // Store files temporarily for when server response arrives
-    this.pendingFiles.set(uploadName, files);
-    if (sourceInput) {
-      this.pendingInputs.set(uploadName, sourceInput);
-    } else {
-      this.pendingInputs.delete(uploadName);
-    }
+    const start: UploadStart = {
+      uploadName,
+      files,
+      input: sourceInput,
+      isShown: sourceInput !== undefined && files.every((file) => shows(sourceInput, file)),
+      replaced: new Set(),
+      takenOut: new Set(),
+      overHTTP: !this.connected(),
+    };
+    this.starts.push(start);
 
     // Create file metadata
     const fileMetadata: FileMetadata[] = files.map((file) => ({
@@ -221,12 +285,10 @@ export class UploadHandler {
     // UploadStartResponse message (routed to handleUploadStartResponse). With
     // the socket down, post the handshake over HTTP and handle the response
     // inline so mode dispatch (and Direct presign) still work.
-    const connected = this.connected();
-    if (!connected) {
+    if (start.overHTTP) {
       if (!this.postUploadStart) {
         this.failStart(
-          uploadName,
-          files,
+          start,
           "upload unavailable: WebSocket is closed and no HTTP fallback is configured"
         );
         return;
@@ -241,12 +303,11 @@ export class UploadHandler {
         // Skip if teardown aborted us mid-flight, so we don't create a preview
         // object URL after revokePreviews already ran.
         if (!controller.signal.aborted) {
-          await this.handleUploadStartResponse(response);
+          this.beginUploads(start, response);
         }
       } catch (error) {
         this.failStart(
-          uploadName,
-          files,
+          start,
           error instanceof Error ? error.message : String(error)
         );
       } finally {
@@ -258,11 +319,20 @@ export class UploadHandler {
     this.sendMessage(startMessage);
   }
 
-  // failStart reports a handshake failure on every selected file and clears the
-  // pending set, so a startUpload that can't reach the server isn't silent.
-  private failStart(uploadName: string, files: File[], message: string): void {
-    this.pendingFiles.delete(uploadName);
-    this.pendingInputs.delete(uploadName);
+  /** The WebSocket closed, so no answer comes for the starts sent over it. */
+  connectionLost(): void {
+    this.waiting().forEach((entry) => (entry.isLost = true));
+    this.starts
+      .filter((start) => !start.overHTTP)
+      .forEach((start) => this.failStart(start, "the connection closed before the upload started"));
+  }
+
+  // failStart reports a handshake failure on every selected file, so a
+  // startUpload that can't reach the server isn't silent.
+  private failStart(start: UploadStart, message: string): void {
+    const { uploadName, files, input, replaced } = start;
+    this.starts = this.starts.filter((other) => other !== start);
+    this.removeFromInput(input, files.filter((file) => !replaced.has(file)));
     const onError = this.onError;
     if (!onError) return;
     // Distinct synthetic ids per file (no server entry exists yet) so a consumer
@@ -284,45 +354,38 @@ export class UploadHandler {
   }
 
   /**
-   * Handle upload_start response from server
+   * Handle an upload_start answer that came over the WebSocket. The server answers
+   * in order. A start that it passed over gets no answer any more.
    */
   async handleUploadStartResponse(
     response: UploadStartResponse
   ): Promise<void> {
-    const { upload_name, entries: entryInfos } = response;
-    const chunkSize = serverChunkSize(response.chunk_size);
-
-    // Store autoUpload configuration from first entry
-    if (entryInfos.length > 0) {
-      this.autoUploadConfig.set(upload_name, entryInfos[0].auto_upload);
-    }
-
-    // Get pending files for this upload
-    const files = this.pendingFiles.get(upload_name);
-    if (!files) {
+    const { upload_name, entries: infos } = response;
+    const sent = this.starts.filter((start) => !start.overHTTP && start.uploadName === upload_name);
+    if (sent.length === 0) {
       console.error(`No pending files found for upload: ${upload_name}`);
       return;
     }
+    const at = Math.max(0, sent.findIndex((start) => filesOf(infos, start.files).every(Boolean)));
+    sent.slice(0, at).forEach((start) => this.failStart(start, "the server did not answer"));
+    this.beginUploads(sent[at], response);
+  }
 
-    // Clear pending files
-    this.pendingFiles.delete(upload_name);
+  /** Make the entries of a start from the server's answer to it. */
+  private beginUploads(start: UploadStart, response: UploadStartResponse): void {
+    this.starts = this.starts.filter((other) => other !== start);
+    const { upload_name, entries: entryInfos } = response;
+    const chunkSize = serverChunkSize(response.chunk_size);
+    const files = filesOf(entryInfos, start.files);
 
-    // The input that triggered this upload (if any), so a Proxied entry can
-    // serialize its enclosing form's fields. Consumed once, like pendingFiles.
-    const sourceInput = this.pendingInputs.get(upload_name);
-    this.pendingInputs.delete(upload_name);
-
-    // Build a map from file name to file object for lookup
-    const fileMap = new Map<string, File>();
-    for (const file of files) {
-      fileMap.set(file.name, file);
-    }
+    // Too many files get one error for all of them, and only the first has an entry.
+    const accepted = files.filter((_, i) => entryInfos[i].valid);
+    const gone = start.files.filter((file) => !accepted.includes(file) && !start.replaced.has(file));
+    this.removeFromInput(start.input, gone);
 
     // Create upload entries
-    const entries: UploadEntry[] = [];
-
-    for (const info of entryInfos) {
-      const file = fileMap.get(info.client_name);
+    for (const [i, info] of entryInfos.entries()) {
+      const file = files[i];
 
       if (!file) {
         console.warn(
@@ -331,6 +394,9 @@ export class UploadHandler {
         continue;
       }
 
+      const isReplaced = start.replaced.has(file);
+      // The input can show the same file again, for the next choice.
+      const sourceInput = isReplaced ? undefined : start.input;
       const entry: UploadEntry = {
         id: info.entry_id,
         file,
@@ -347,15 +413,26 @@ export class UploadHandler {
         external: info.external,
         chunkSize,
         sourceInput,
+        isShown: start.isShown,
       };
 
       this.entries.set(entry.id, entry);
-      entries.push(entry);
 
       // Handle invalid entries
       if (!info.valid) {
         if (this.onError && info.error) {
           this.onError(entry, info.error);
+        }
+        continue;
+      }
+
+      // A submit sends only what its input shows. An automatic upload goes on if a
+      // reset or a script emptied the input.
+      if (isReplaced || (!info.auto_upload && sourceInput && start.isShown && !shows(sourceInput, file))) {
+        this.cancelUpload(entry.id);
+        // With auto_upload there is no submit at which the user looks at the input again.
+        if (info.auto_upload && start.takenOut.has(file) && this.onError) {
+          this.onError(entry, "the page changed before the upload started");
         }
         continue;
       }
@@ -403,11 +480,10 @@ export class UploadHandler {
         if (!this.postUploadComplete) {
           // The bytes are already on the CDN, but a sendMessage over the dead
           // socket would silently drop the completion — surface it instead.
-          const msg =
-            "upload_complete unavailable: WebSocket is down and no HTTP transport configured";
-          entry.error = msg;
-          if (this.onError) this.onError(entry, msg);
-          this.cleanupEntries(entry.uploadName);
+          this.fail(
+            entry,
+            "upload_complete unavailable: WebSocket is down and no HTTP transport configured"
+          );
           return;
         }
         const httpComplete: UploadCompleteHTTPMessage = {
@@ -433,13 +509,7 @@ export class UploadHandler {
       }
       this.finishUpload(entry);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      entry.error = errorMsg;
-      if (this.onError) {
-        this.onError(entry, errorMsg);
-      }
-      // Schedule cleanup after error
-      this.cleanupEntries(entry.uploadName);
+      this.fail(entry, error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -453,11 +523,10 @@ export class UploadHandler {
    */
   private async uploadMultipart(entry: UploadEntry): Promise<void> {
     if (!this.postMultipartUpload) {
-      const msg =
-        "Multipart upload unavailable: no multipart transport configured";
-      entry.error = msg;
-      if (this.onError) this.onError(entry, msg);
-      this.cleanupEntries(entry.uploadName);
+      this.fail(
+        entry,
+        "Multipart upload unavailable: no multipart transport configured"
+      );
       return;
     }
 
@@ -483,16 +552,11 @@ export class UploadHandler {
       await this.postMultipartUpload(formData, entry.abortController.signal);
       this.finishUpload(entry);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      entry.error = errorMsg;
-      if (this.onError) {
-        this.onError(entry, errorMsg);
-      }
-      this.cleanupEntries(entry.uploadName);
+      this.fail(entry, error instanceof Error ? error.message : String(error));
     } finally {
       if (entry.abortController) this.pendingUploads.delete(entry.abortController);
-      // Release the DOM reference once the upload is done — the entry may linger
-      // until the cleanup timer fires, and only uploadMultipart ever reads it.
+      // Release the DOM reference once the upload is done: the entry may linger
+      // until the cleanup timer fires.
       entry.sourceInput = undefined;
     }
   }
@@ -612,7 +676,7 @@ export class UploadHandler {
       }
     };
     // querySelectorAll skips the root itself, so match it explicitly.
-    if (root.matches("[data-lvt-upload-preview]")) apply(root);
+    if (matches(root, "[data-lvt-upload-preview]")) apply(root);
     root
       .querySelectorAll<HTMLElement>("[data-lvt-upload-preview]")
       .forEach(apply);
@@ -627,6 +691,7 @@ export class UploadHandler {
       controller.abort();
     }
     this.pendingHandshakes.clear();
+    this.starts = [];
     for (const controller of this.pendingUploads) {
       controller.abort();
     }
@@ -733,13 +798,7 @@ export class UploadHandler {
       this.sendMessage(completeMessage);
       this.finishUpload(entry);
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      entry.error = errorMsg;
-      if (this.onError) {
-        this.onError(entry, errorMsg);
-      }
-      // Schedule cleanup after error
-      this.cleanupEntries(entry.uploadName);
+      this.fail(entry, error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -770,11 +829,14 @@ export class UploadHandler {
       entry.abortController.abort();
     }
 
-    // Send cancel message to server
-    this.sendMessage({
-      action: "cancel_upload",
-      entry_id: entryId,
-    });
+    // Without the WebSocket the server keeps no entry
+    if (this.connected()) {
+      this.sendMessage({
+        action: "cancel_upload",
+        entry_id: entryId,
+      });
+    }
+    this.removeFromInput(entry.sourceInput, [entry.file]);
 
     // Remove entry
     this.entries.delete(entryId);
@@ -793,27 +855,76 @@ export class UploadHandler {
     return entries;
   }
 
-  /**
-   * Trigger upload for all pending entries (used when autoUpload is false)
-   * Called by LiveTemplate client on form submit
-   */
-  triggerPendingUploads(uploadName: string): void {
-    // Get all entries for this upload that haven't started yet
-    const pendingEntries: UploadEntry[] = [];
-    for (const entry of this.entries.values()) {
-      if (
-        entry.uploadName === uploadName &&
-        entry.progress === 0 &&
-        !entry.done &&
-        !entry.error
-      ) {
-        pendingEntries.push(entry);
-      }
-    }
+  /** The entries that wait for a submit, used when autoUpload is false. */
+  private waiting(): UploadEntry[] {
+    return Array.from(this.entries.values()).filter((entry) => entry.valid && !entry.started && !entry.error);
+  }
 
-    // Start uploads
-    for (const entry of pendingEntries) {
-      this.dispatchUpload(entry);
+  /**
+   * The files of the input that no start and no unfinished entry has. A browser can
+   * send a second change event, and a new choice can contain a file of the one before.
+   */
+  private newFiles(input: HTMLInputElement): File[] {
+    const known = this.starts
+      .filter((start) => start.input === input)
+      .flatMap(({ files, replaced }) => files.filter((file) => !replaced.has(file)));
+    for (const { sourceInput, file, valid, done, error } of this.entries.values()) {
+      if (sourceInput === input && valid && !done && !error) known.push(file);
+    }
+    return Array.from(input.files ?? []).filter((file) => {
+      const at = known.findIndex((other) => isSameFile(other, file));
+      if (at >= 0) known.splice(at, 1);
+      return at < 0;
+    });
+  }
+
+  /**
+   * Cancel what did not start yet, if its input no longer shows it. An input that is
+   * gone from the page has no submit any more, and its file would keep a place.
+   */
+  private cancelReplaced(input: HTMLInputElement): void {
+    for (const start of this.starts) {
+      if (start.input !== input || !start.isShown) continue;
+      start.files.filter((file) => !shows(input, file)).forEach((file) => start.replaced.add(file));
+    }
+    for (const entry of this.waiting()) {
+      const { sourceInput, isShown, isLost, file } = entry;
+      if (!sourceInput || !isShown) continue;
+      const isReplaced = sourceInput === input && (isLost || !shows(input, file));
+      if (!isReplaced && sourceInput.isConnected) continue;
+      entry.sourceInput = undefined; // the input can show the same file for the new choice
+      this.cancelUpload(entry.id);
+    }
+  }
+
+  /**
+   * An update emptied the input, so it can be for a different record now. An upload
+   * that runs goes on, and has nothing to do with the next choice.
+   */
+  inputEmptied(input: HTMLInputElement): void {
+    for (const start of this.starts) {
+      if (start.input !== input || !start.isShown) continue;
+      start.files.filter((file) => !start.replaced.has(file)).forEach((file) => start.takenOut.add(file));
+    }
+    this.cancelReplaced(input);
+    for (const entry of this.entries.values()) {
+      if (entry.sourceInput === input && entry.started) entry.sourceInput = undefined;
+    }
+  }
+
+  /**
+   * Send the waiting files of an upload field when its form is submitted. With an
+   * input, only the files of this input go. A file goes only if the page still
+   * shows it, because the input can be for a different record now.
+   */
+  triggerPendingUploads(uploadName: string, input?: HTMLInputElement): void {
+    for (const entry of this.waiting().filter((entry) => entry.uploadName === uploadName)) {
+      const source = entry.sourceInput;
+      if (source && entry.isShown && !(source.isConnected && shows(source, entry.file))) {
+        this.cancelUpload(entry.id);
+      } else if (!source || !input || source === input) {
+        this.dispatchUpload(entry);
+      }
     }
   }
 
@@ -822,22 +933,6 @@ export class UploadHandler {
    */
   registerUploader(name: string, uploader: Uploader): void {
     this.uploaders.set(name, uploader);
-  }
-
-  /**
-   * Clear file input to prevent re-upload of the same file
-   * Called after successful upload completion
-   */
-  private clearFileInput(uploadName: string): void {
-    // Find all file inputs with this upload name
-    const inputs = document.querySelectorAll<HTMLInputElement>(
-      `input[type="file"][lvt-upload="${uploadName}"]`
-    );
-
-    inputs.forEach((input) => {
-      // Clear the file input value
-      input.value = '';
-    });
   }
 
   /**

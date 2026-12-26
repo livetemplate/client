@@ -1,6 +1,6 @@
 import type { ResponseMetadata } from "../types";
 import { holdAttr, releaseAttr } from "../dom/client-owned-state";
-import { formElements, resetControl, resetForm } from "../dom/form-methods";
+import { closest, formElements, resetControl, resetForm } from "../dom/form-methods";
 
 /** A form or a button that is locked until the reply to its action arrives. */
 interface Submission {
@@ -151,7 +151,7 @@ export class FormLifecycleManager {
     form.dispatchEvent(new CustomEvent("lvt:success", { detail: meta }));
 
     // Close parent <dialog> using native API instead of ModalManager
-    const dialogParent = form.closest("dialog");
+    const dialogParent = closest(form, "dialog") as HTMLDialogElement | null;
     if (dialogParent && dialogParent.open) {
       dialogParent.close();
     }
