@@ -5,11 +5,8 @@ const RAW = new Set([
   "textarea", "title", "style", "script", "noscript", "iframe", "noembed", "noframes", "xmp", "plaintext",
 ]);
 
-/**
- * Elements that never get a mark, although they hold more than text. Patch writes a
- * <select> as a whole, and the content of a <template> is not in the page.
- */
-const CLOSED = ["select", "text", "template", ...RAW];
+/** Elements that never get a mark, although they hold more than text. The content of a <template> is not in the page. */
+const CLOSED = ["text", "template", ...RAW];
 
 type Kind =
   | "content"
@@ -35,7 +32,7 @@ export interface Token {
   tag: string;
   /** How many elements are around it, from the start of the scan on. */
   depth: number;
-  /** The end tag of an element that is not open, or what the parser puts before a table. */
+  /** The end tag of an element that is not open, what the parser puts before a table, or what parsers read in two ways. */
   stray: boolean;
   /** A tag of an element that has no content, and no end tag. */
   empty: boolean;
@@ -105,12 +102,6 @@ function contextOf(place: Place): Context {
 export const CONTENT = contextOf({
   kind: "content", rest: "", quote: "", tag: "", open: [], loose: [], escaped: 0,
 });
-
-/** After <svg>. */
-export const IN_SVG = contextOf({ ...CONTENT, open: ["svg"] });
-
-/** After <table>. */
-export const IN_TABLE = contextOf({ ...CONTENT, open: ["table"] });
 
 const scans = new WeakMap<string[], Scanned[]>();
 
@@ -193,7 +184,10 @@ export function scan(from: Context, html: string): Scanned {
     const { tag } = at;
     const name = tag.replace("/", "");
     if (tag === name && RAW.has(name) && !isForeign(open)) {
-      add(tag, open.length + 1, leavesTable(open, tag));
+      // In a <select>, not each parser reads the content of these as text.
+      const stray = leavesTable(open, tag) || (tag !== "script" && open.includes("select"));
+      elements.endAt(tag);
+      add(tag, open.length + 1, stray);
       at.kind = "raw";
       return;
     }
@@ -340,6 +334,8 @@ export interface Piece {
   end: Context;
   /** The elements, texts and comments at the top of the HTML, or undefined if it does not show them. */
   shape: string | undefined;
+  /** The number of elements in the shape. */
+  elements: number | undefined;
 }
 
 let pieces = new Map<string, Piece>();
@@ -356,14 +352,15 @@ export function pieceOf(from: Context, html: string): Piece {
   let piece = pieces.get(html) ?? piecesBefore.get(html);
   if (piece?.from !== from) {
     const { end, tokens } = scan(from, html);
-    piece = { from, end, shape: end === afterElement(from) ? shapeOf(tokens, from.open.length) : undefined };
+    const top = end === afterElement(from) ? topOf(tokens, from.open.length) : undefined;
+    piece = { from, end, shape: top?.join(), elements: top?.filter((tag) => !tag.startsWith("#")).length };
   }
   pieces.set(html, piece);
   return piece;
 }
 
 /** `outside` is the number of the elements around the tokens. */
-function shapeOf(tokens: Token[], outside: number): string | undefined {
+function topOf(tokens: Token[], outside: number): string[] | undefined {
   const top: string[] = [];
   for (const { tag, depth: all, stray } of tokens) {
     const depth = all - outside;
@@ -375,5 +372,5 @@ function shapeOf(tokens: Token[], outside: number): string | undefined {
       // The texts of two tokens are one text.
     } else if (depth === 0 && !(tag === TEXT && top[top.length - 1] === TEXT)) top.push(tag);
   }
-  return top.join();
+  return top;
 }

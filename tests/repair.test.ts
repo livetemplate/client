@@ -156,7 +156,7 @@ describe.each(["WebSocket", "HTTP"])("an update that fails, over %s", (transport
   });
 
   it("a new element of a failed update gets its handlers", async () => {
-    const morph = jest.spyOn(client.rangeDomApplier, "pruneEmptied").mockImplementationOnce(() => {
+    const morph = jest.spyOn(client.treeRenderer, "keep").mockImplementationOnce(() => {
       throw new Error("after the morph");
     });
     push({ tree: { 1: { s: ["<button id='late' lvt-el:addClass:on:mouseenter='hot'>", "</button>"], 0: "x" } } });

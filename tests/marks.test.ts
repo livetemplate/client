@@ -7,8 +7,8 @@ import { parse } from "./helpers/patch-page";
 /** Takes the marks out of `html`, and gives what is left and what they said, by parent. */
 function take(html: string, marks: number, slots: string[] = [], old = "") {
   const root = parse(html);
-  const lists = [{ old: { s: [old], d: [{}] }, now: {}, from: [], key: undefined }];
-  const taken = takeMarks(root, { slots, lists, marks });
+  const lists: any[] = [{ old: { s: [old], d: [{}] }, now: { d: [] }, from: [], key: undefined }];
+  const taken = takeMarks(root, { slots: Array.from({ length: Math.max(marks, slots.length) }, (_, i) => ({ html: slots[i] ?? "", elements: undefined })), lists, marks });
   return { root, html: root.innerHTML, lost: taken.lost, parts: tell(taken), marks: taken };
 }
 

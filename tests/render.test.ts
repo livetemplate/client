@@ -3,8 +3,8 @@ import { join } from "path";
 import { decode } from "../state/decode";
 import { mark } from "../state/marks";
 import { merge, type Merged } from "../state/merge";
-import { fullHTML, render, rowHTML, rowIdsOf, type Rendered, type RowPlan } from "../state/render";
-import { CONTENT, IN_SVG } from "../state/html-scanner";
+import { fullHTML, render, rowHTML, textsAround, rowIdsOf, type Rendered, type RowPlan } from "../state/render";
+import { CONTENT, scan } from "../state/html-scanner";
 import { rowForm } from "../state/row-element";
 import { TreeRenderer } from "../state/tree-renderer";
 import type { TreeNode } from "../types";
@@ -23,12 +23,14 @@ const freeze = <T>(value: T): T => {
   return value;
 };
 
-const logger: any = { debug: () => {} };
+/** The HTML of a tree, in the shortest way. */
+const htmlOf = (value: any): string => {
+  if (value === null || typeof value !== "object") return String(value ?? "");
+  const row = (slots: any): string => (value.s ?? []).map((text: string, i: number) => (i ? htmlOf(slots[i - 1]) : "") + text).join("");
+  return value.d && value.s ? value.d.map(row).join("") : row(value);
+};
 
-/** What the client of today makes of the tree. */
-const today = (tree: TreeNode) => new TreeRenderer(logger).applyUpdate(JSON.parse(JSON.stringify(tree)));
-
-const formOf = ({ s }: TreeNode) => rowForm(s!, CONTENT) ?? rowForm(s!, IN_SVG)!;
+const formOf = ({ s }: TreeNode) => rowForm(s!, CONTENT) ?? rowForm(s!, scan(CONTENT, "<svg>").end)!;
 
 const parsed = (html: string): HTMLElement => {
   const div = document.createElement("div");
@@ -46,12 +48,30 @@ const filledIn = ({ html, lists }: Rendered): string =>
     .replace(NUMBER, "")
     .replace(EMPTY, (_, _tag, list, first, count) => {
       const { old, from } = lists[list];
-      const { lead, end, open } = formOf(old!);
-      const rows = from.slice(+first, +first + +count).map((place) => rowHTML(old!.d[place], old!.s!)).join("");
+      const { open } = formOf(old!);
+      const places = from.slice(+first, +first + +count);
+      const rows = places.map((place) => rowHTML(old!.d[place], old!.s!)).join("");
+      const around = (place: number) => textsAround(old!.d[place], old!.s!, formOf(old!));
+      const [{ lead }, { end }] = [around(places[0]), around(places.at(-1)!)];
       return rows.slice(lead.length, rows.length - end.length) + (open ? lead : "");
     });
 
 /** Whether a mark is where the parser does not take it as a comment, or where none must be. */
+const marksIn = (page: Element): number => {
+  const walk = document.createTreeWalker(page, NodeFilter.SHOW_COMMENT);
+  let marks = page.querySelectorAll("[data-lvt-keep]").length;
+  while (walk.nextNode()) {
+    const { data } = walk.currentNode as Comment;
+    if (data.includes(TOKEN) && !data.startsWith("lvt]")) marks++;
+  }
+  return marks;
+};
+/** An older parser drops the elements in a <select>, with their marks. Patch counts them, and then writes the full page. */
+const isRefused = ({ html, marks }: Rendered): boolean => {
+  const page = parsed(html);
+  return page.querySelector("select") !== null && marksIn(page) < marks;
+};
+
 const strayMarks = ({ html, marks }: Rendered): string => {
   const page = parsed(html);
   const walk = document.createTreeWalker(page, NodeFilter.SHOW_COMMENT);
@@ -59,10 +79,10 @@ const strayMarks = ({ html, marks }: Rendered): string => {
   while (walk.nextNode()) found.push(walk.currentNode as Comment);
   const ours = found.filter(({ data }) => data.includes(TOKEN));
   const empty = page.querySelectorAll("[data-lvt-keep]");
-  const got = ours.filter(({ data }) => !data.startsWith("lvt]")).length + empty.length;
+  const got = marksIn(page);
   if (got !== marks) return `${got} marks, not ${marks}`;
   for (const { parentElement } of ours) {
-    if (parentElement!.closest("select, text, template")) return `a mark in ${parentElement!.outerHTML}`;
+    if (parentElement!.closest("text, template")) return `a mark in ${parentElement!.outerHTML}`;
   }
   // A <p> without an end tag keeps a <noscript> open here. In a page with scripts, it is one text, but not in an svg.
   for (const [text] of html.replace(/<svg.*?<\/svg>/gs, "").matchAll(/<noscript.*?<\/noscript/gs)) if (text.includes(TOKEN)) return `a mark in ${text}`;
@@ -121,8 +141,9 @@ function parsedProblem({ html, lists }: Rendered, old: TreeNode | undefined, ful
     if (!keep) continue;
     const [, n, first, count] = keep.split(":").map(Number);
     lists[n].from.slice(first, first + count).forEach((place, i) => {
-      const { lead, end, open } = formOf(lists[n].old!);
-      if (i > 0 && !open) el.before(...Array.from(parsed(end + lead).childNodes));
+      const { old, from, form } = lists[n];
+      const around = (at: number) => textsAround(old!.d[from[at]], old!.s!, form);
+      if (i > 0 && !form.open) el.before(...Array.from(parsed(around(first + i - 1).end + around(first + i).lead).childNodes));
       el.before(before.querySelector(`[data-old="${n}:${place}"]`)!.cloneNode(true));
     });
     el.remove();
@@ -140,17 +161,19 @@ function check(tree: TreeNode, old: TreeNode | undefined, changes?: Merged["list
   const same = (what: string, got: unknown, want: unknown) => {
     if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`${what}:\n  ${JSON.stringify(got)}\nwant\n  ${JSON.stringify(want)}`);
   };
-  const want = today(tree);
-  same("the full HTML", fullHTML(tree), want.html);
-  same("the ids", [...rowIdsOf(tree)].sort(), [...want.rowIds].sort());
+  const want = htmlOf(tree);
+  same("the full HTML", fullHTML(tree), want);
+  const parsedTree = JSON.parse(JSON.stringify(tree)); // no node of it was looked at before
+  same("the ids", [...rowIdsOf(tree, changes)].sort(), [...rowIdsOf(parsedTree)].sort());
   for (const [name, rendered] of Object.entries({
     "without the old tree": render(tree),
     "all rows": render(tree, old),
     "short": render(tree, old, changes),
   })) {
-    same(`${name}, filled in`, filledIn(rendered), want.html);
+    same(`${name}, filled in`, filledIn(rendered), want);
+    if (isRefused(rendered)) continue;
     same(`${name}, the marks`, strayMarks(rendered), "");
-    same(`${name}, the slots`, rendered.slots.every((html) => fullHTML(old).includes(html)), true);
+    same(`${name}, the slots`, rendered.slots.every(({ html }) => fullHTML(old).includes(html)), true);
     rendered.lists.forEach((plan, n) => {
       const places = plan.from.filter((place) => place >= 0);
       same(`${name}, one place for one row`, new Set(places).size, places.length);
@@ -164,7 +187,7 @@ function check(tree: TreeNode, old: TreeNode | undefined, changes?: Merged["list
         .flatMap(({ first, count }) => Array.from({ length: count }, (_, i) => first + i));
       same(`${name}, all rows in order`, written, plan.now.d.map((_: unknown, i: number) => i));
     });
-    if (name !== "without the old tree") same(`${name}, the parsed page`, parsedProblem(rendered, old, want.html), "");
+    if (name !== "without the old tree") same(`${name}, the parsed page`, parsedProblem(rendered, old, want), "");
   }
   // A row that is left out has no slot that changed, so both write the same marks.
   if (changes) same("the marked slots", render(tree, old, changes).slots, render(tree, old).slots);
@@ -181,6 +204,7 @@ const step = (tree: TreeNode, message: TreeNode) => {
   if (problems.length) throw new Error(problems.join("\n\n"));
   return { all: render(next, tree), short: render(next, tree, lists), tree: next };
 };
+const htmlsOf = ({ slots }: Rendered): string[] => slots.map(({ html }) => html);
 const count = (html: string, pattern: RegExp): number => [...html.matchAll(pattern)].length;
 
 const dir = process.env.LIVETEMPLATE_FIXTURES_DIR;
@@ -208,7 +232,7 @@ describe("the HTML without marks", () => {
   ])("of %j", (value, html) => {
     expect(fullHTML(value)).toBe(html);
     expect(fullHTML({ s: ["", ""], 0: value })).toBe(html);
-    expect(new TreeRenderer(logger).render({ s: ["", ""], 0: value })).toBe(html);
+    expect(new TreeRenderer().render({ s: ["", ""], 0: value })).toBe(html);
   });
 });
 
@@ -216,7 +240,7 @@ describe("a mark", () => {
   const marksOf = (before: unknown, after: unknown, s = ["<main>", "<input></main>"]): string[] => {
     const { all, short } = step({ s, 0: before }, { 0: after });
     expect(short.slots).toEqual(all.slots);
-    return all.slots;
+    return htmlsOf(all);
   };
 
   it("is around a slot whose elements can be others", () => {
@@ -258,8 +282,6 @@ describe("a mark", () => {
     ["a title", ["<title>", "</title>"], "", el("a")],
     ["a noscript", ["<noscript>", "</noscript>"], "", el("<img>")],
     ["a text of an svg", ["<svg><text>", "</text></svg>"], "", el("<tspan>a</tspan>")],
-    ["a select", ["<select>", "<option>b</select>"], "", el("<option>a</option>")],
-    ["an option", ["<select><option>", "</option></select>"], "", "a"],
     ["a template", ["<template>", "</template>"], "", el("<p>a</p>")],
     ["a pre that begins with a line break", ["<pre>", "</pre>"], "", "\na"],
     ["the end of an open character", ["<p>a &not", "</p>"], "", el("in; b")],
@@ -268,7 +290,7 @@ describe("a mark", () => {
     expect(marksOf(before, after, s)).toEqual([]);
     expect(marksOf(after, before, s)).toEqual([]);
     const inner = { s: ["<main>", "<i>", "</i></main>"], 0: { s, 0: before }, 1: "" };
-    expect(step(inner, { 0: { 0: after }, 1: el("<u></u>") }).all.slots).toEqual([""]);
+    expect(htmlsOf(step(inner, { 0: { 0: after }, 1: el("<u></u>") }).all)).toEqual([""]);
   });
 
   it("is not in a pre before a line break, which the parser drops", () => {
@@ -289,7 +311,7 @@ describe("a mark", () => {
       const s = ["<main>", `${end}x`, "</a><input></main>"];
       const tree = { s, 0: before, 1: "" };
       const { all } = step(tree, { 0: after, 1: el("<i>new</i>") });
-      expect(all.slots).toEqual(marks ? [""] : []);
+      expect(htmlsOf(all)).toEqual(marks ? [""] : []);
       step(tree, { 0: after });
       step(tree, { 1: el("<i>new</i>") });
     });
@@ -297,7 +319,7 @@ describe("a mark", () => {
     it("has no mark until both sides are in content again", () => {
       const tree = { s: ["", "", "></a>", ""], 0: el("<b></b>"), 1: "", 2: "" };
       const { all } = step(tree, { 0: el('<a href="/x"'), 1: "hidden", 2: el("<i></i>") });
-      expect(all.slots).toEqual([""]);
+      expect(htmlsOf(all)).toEqual([""]);
     });
   });
 });
@@ -347,10 +369,10 @@ describe("a list", () => {
 
   it("has numbers and a mark where the page had no list", () => {
     const { short } = step({ s: ["<ul>", "</ul>"], 0: el("<li>none</li>") }, { 0: list(rows(2)) });
-    expect([short.slots, short.marks, rowsIn(short.html)]).toEqual([["<li>none</li>"], 1, 2]);
+    expect([htmlsOf(short), short.marks, rowsIn(short.html)]).toEqual([["<li>none</li>"], 1, 2]);
     expect(short.lists).toMatchObject([{ old: undefined, from: [-1, -1] }]);
     const back = step({ s: ["<ul>", "</ul>"], 0: list(rows(2)) }, { 0: el("<li>none</li>") }).short;
-    expect([back.slots, back.lists]).toEqual([[fullHTML(list(rows(2)))], []]);
+    expect([htmlsOf(back), back.lists]).toEqual([[fullHTML(list(rows(2)))], []]);
     const filled = step({ s: ["<ul>", "</ul>"], 0: { d: [], s: [""] } }, { 0: list(rows(2)) }).short;
     expect([filled.slots, rowsIn(filled.html), filled.lists[0].old!.d]).toEqual([[], 2, []]);
   });
@@ -418,7 +440,6 @@ describe("a list", () => {
       ["no element", ["", " ", ", "]],
       ["a comment after the element", ['<li data-key="', '">', "</li><!-- x -->"]],
       ["a name that is not complete", ["<h", ' title="', '">x</h1>']],
-      ["a slot after the element", ['<li data-key="', '">x</li>', ""]],
       ["a div without an end tag", ['<div data-key="', '">', ""]],
     ])("for rows with %s", (_name, s) => {
       const { all, short } = step(page(3, s), { 0: [["u", "k1", { 1: "new" }]] });
@@ -453,9 +474,9 @@ describe("a list", () => {
 
     it("for a <span> with a </p> that can end a <p> around the list", () => {
       const s = (tag: string) => [`<${tag} data-key="`, '"><i></i>', `</${tag}>`];
-      const change = { 0: [["u", "k1", { 1: "<div>x</div></p>" }]] };
-      expect(step(page(3, s("span")), change).short.lists).toEqual([]);
-      expect(step(page(3, s("li")), change).short.lists.length).toBe(1);
+      const change = { 0: [["u", "k1", { 1: "</p>" }]] };
+      expect(step({ s: ["<p>", "</p>"], 0: list(rows(3), s("span")) }, change).short.lists).toEqual([]);
+      expect(step(page(3, s("span")), change).short.lists.length).toBe(1);
     });
 
     it.each([
@@ -478,11 +499,11 @@ describe("a list", () => {
       expect(step(tree, { 0: [["u", "k1", { 1: "y" }]] }).short.lists).toEqual([]);
     });
 
-    it("in a select, a template or a raw text", () => {
-      for (const tag of ["select", "template", "textarea", "noscript"]) {
+    it("in a template or a raw text", () => {
+      for (const tag of ["template", "textarea", "noscript"]) {
         const s = ['<option data-key="', '">', "</option>"];
         const { short } = step({ s: [`<${tag}>`, `</${tag}><b>`, "</b>"], 0: list(rows(2), s), 1: "" }, { 0: [["r", "k1"]], 1: el("<i></i>") });
-        expect([short.lists, short.slots]).toEqual([[], [""]]);
+        expect([short.lists, htmlsOf(short)]).toEqual([[], [""]]);
       }
     });
   });
@@ -512,7 +533,7 @@ describe("a list", () => {
 
   it("in a <pre>: a line break after rows that are left out stays, so the slot gets its mark", () => {
     const tree = { s: ["<pre>", "", "</pre>"], 0: list(rows(3), ['<b data-key="', '">', "</b>"]), 1: "x" };
-    expect(step(tree, { 1: "\n<i></i>" }).short.slots).toEqual(["x"]);
+    expect(step(tree, { 1: "\n<i></i>" }).short.slots.map(({ html }) => html)).toEqual(["x"]);
   });
 
   it("has no mark when it became empty before a line break of a <pre>", () => {
@@ -525,7 +546,7 @@ describe("a list", () => {
     const link = { 0: "a", 1: el(' class="b"'), 2: el('<a href="/">'), 3: el("</a>") };
     const plain = { 0: "b", 1: "", 2: "", 3: "" };
     const { short } = step({ s: ["<ul>", "</ul>"], 0: list([link, plain], s) }, { 0: [["u", "b", { 2: el("<a>"), 3: el("</a>") }]] });
-    expect([rowsIn(short.html), count(short.html, EMPTY), short.slots]).toEqual([1, 1, ["", ""]]);
+    expect([rowsIn(short.html), count(short.html, EMPTY), htmlsOf(short)]).toEqual([1, 1, ["", ""]]);
   });
 });
 
@@ -551,7 +572,7 @@ describe("random trees", () => {
   }
 
   const TEXTS = ["", "", "a", "; b", "b &amp; c", "&lt;p&gt;", " ", "\n", 0, 7, null];
-  const HTML = ["", "<p>x</p>", "<b>x</b>y", "<li>", "</div>", "<!-- c -->", "<br>", "<i>x</i> <i>y</i>", "<p>", "</p>", "<b>x", "</b>", "<a>", "a &notin"];
+  const HTML = ["", "<option>x</option>", "<input>", "<select>", "<p>x</p>", "<b>x</b>y", "<li>", "</div>", "<!-- c -->", "<br>", "<i>x</i> <i>y</i>", "<p>", "</p>", "<b>x", "</b>", "<a>", "a &notin"];
   const AROUND: string[][] = [
     ["<div>", "</div>"], ["<p>n: ", "</p>"], ["", ""], ["\n  ", "\n"], ["<pre>", "</pre>"], ["<svg><g>", "</g></svg>"], ["<b>", "</b><input>"],
     ["<textarea>", "</textarea>"], ["<select>", "</select>"], ['<i title="', '">t</i>'], ["<i ", ">t</i>"], ["<script>", "</script>"],
@@ -569,6 +590,8 @@ describe("random trees", () => {
     ["<div>", "</div>", ['<p data-key="', '">', "</p>"], "0"],
     ["", "", ['<section id="', '">', "</section>"], "_k"],
     ["<datalist>", "</datalist>", ['<option data-key="', '">', ""], "0"],
+    ["<p>", "</p>", ['<a href="x" data-key="', '">', "</a>", ""], "0"],
+    ["<p>", "</p>", ["", ' <b title="', '">', "</b>\n"], "_k"],
     ["<select>", "</select>", ['<option data-key="', '">', "</option>"], "0"],
     ["<svg>", "</svg>", ['<circle data-key="', '"/>', ""], "0"],
     ["<svg><g>", "</g></svg>", ['<g data-key="', '"><path d=""/><a>', "</a></g>\n"], "0"],

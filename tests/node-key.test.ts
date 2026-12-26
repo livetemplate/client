@@ -72,7 +72,7 @@ describe("rows with an id as their key", () => {
     show({ s: ["<ul>", "</ul>"], 0: list("a", "b") });
     const field = type();
     const rules = show({ 0: [["p", [{ 0: "new" }]]] });
-    expect(rules.y).toEqual([expect.objectContaining({ rule: "y8" })]);
+    expect(rules.y).toEqual([expect.objectContaining({ rule: "y3" })]);
     expect(rules.z).toEqual([expect.objectContaining({ rule: "z7" })]);
     stays(field);
     expect(Array.from(wrapper.querySelectorAll("li"), (li) => li.id)).toEqual(["new", "a", "b"]);
@@ -82,7 +82,7 @@ describe("rows with an id as their key", () => {
     show({ s: ["<ul>", "</ul>"], 0: list("a", "b") });
     const field = type();
     const rules = show({ 0: list("new", "a", "b") });
-    expect(rules.z).toEqual([expect.objectContaining({ rule: "z3" })]);
+    expect(rules.y).toEqual([]);
     stays(field);
   });
 

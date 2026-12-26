@@ -56,12 +56,19 @@ export class Pairing {
   }
 
   /**
-   * Pairs the elements of one slot: by key, by the first key in them, by their look,
-   * and then by their name. `match` answers if the two are a pair now.
+   * Pairs the elements of one slot: those that stay at the start and at the end, and the
+   * others by key, by the first key in them, by their look, and then by their name.
+   * `match` answers if the two are a pair now.
    */
   inSlot(live: Element[], to: Element[], match: (live: Element, to: Element) => boolean): void {
-    if (live.length === 0 || to.length === 0) return;
-    let left = to;
+    const stays = (a: Element, b: Element): boolean => (this.keyOf(a) !== undefined || isEqual(a, b)) && match(a, b);
+    let start = 0;
+    let [end, liveEnd] = [to.length, live.length];
+    while (start < end && start < liveEnd && stays(live[start], to[start])) start++;
+    while (start < end && start < liveEnd && stays(live[liveEnd - 1], to[end - 1])) [end, liveEnd] = [end - 1, liveEnd - 1];
+    live = live.slice(start, liveEnd);
+    let left = to.slice(start, end);
+    if (live.length === 0 || left.length === 0) return;
     const by = (what: (el: Element) => string | undefined): void => {
       const places = new Map<string, Element[]>();
       for (const el of live) {
@@ -78,7 +85,7 @@ export class Pairing {
         return true;
       });
     };
-    if (live.length > 1 || to.length > 1) {
+    if (live.length > 1 || left.length > 1) {
       by((el) => this.tagged(el, this.keyOf(el)));
       by((el) => {
         const first = firstElementOf(el) && findAll(el, this.keyed)[0];
@@ -112,9 +119,10 @@ export class Pairing {
       if (w.key !== undefined) return 8;
       if (!w.el) return 1;
       if (namespaceOf(w.el) !== namespaceOf(el)) return 0;
+      if (isEqual(w.el, el)) return 8;
       const [a, b] = [lookOf(w.el), lookOf(el)];
       if (a !== b) return 1;
-      return isEqual(w.el, el) ? 8 : a === undefined ? 2 : 6;
+      return a === undefined ? 2 : 6;
     };
 
     let start = 0;

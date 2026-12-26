@@ -12,6 +12,7 @@ import {
 } from "../utils/read-node";
 import { OWN_FORM } from "./change-auto-wirer";
 import type { Changes } from "./changes";
+import type { PageMemory } from "./page-memory";
 import type { PatchHooks } from "./patch";
 import { keepElement, visitElement } from "./update-record";
 
@@ -22,7 +23,8 @@ export class PageHooks implements PatchHooks {
 
   constructor(
     readonly fields: UserState,
-    private readonly changes: Changes | undefined
+    private readonly changes: Changes | undefined,
+    private readonly watch: Changes
   ) {}
 
   /** lvt-ignore, on the live element, so that the page can add it and take it away. */
@@ -32,6 +34,11 @@ export class PageHooks implements PatchHooks {
 
   guard(live: Element, to: () => Element): boolean {
     return !hasAttribute(live, "lvt-guard") || this.ask(live, to) || keepElement(live, "guard");
+  }
+
+  /** Whether an element that did not take its last update would take it now. */
+  isBehind(memory: PageMemory): boolean {
+    return memory.isBehind((el, to) => to !== undefined && hasAttribute(el, "lvt-guard") && !this.ask(el, to));
   }
 
   /**
@@ -86,6 +93,10 @@ export class PageHooks implements PatchHooks {
   added(el: Element): void {
     this.fields.added(el);
     this.changes?.add(el);
+  }
+
+  many(): void {
+    this.watch.many();
   }
 }
 

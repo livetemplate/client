@@ -84,7 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The server can change an attribute that `lvt-el:setAttr` or `lvt-el:toggleAttr` set.** The value of the client stayed for good.
 - **A page with a `<script>` in it is read as the browser reads it.** After an update, a `<table>` after an open `<p>` was in that `<p>`, and a `<noscript>` with `&amp;` had the wrong text.
 - **A row that moves keeps its scroll position and the page in its `<iframe>`.** This needs a browser with `moveBefore`, such as Chrome 133.
+- **Rows without an end tag stay correct.** If the rows of a list have no `</li>` or `</tr>`, an update could write the text after the list two times, or lose it. This is legal HTML, so it now works as other lists do.
+- **A `<select>` keeps the option that the user chose when a list changes.** The choice could go to a different option when rows moved, or when the option went to a different place.
+- **A `<select size="4">` without a choice stays without one.** An update inside it chose the first option.
+- **A tick stays right when its row goes.** If the chosen radio button of a group went with its row, the others could all stay empty. Now the group shows what the server says.
 - **A large list becomes empty quickly.** With 10,000 rows, this took 12 seconds in Chrome. It now takes 0.2 seconds.
+- **An update of a large list is quicker.** The client no longer reads the rows that did not change. This applies to each list whose rows are one element, also without `data-key`, and to a change beside such a list.
 
 ### Added
 
@@ -105,6 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A row key has one form in messages: the text as the HTML source has it.** A key `a&b` comes as `a&amp;b`, in the rows and in the operations. The client compares keys in its tree as text, and decodes a key only when it looks for the row on the page, as the browser decodes an attribute. Before, a list with keys such as `data-key="row-{{.ID}}"` lost each row whose key holds `&`, `"`, `'`, `<` or `>` when the list was sorted. This client needs the core version that names it. With an older core, a list with such keys can lose rows.
 - **An update does not connect an attribute that a script set on an element of the page.** Before, the next update that added an element also connected it. This is about `lvt-el:` with an event of the browser, such as `mouseenter`, and about an attribute that you registered with `attribute`. Put the attribute in the template, or add the listener in your script.
 - **The client compares the page with its own code, and no longer with morphdom.** So the npm package has no dependencies. An element with a `data-key` or an `id` stays the same one if the key is the same. Any other element stays if it comes from the same place in the template. A new row with a `data-key` is always a new element. Before, it could get the element and the typed text of a row that went.
+- **An open popover changes at once.** Before, the client left all of it as it was until the popover closed, apart from the rows of a list. It stays open while its content changes. To keep the content of an open popover as it is, put `lvt-guard` on it and cancel `lvt:before-update`.
+- **The list of the server wins over rows that a script of the page added.** Such a row now goes with the next update that changes the page. To keep it, put `lvt-ignore` on the element around the list, or `lvt-guard` with a listener that cancels `lvt:before-update`. If a script moved the rows of the server, for example in a drag, the next update puts them in the sequence of the server.
+- **A change that a script made in a row stays until the server changes this row.** An example is a class. Outside of lists, the next update of the page removes it, as before.
 - **A custom element that changes the HTML inside itself needs `lvt-ignore`.** An example is one that puts a new `<div>` around its children. An update can write the HTML of the template there again. With `lvt-ignore`, the client leaves the element alone. If the server must also change what is inside, make the change again in a handler for `lvt:updated`.
 - **The handlers of an update run in a different sequence.** `onElementAdded` runs first for the elements that got a new attribute, and then for the new elements. `onElement` runs after that, for the elements in the sequence in which they came. Before, both followed the places of the elements in the page.
 

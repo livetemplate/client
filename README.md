@@ -6,7 +6,7 @@ TypeScript/JavaScript client library for LiveTemplate - reactive HTML over the w
 
 ## Overview
 
-The server sends tree-based HTML updates; this client applies them to the DOM. It morphs the existing nodes rather than replacing them, keeps the static parts of the page cached, and carries actions and updates over a WebSocket.
+The server sends tree-based HTML updates; this client applies them to the DOM. It changes the existing nodes rather than replacing them, keeps the static parts of the page cached, and carries actions and updates over a WebSocket.
 
 ## Features
 

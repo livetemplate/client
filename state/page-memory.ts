@@ -4,24 +4,33 @@ import { contains, isInPage } from "../utils/read-node";
 
 /** What Patch remembers of one page. */
 export class PageMemory {
-  /** The elements that did not take their last update. */
-  private readonly refused = new Set<Element>();
+  /** The elements that did not take their last update. One that the page refused has its new HTML. */
+  private readonly refused = new Map<Element, (() => Element) | undefined>();
   /** The elements whose update stopped with an error, so any part of them can be old. */
   private readonly broken = new Set<Element>();
   /** The elements that the client left alone, so their content can be old. */
-  private left = new WeakSet<Element>();
+  private readonly left = new Set<Element>();
   /** The rows of a list, by the list in the tree. */
   private rows = new WeakMap<TreeNode, { parent: Element; els: (Element | undefined)[] }>();
   private lists = new WeakMap<Element, TreeNode[]>();
   private changing = false;
   /** An error made it forget the rows, so a script can have moved one that was known. */
   private forgot = false;
+  /** The elements whose children a script changed since an update looked at all of them. */
+  private touched = new WeakSet<Node>();
+  /** If nobody saw what the scripts did: the elements that an update looked at after that. */
+  private seen: WeakSet<Node> | undefined = new WeakSet();
+  /** How often this update itself changed the children of an element. */
+  private own = new Map<Node, number>();
 
   constructor(readonly keys: NodeKeys) {}
 
-  /** True if an element did not take its last update, so an equal tree must run Patch too. */
-  isBehind(): boolean {
-    return [...this.broken, ...this.refused].some(isInPage);
+  /**
+   * True if an element did not take its last update, so an equal tree must run Patch too.
+   * `waits`: the reason still holds, so Patch would leave the element as it is again.
+   */
+  isBehind(waits: (el: Element, to?: () => Element) => boolean = () => false): boolean {
+    return [...this.broken].some(isInPage) || [...this.refused].some(([el, to]) => isInPage(el) && !waits(el, to));
   }
 
   /**
@@ -31,6 +40,7 @@ export class PageMemory {
   update(root: Element, work: () => void): void {
     if (this.changing) throw new Error("an update came while another one changes the page");
     this.changing = true;
+    this.own = new Map();
     try {
       work();
       this.broken.delete(root);
@@ -48,18 +58,50 @@ export class PageMemory {
     this.rows = new WeakMap();
     this.lists = new WeakMap();
     this.forgot = true;
+    this.touch(undefined);
   }
 
-  /** The elements in `root` that can have old content. Those that are not in the page any more go. */
-  refusedIn(root: Element): Element[] {
-    for (const els of [this.refused, this.broken]) {
-      for (const el of els) if (!contains(root, el) && !isInPage(el)) els.delete(el);
+  /** Scripts changed the children of these elements. Without a list, they can have changed any. */
+  touch(parents: Iterable<Node> | undefined): void {
+    if (!parents) this.seen = new WeakSet();
+    else for (const parent of parents) this.touched.add(parent);
+  }
+
+  /** The update adds, moves or removes a child of an element. */
+  changes(parent: Node | null): void {
+    if (parent) this.own.set(parent, (this.own.get(parent) ?? 0) + 1);
+  }
+
+  /** After an update: how often the children of each element changed. If that is more than the update did, a script did it too. */
+  touchedInUpdate(changed: Map<Node, number> | undefined): void {
+    this.touch(changed && [...changed.keys()].filter((parent) => changed.get(parent) !== this.own.get(parent)));
+  }
+
+  isTouched(parent: Element): boolean {
+    return this.touched.has(parent) || (this.seen !== undefined && !this.seen.has(parent));
+  }
+
+  /** An update compared the full page. */
+  sawAll(): void {
+    this.touched = new WeakSet();
+    this.seen = undefined;
+  }
+
+  /**
+   * The elements in `root` that can have old content. `skips`: the client still leaves the
+   * element alone. Those that are not in the page any more go.
+   */
+  staleIn(root: Element, skips: (el: Element) => boolean): Element[] {
+    const inRoot = (el: Element): boolean => contains(root, el);
+    for (const els of [this.refused, this.broken, this.left]) {
+      for (const el of els.keys()) if (!inRoot(el) && !isInPage(el)) els.delete(el);
     }
-    return [...this.refused, ...this.broken].filter((el) => contains(root, el));
+    const left = [...this.left].filter((el) => inRoot(el) && !skips(el));
+    return [...[...this.refused.keys(), ...this.broken].filter(inRoot), ...left];
   }
 
-  refuse(el: Element): void {
-    this.refused.add(el);
+  refuse(el: Element, to?: () => Element): void {
+    this.refused.set(el, to);
   }
 
   took(el: Element): void {
@@ -70,7 +112,7 @@ export class PageMemory {
   /** `isStale`: something in it did not take its last update. That is not the client's concern any more. */
   leave(el: Element, isStale: boolean): void {
     this.left.add(el);
-    if (isStale) for (const inside of this.refusedIn(el)) this.took(inside);
+    if (isStale) for (const inside of this.staleIn(el, () => true)) this.took(inside);
   }
 
   /** Whether the client left this element alone the last time. */
@@ -90,11 +132,13 @@ export class PageMemory {
 
   /** The children of an element changed, and these are the rows of its lists now. */
   noteRows(parent: Element, now: Map<TreeNode, (Element | undefined)[]>): void {
-    for (const list of this.lists.get(parent) ?? []) {
+    this.lists.get(parent)?.forEach((list) => {
       if (!now.has(list) && this.rows.get(list)?.parent === parent) this.rows.delete(list);
-    }
+    });
     if (now.size === 0) this.lists.delete(parent);
     else this.lists.set(parent, [...now.keys()]);
     now.forEach((els, list) => this.rows.set(list, { parent, els }));
+    this.touched.delete(parent);
+    this.seen?.add(parent);
   }
 }

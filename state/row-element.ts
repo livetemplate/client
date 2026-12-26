@@ -1,6 +1,8 @@
 import type { TreeNode } from "../types";
-import { CONTENT, IN_SVG, IN_TABLE, isOnlyText, scan, scanStatic, TEXT, type Context, type Scanned } from "./html-scanner";
-import { hasNoParagraphAround, OPTIONAL_END } from "./open-elements";
+import {
+  afterElement, isOnlyText, scan, scanStatic, TEXT, type Context, type Scanned, type Token,
+} from "./html-scanner";
+import { OPTIONAL_END } from "./open-elements";
 
 /** What the HTML of a list says about each of its rows. */
 export interface RowForm {
@@ -11,36 +13,45 @@ export interface RowForm {
   end: string;
   /** The template does not close the element, so all that comes next is in it. */
   open: boolean;
-  /** Where a row starts for the reader: CONTENT, IN_SVG or IN_TABLE. */
+  /** A slot of the template is beside the element, so each row can have its own text there. */
+  varies: boolean;
+  /** Where a row starts. A tag in it can end an element around the list. */
   around: Context;
 }
 
 /** The last form of each statics. The place of a template does not change. */
 const forms = new WeakMap<string[], { around: Context; form: RowForm | null }>();
 
-/** Null when the statics show that a row is not one element with a fixed text around it. */
+/** Null when the statics show that a row is not one element with only text around it. */
 export function rowForm(statics: string[], place: Context): RowForm | null {
-  const around = place.isForeign ? IN_SVG : place.isInTable ? IN_TABLE : CONTENT;
+  const around = afterElement(place);
   let known = forms.get(statics);
   if (known?.around !== around) forms.set(statics, (known = { around, form: readForm(statics, around) }));
   return known.form;
 }
 
 function readForm(statics: string[], around: Context): RowForm | null {
+  const first = statics.findIndex((html) => html.includes("<"));
   // The name must end here, so <h{{.Level}}> does not count.
-  const start = /^([^<]*)<([a-z][^\s/>]*)[\s/>]/i.exec(statics[0] ?? "");
+  const start = /^([^<]*)<([a-z][^\s/>]*)[\s/>]/i.exec(statics[first] ?? "");
   if (!start) return null;
   const [, lead, name] = start;
   const tag = name.toLowerCase();
-  let scanned = scanStatic(around, statics, 0);
-  for (let i = 1; i < statics.length; i++) scanned = scanStatic(scanned.end, statics, i);
-  const last = scanned.tokens.filter((token) => token.tag !== TEXT).pop();
-  if (last?.tag === (last?.empty ? tag : `/${tag}`)) {
-    const html = statics[statics.length - 1];
-    return { tag, lead, end: html.slice(html.length - last.left), open: false, around };
-  }
+  let place = around;
+  let last: Token | undefined;
+  let end = "";
+  let varies = first > 0;
+  statics.forEach((html, i) => {
+    const scanned = scanStatic(place, statics, i);
+    place = scanned.end;
+    const token = scanned.tokens.filter((token) => token.tag !== TEXT).pop();
+    if (token) [last, end] = [token, html.slice(html.length - token.left)];
+    else if (i === statics.length - 1) varies = true;
+  });
+  if (last?.tag === (last?.empty ? tag : `/${tag}`)) return { tag, lead, end, open: false, varies, around };
   // In an svg, no element ends without an end tag.
-  return OPTIONAL_END.has(tag) && around !== IN_SVG ? { tag, lead, end: "", open: true, around } : null;
+  const canBeOpen = first === 0 && OPTIONAL_END.has(tag) && !around.isForeign;
+  return canBeOpen ? { tag, lead, end: "", open: true, varies: false, around } : null;
 }
 
 /** The lists whose rows were all looked at, and what came out. The nodes never change. */
@@ -67,6 +78,8 @@ type Part = "before" | "in" | "after";
 
 /** What a static text did to a row the last time. */
 interface Step {
+  /** Where the row starts. A list in a row is also read as a part of that row. */
+  around: Context;
   from: Context;
   part: Part;
   to: Context;
@@ -84,12 +97,9 @@ class RowReader {
   private readonly outside: number;
   private part: Part = "before";
 
-  private readonly endOfParagraph: string;
-
   constructor(private readonly form: RowForm) {
     this.place = form.around;
     this.outside = form.around.open.length;
-    this.endOfParagraph = hasNoParagraphAround(form.tag) ? "/p" : "";
   }
 
   isElement(row: any, statics: string[]): boolean {
@@ -114,16 +124,16 @@ class RowReader {
     for (let i = 0; i <= last; i++) {
       const { place, part } = this;
       let step = known[i];
-      if (step?.from !== place || step.part !== part) {
+      if (step?.from !== place || step.part !== part || step.around !== this.form.around) {
         const scanned = scanStatic(place, statics, i);
-        known[i] = step = { from: place, part, to: scanned.end, next: this.after(part, scanned) };
+        known[i] = step = { around: this.form.around, from: place, part, to: scanned.end, next: this.after(part, scanned) };
       }
       if (!step.next) return false;
       this.place = step.to;
       this.part = step.next;
       if (i === last) break;
-      // What comes after the element must be the same for all rows.
-      if (step.next === "after" || !this.value(values[i])) return false;
+      // Beside the element, a value can only have text.
+      if (!this.value(values[i]) || (step.next !== "in" && this.part !== step.next)) return false;
     }
     return true;
   }
@@ -148,7 +158,8 @@ class RowReader {
     for (const { tag, depth: all, stray, empty } of tokens) {
       if (tag === TEXT && !stray) continue;
       const depth = all - this.outside;
-      if (stray && part === "in" && tag === this.endOfParagraph) continue;
+      // No <p> is open, so the parser adds an empty one.
+      if (stray && part === "in" && tag === "/p") continue;
       if (part === "after" || stray || depth < 0) return undefined;
       if (part === "before") part = empty ? "after" : "in";
       else if (depth === 0 && tag.startsWith("/")) part = "after";

@@ -83,7 +83,7 @@ describe("an update that comes while another one changes the page", () => {
       message({ 1: "d" });
     });
     message({ 0: "", 1: "b" });
-    expect(results).toEqual(["z3 a", "z3 b", "z3 c", "z3 d"]);
+    expect(results).toEqual(["z3 a", "z7 b", "z7 c", "z7 d"]);
   });
 
   it("comes before an update that an event of that one starts later", () => {
@@ -137,7 +137,7 @@ describe("an update that comes while another one changes the page", () => {
       throw new Error("boom");
     });
     const rules = client.updateDOM(wrapper, { 0: "", 1: "b" });
-    expect(rules).toMatchObject({ ok: true, z: [{ rule: "z3", because: "Error: boom" }, { rule: "z8" }] });
+    expect(rules).toMatchObject({ ok: true, z: [{ rule: "z7", because: "Error: boom" }, { rule: "z8" }] });
     expect(wrapper.innerHTML).toBe("<main><p>c</p></main>");
   });
 });
@@ -156,18 +156,18 @@ describe("after an error in Patch", () => {
     expect(failed).toMatchObject({ ok: false, failed: { stage: "patch" } });
     expect(client.getTreeState()[1]).toBe("1");
     // No value changed, but the page does not show the tree.
-    expect(ruleOf(client.updateDOM(wrapper, {}))).toBe("z3");
+    expect(ruleOf(client.updateDOM(wrapper, {}))).toBe("z7");
     expect(wrapper.textContent).toBe("ab1");
     expect(ruleOf(client.updateDOM(wrapper, {}))).toBe("z1");
   });
 
-  it("no list changes only its rows until the page is right", () => {
+  it("the next change of a row finds the page as it was", () => {
     client.updateDOM(wrapper, { s: ["<ul>", "</ul>"], 0: list("a", "b") });
     jest.spyOn(client.treeRenderer, "keep").mockImplementationOnce(() => {
       throw new Error("boom");
     });
     expect(client.updateDOM(wrapper, { 0: [["r", "a"]] }).ok).toBe(false);
-    expect(client.updateDOM(wrapper, { 0: [["r", "b"]] }).y[0].rule).toBe("y2");
+    expect(client.updateDOM(wrapper, { 0: [["r", "b"]] }).ok).toBe(true);
     expect(wrapper.textContent).toBe("a");
   });
 });
@@ -192,7 +192,7 @@ it("compares the page again with all of the HTML when the browser dropped a mark
     const rendered = render(...args);
     return { ...rendered, html: rendered.html.replace(/<!--.*?-->/, "") };
   });
-  expect(ruleOf(client.updateDOM(wrapper, { 0: html("<b>new</b>") }))).toBe("z3 z8");
+  expect(ruleOf(client.updateDOM(wrapper, { 0: html("<b>new</b>") }))).toBe("z7 z8");
   expect(wrapper.innerHTML).toBe("<main><b>new</b><input></main>");
   expect(find("input")).toBe(input);
 });
@@ -347,7 +347,7 @@ describe("when rows of a list change", () => {
       "New ", "Amount 100", "Discount ",
     ]);
     expect(wrapper.querySelectorAll("input")[1]).toBe(field);
-    expect(rules.y[0].rule).toBe("y8"); // the rows still change in place
+    expect(rules.y[0].rule).toBe("y3"); // Render still leaves out the row that stays
   });
 
   it("an element that the client does not own stays when another one goes and one comes", () => {
@@ -398,9 +398,10 @@ describe("when rows of a list change", () => {
   it("those that go together go in one step", () => {
     const keys = Array.from({ length: 50 }, (_, i) => `k${i}`);
     client.updateDOM(wrapper, page("", listOf(LI, ...keys)));
-    const remove = jest.spyOn(client.rangeDomApplier, "removeRows");
+    const read = jest.spyOn(Element.prototype, "getAttribute");
     client.updateDOM(wrapper, { 1: [...keys.slice(1).map((k) => ["r", k]), ["a", [item("new")]]] });
-    expect(remove).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.length).toBeLessThan(500); // not for each of them a look at all others
+    read.mockRestore();
     expect(wrapper.textContent).toBe("k0new");
   });
 
@@ -424,7 +425,7 @@ describe("an update without a change", () => {
   it("does not compare the page, also if the user is in a field", () => {
     client.updateDOM(wrapper, { s: [`<input value="`, `">`], 0: "a" });
     find("input").focus();
-    expect(ruleOf(client.updateDOM(wrapper, { 0: "b" }))).toBe("z3");
+    expect(ruleOf(client.updateDOM(wrapper, { 0: "b" }))).toBe("z7");
     expect(ruleOf(client.updateDOM(wrapper, {}))).toBe("z1");
   });
 });
@@ -452,7 +453,7 @@ it("an update of rows that the parser puts at other places compares the full pag
   client.updateDOM(wrapper, page("v"));
   const update = client.updateDOM(wrapper, { 0: { 0: ["a", "b", "c"].map((k) => ["u", k, { 1: "w" }]) } });
   expect(update.ok).toBe(true);
-  expect(ruleOf(update)).toBe("z3 z8");
+  expect(ruleOf(update)).toBe("z7 z8");
   const wanted = document.createElement("div");
   wanted.innerHTML = rendering.fullHTML(page("w"));
   expect(wrapper.innerHTML).toBe(wanted.innerHTML);

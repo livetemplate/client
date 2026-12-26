@@ -1,9 +1,9 @@
-import type { TreeNode } from "../types";
 import { countControlKeys } from "../utils/control-key";
 import { decodeKey } from "../utils/decode-key";
 import {
   cloneOf,
   contains,
+  countOf,
   documentOf,
   elementsIn,
   findAll,
@@ -17,6 +17,7 @@ import {
   matches,
   nameOf,
   namespaceOf,
+  nextElementOf,
   nextOf,
   nodesIn,
   parentOf,
@@ -26,20 +27,25 @@ import {
   textOf,
   typeOf,
 } from "../utils/read-node";
+import { chooseAsNew } from "../utils/select-choice";
 import { takeMarks, type Marks, type Part, type RowsPart } from "./marks";
 import { rowKey } from "./merge";
 import type { PageMemory } from "./page-memory";
 import { Pairing, type Wanted } from "./pairing";
 import type { PatchHooks } from "./patch";
-import { fullHTML, type Rendered, type RowPlan } from "./render";
+import type { Rendered, RowPlan } from "./render";
+import type { RowForm } from "./row-element";
+import { inFullOf, rowElements, textsBefore } from "./row-nodes";
 
 /** The page does not fit the marks. Thrown before the first hook and the first change. */
 export class NeedsAllRows extends Error {}
 
 /** Elements that the rule for the user owns, so an equal one can still need a write. */
-export const FIELDS = "input,textarea,select,details,dialog,[popover]";
+const FIELDS = "input,textarea,select,details,dialog,[popover]";
+/** They hold nothing of the user, and the browser changes the choice of two selects when one of them moves. */
+const CHOICES = new Set(["OPTION", "OPTGROUP"]);
 /** Elements that need a look although they are equal. `isEqualNode` does not compare what is in a <template>. */
-export const LOOK_INSIDE = `${FIELDS},template`;
+const LOOK_INSIDE = `${FIELDS},template`;
 
 /**
  * What one update asks the page before it changes. All Plans of the update share it, so
@@ -54,13 +60,14 @@ export class PageBefore {
   readonly owned: Set<Node>;
   /** The element with the focus, and those around it. */
   readonly focused: Set<Node>;
+  private staleBy: Map<Node | null, Set<Node>> | undefined;
 
   constructor(
     root: Element,
     readonly hooks: PatchHooks,
     readonly memory: PageMemory
   ) {
-    this.refused = new Set(memory.refusedIn(root));
+    this.refused = new Set(memory.staleIn(root, (el) => hooks.skip(el)));
     this.stale = pathsTo(this.refused, root);
     this.owned = pathsTo(hooks.owned(root), root);
     const { activeElement } = documentOf(root);
@@ -70,6 +77,20 @@ export class PageBefore {
   /** Whether an equal element can still need a write. */
   needsALook(live: Node): boolean {
     return this.stale.has(live) || this.owned.has(live);
+  }
+
+  /** The children of an element that are stale. A row that stays has what the client owns already. */
+  staleIn(parent: Element): Set<Node> | undefined {
+    if (!this.staleBy) {
+      this.staleBy = new Map();
+      for (const n of this.stale) {
+        const around = parentOf(n);
+        const inside = this.staleBy.get(around);
+        if (inside) inside.add(n);
+        else this.staleBy.set(around, new Set([n]));
+      }
+    }
+    return this.staleBy.get(parent);
   }
 
   /** Whether the content of an element can be older than the old tree. */
@@ -85,6 +106,8 @@ export interface ElementPlan {
   live: Element;
   to: Element;
   refused: boolean;
+  /** All of the new HTML, for a refused one. */
+  inFull?: () => Element;
   /** Something differs, so the attributes are written. */
   differs: boolean;
   field: boolean;
@@ -99,24 +122,28 @@ export interface Place {
   texts: ChildNode[];
   to?: Element;
   live?: Element;
+  /** They follow each other in the page, with the right texts between them. */
   run?: Element[];
-  /** For a row: its list and its number there. */
-  row?: RowsPart;
+  /** For a row: its list and its number there. For a run, those of its first row. */
+  row?: Pick<RowsPart, "list" | "first">;
+  /** The place in the page now, of the element or of the first row, if that is known. */
+  at?: number;
+  /** The change of the element. */
+  plan?: ElementPlan;
 }
 
 export interface ChildrenPlan {
   live: Element;
   to: Element;
-  /** The page has the elements that the old tree says, in this order. */
-  fits: boolean;
   /** Texts that change, when the elements stay. */
   texts: [ChildNode, string | null][];
+  /** When the elements stay, those that change. */
+  plans: ElementPlan[];
   /** All that comes in the element, when an element comes, goes or moves. */
   places?: Place[];
   /** The texts after the last place. */
   end: ChildNode[];
   gone: Element[];
-  plans: ElementPlan[];
 }
 
 /** An element that went and came at another place. */
@@ -131,29 +158,45 @@ interface Adoption {
   seat?: Text;
 }
 
-/** A part of the parent, with all rows of one list together. */
+interface SlotUnit {
+  kind: "slot";
+  to: Element[];
+  slot: number;
+  count: number;
+}
+
+/** A part of the parent, with all rows of one list together. `count` is the number of elements that the page should have for it. */
 type Unit =
-  /** `els` are the elements that the page should have for it. */
-  | { kind: "static"; to: Element[]; els: Element[]; count: number }
-  | { kind: "slot"; to: Element[]; els: Element[]; count: number }
+  | { kind: "static"; to: Element[]; count: number }
+  | SlotUnit
   | { kind: "list"; list: number; rows: RowsPart[]; count: number };
 
 /** The rows of a list that are known, by the number of the list. */
 type KnownRows = Map<number, (Element | undefined)[] | undefined>;
 
-interface Fit {
-  /** The elements of the page, by unit. */
-  before: Element[][];
+/** The elements of the page that the old tree says. */
+interface Found {
+  /** By unit. Undefined for one that the page does not have. */
+  before: (Element | undefined)[][];
   /** The key of a row says which one it is, because no other element has it. */
   keysTell: boolean;
 }
 
+/** The page has them all, in this order. */
+interface Fit extends Found {
+  before: Element[][];
+  /** No script changed the children, so the place says which one it is. */
+  placeTells: boolean;
+}
+
 interface Pairs {
+  /** The elements of the page, by those of the new HTML. */
   pairs: Map<Element, Element>;
   /** The rows of the page, by the empty row that stands for them. */
-  runs: Map<Element, Element[]>;
-  /** The elements of the page that have a partner. */
-  used: Set<Element>;
+  runs: Map<Element, Place[]>;
+  /** Where the elements of the page are, for most of them. */
+  at: Map<Element, number>;
+  gone: Element[];
 }
 
 /**
@@ -163,7 +206,7 @@ interface Pairs {
 export class Plan {
   readonly pairing: Pairing;
   readonly lists: RowPlan[];
-  private readonly slots: string[];
+  private readonly slots: Rendered["slots"];
   private readonly memory: PageMemory;
   readonly marks: Marks | undefined;
   /** The elements of the new HTML with a part in them that has a mark. */
@@ -174,7 +217,7 @@ export class Plan {
   private readonly looks = new Set<Node>();
   private readonly hasShadows: boolean;
   /** The open <details> of the new HTML that are in a group. */
-  readonly opened: Element[] = [];
+  readonly opened = new Set<Element>();
 
   /** The tops that have no partner in their parent. */
   private readonly gone = new Set<Element>();
@@ -182,6 +225,8 @@ export class Plan {
   /** By the element of the new HTML that it replaces. */
   readonly adopted = new Map<Element, Adoption>();
   private readonly adoptedLive = new Set<Element>();
+  /** The adopted elements and those around them, old and new. Two of them are never equal. */
+  private readonly crossed = new Set<Node>();
   readonly adoptedIn = new Map<Element, Adoption[]>();
   readonly listsIn = new Map<Element, Element[]>();
   private readonly visited = new Set<Element>();
@@ -189,8 +234,7 @@ export class Plan {
   /** How often the page or the new HTML has the key of a field. */
   private fields: Map<string, number> | undefined;
   private readonly parsed = new Map<string, Element[]>();
-  /** By the HTML of the rows. The parser can leave out a row, so by the name of the parent too. */
-  private readonly spaces = new Map<string[], Map<string, ChildNode[]>>();
+  private readonly spaces = new Map<RowForm, ChildNode[]>();
 
   constructor(
     private readonly live: Element,
@@ -211,20 +255,20 @@ export class Plan {
         if (kept && count > 0) addPath(this.open, parentOf(el), to);
       });
     }
-    this.look(to);
+    this.look(findFrom(to, LOOK_INSIDE));
     this.hasShadows = findAll(to, "template[shadowrootmode]").length > 0;
   }
 
-  private look(root: Element): void {
-    for (const el of findFrom(root, LOOK_INSIDE)) {
+  private look(els: Iterable<Element>): void {
+    for (const el of els) {
       addPath(this.looks, el, this.to);
-      if (matches(el, "details[name][open]")) this.opened.push(el);
+      if (matches(el, "details[name][open]")) this.opened.add(el);
     }
   }
 
   /** Whether an equal element can need a write, because of what is in it. */
   private needsALook(live: Element, to: Element): boolean {
-    return this.looks.has(to) || this.marked.has(to) || this.page.needsALook(live);
+    return this.looks.has(to) || this.marked.has(to) || this.crossed.has(to) || this.crossed.has(live) || this.page.needsALook(live);
   }
 
   private isSame(live: Element, to: Element): boolean {
@@ -239,9 +283,11 @@ export class Plan {
     // Most elements are equal, so the questions come after this.
     if (same && !look) return undefined;
     const plan: ElementPlan = { live, to, refused: false, differs: true, field: false };
-    if (!hooks.guard(live, () => this.inFull(to))) return { ...plan, refused: true };
+    const { lists, marks, open } = this;
+    const inFull = (): Element => (marks ? inFullOf(to, lists, marks.rows, open) : to);
+    if (!hooks.guard(live, inFull)) return { ...plan, refused: true, inFull };
     let written = hooks.own(live, to);
-    if (hooks.skip(live, to)) {
+    if (hooks.skip(live)) {
       memory.leave(live, stale.has(live));
       return undefined;
     }
@@ -255,7 +301,7 @@ export class Plan {
     if (same && !look) return undefined;
 
     plan.differs = !same;
-    plan.field = matches(to, FIELDS);
+    plan.field = this.looks.has(to) && matches(to, FIELDS);
     plan.content = contentOf(live, to);
     if (plan.content === undefined) plan.inside = this.planChildren(live, to, same, unsure);
     return same && !plan.field && !plan.content && !plan.inside ? undefined : plan;
@@ -268,40 +314,35 @@ export class Plan {
       if (plan !== null) return plan;
     }
     this.visited.add(to);
-    const had = elementsIn(live).filter((el) => !this.adoptedLive.has(el));
-    const pairs = new Map<Element, Element>();
-    const runs = new Map<Element, Element[]>();
-    const used = new Set<Element>();
-    const fits = this.pair(live, to, parts ?? statics(to), had, unsure, { pairs, runs, used });
-
-    const plan: ChildrenPlan = { live, to, fits, texts: [], places: [], end: [], gone: [], plans: [] };
+    const { pairs, runs, at, gone } = this.pair(live, to, parts ?? statics(to), unsure);
+    const places: Place[] = [];
     let texts: ChildNode[] = [];
     for (const n of nodesIn(to)) {
       if (!isElement(n)) {
         texts.push(n);
         continue;
       }
-      const row = this.marks?.rows.get(n);
       const run = runs.get(n);
-      const partner = pairs.get(n);
-      plan.places!.push(run ? { texts, run, row } : { texts, to: n, live: partner, row });
-      texts = [];
-      if (partner) {
-        // Two equal parents have equal children only at the same place, and this pair can cross.
-        const inside = this.planElement(partner, n, undefined, unsure);
-        if (inside) plan.plans.push(inside);
-      } else if (!run && !this.adopted.has(n)) {
-        this.fillRows(n);
-        this.fresh.add(n);
+      if (run) {
+        run[0].texts = texts;
+        for (const place of run) places.push(place);
+      } else {
+        const partner = pairs.get(n);
+        const place: Place = { texts, to: n, live: partner, row: this.marks?.rows.get(n) };
+        places.push(place);
+        if (partner) {
+          place.at = at.get(partner);
+          // Two equal parents have equal children only at the same place, and this pair can cross.
+          place.plan = this.planElement(partner, n, undefined, unsure);
+        } else if (!this.adopted.has(n)) {
+          this.fillRows(n);
+          this.fresh.add(n);
+        }
       }
+      texts = [];
     }
-    plan.end = texts;
-    for (const el of had) {
-      if (used.has(el)) continue;
-      plan.gone.push(el);
-      this.gone.add(el);
-    }
-    return plan;
+    for (const el of gone) this.gone.add(el);
+    return { live, to, texts: [], plans: [], places, end: texts, gone };
   }
 
   /** The usual case: both have the same children in the same order. Null when they do not. */
@@ -311,7 +352,8 @@ export class Plan {
     same: boolean,
     unsure: boolean
   ): ChildrenPlan | undefined | null {
-    const plan: ChildrenPlan = { live, to, fits: true, texts: [], end: [], gone: [], plans: [] };
+    if (this.memory.isTouched(live) && countOf(live) !== countOf(to)) return null;
+    const plan: ChildrenPlan = { live, to, texts: [], end: [], gone: [], plans: [] };
     const pairs: [Element, Element, boolean][] = [];
     let a = firstOf(live);
     let b = firstOf(to);
@@ -332,65 +374,84 @@ export class Plan {
     return plan.texts.length + plan.plans.length > 0 ? plan : undefined;
   }
 
-  /** Finds the element in the page for each element of `parts`. True if the page has what the old tree says. */
-  private pair(
-    live: Element,
-    to: Element,
-    parts: Part[],
-    had: Element[],
-    unsure: boolean,
-    { pairs, runs, used }: Pairs
-  ): boolean {
+  /** Finds the element in the page for each element of `parts`. */
+  private pair(live: Element, to: Element, parts: Part[], unsure: boolean): Pairs {
     const { pairing } = this;
-    const units = this.unitsOf(parts, to);
+    const units = this.unitsOf(parts, live, to);
     const lists: KnownRows = new Map();
     for (const unit of units) {
       if (unit.kind === "list") lists.set(unit.list, this.memory.rowsOf(this.lists[unit.list].old, live));
     }
-    const fitting = unsure ? undefined : this.fit(live, units, lists, had);
-    const before = fitting?.before ?? this.find(live, to, units, lists, had);
+    const fit = unsure ? undefined : this.fit(live, to, units, lists);
+    const had = fit ? undefined : elementsIn(live).filter((el) => !this.adoptedLive.has(el));
+    const { before, keysTell } = fit ?? this.find(live, to, units, lists, had!, unsure);
 
+    const pairs = new Map<Element, Element>();
+    const runs = new Map<Element, Place[]>();
+    const at = new Map<Element, number>();
+    had?.forEach((el, i) => at.set(el, i));
+    const used = new Set<Element>();
     const match = (el: Element | undefined, wanted: Element): boolean => {
       if (!el || used.has(el) || !pairing.alike(el, wanted)) return false;
       used.add(el);
       pairs.set(wanted, el);
       return true;
     };
+    const free: Element[] = [];
+    let start = 0;
     units.forEach((unit, u) => {
-      if (unit.kind === "static") match(before[u][0], unit.to[0]);
-      else if (unit.kind === "slot") {
-        pairing.inSlot(before[u].filter((el): el is Element => !!el), unit.to, match);
+      const els = before[u];
+      if (unit.kind === "list") {
+        const known =
+          lists.get(unit.list) !== undefined || fit?.placeTells || (keysTell && this.lists[unit.list].key !== undefined);
+        const rows = new PageRows(els, fit ? start : undefined, known, at);
+        for (const el of this.pairRows(unit.rows, this.lists[unit.list], rows, live, match, runs)) free.push(el);
       } else {
-        const known = lists.get(unit.list) !== undefined || (!!fitting?.keysTell && this.lists[unit.list].key !== undefined);
-        this.pairRows(unit, before[u], known, match, runs, used);
+        if (fit) for (let i = 0; i < els.length; i++) at.set(els[i]!, start + i);
+        if (unit.kind === "static") match(els[0], unit.to[0]);
+        else pairing.inSlot(els.filter((el): el is Element => !!el), unit.to, match);
+        for (const el of els) if (el) free.push(el);
       }
+      start += els.length;
     });
+    const isLeft = (el: Element): boolean => !used.has(el);
+    let gone = free.filter(isLeft);
+    if (had) {
+      const placed = new Set(free);
+      for (const run of runs.values()) for (const place of run) for (const el of place.run!) used.add(el);
+      for (const el of had) if (isLeft(el) && !placed.has(el)) gone.push(el);
+    }
 
     // What is left in one part and in another one: by key only.
-    const left = elementsIn(to).filter((el) => !pairs.has(el) && !runs.has(el) && !this.adopted.has(el));
-    const rest = left.length > 0 && used.size < had.length ? had.filter((el) => !used.has(el)) : [];
-    const byKey = new Map<string, Element | null>();
-    for (const el of rest) {
-      const key = pairing.keyOf(el);
-      if (key !== undefined) byKey.set(key, byKey.has(key) ? null : el);
+    if (gone.length > 0) {
+      const byKey = new Map<string, Element | null>();
+      for (const el of gone) {
+        const key = pairing.keyOf(el);
+        if (key !== undefined) byKey.set(key, byKey.has(key) ? null : el);
+      }
+      for (let el = byKey.size > 0 ? firstElementOf(to) : null; el; el = nextElementOf(el)) {
+        if (pairs.has(el) || runs.has(el) || this.adopted.has(el)) continue;
+        const key = pairing.keyOf(el);
+        if (key !== undefined) match(byKey.get(key) ?? undefined, el);
+      }
+      gone = gone.filter(isLeft);
     }
-    for (const el of byKey.size > 0 ? left : []) {
-      const key = pairing.keyOf(el);
-      if (key !== undefined) match(byKey.get(key) ?? undefined, el);
-    }
-    return fitting !== undefined;
+    return { pairs, runs, at, gone };
   }
 
-  private unitsOf(parts: Part[], to: Element): Unit[] {
+  private unitsOf(parts: Part[], live: Element, to: Element): Unit[] {
     const units: Unit[] = [];
+    /** A slot whose HTML does not say its count. */
+    const unknown: SlotUnit[] = [];
     const lists = new Map<number, RowsPart[]>();
     for (const part of parts) {
       if (part.kind === "static") {
-        const els = [part.el];
-        if (!this.adopted.has(part.el)) units.push({ kind: "static", to: els, els, count: 1 });
+        if (!this.adopted.has(part.el)) units.push({ kind: "static", to: [part.el], count: 1 });
       } else if (part.kind === "slot") {
-        const els = this.elementsOf(this.slots[part.slot], to);
-        units.push({ kind: "slot", to: part.els, els, count: els.length });
+        const count = this.slots[part.slot].elements;
+        const unit: SlotUnit = { kind: "slot", to: part.els, slot: part.slot, count: count ?? 0 };
+        units.push(unit);
+        if (count === undefined) unknown.push(unit);
       } else if (part.kind === "empty") {
         units.push({ kind: "list", list: part.list, rows: [], count: this.lists[part.list].old!.d.length });
       } else if (lists.has(part.list)) lists.get(part.list)!.push(part);
@@ -401,11 +462,21 @@ export class Plan {
         units.push({ kind: "list", list: part.list, rows, count });
       }
     }
+    // A slot can have thousands of rows, so its old HTML is parsed only if the page does not tell the count.
+    const rest = countOf(live) - units.reduce((sum, { count }) => sum + count, 0);
+    const tells = unknown.length === 1 && rest >= 0 && !this.memory.isTouched(live) && !units.some(({ kind }) => kind === "list");
+    for (const unit of unknown) unit.count = tells ? rest : this.elementsOf(unit.slot, to).length;
     return units;
   }
 
+  /** What the old tree says that the page has for a unit that is no list. */
+  private elementsThen(unit: Exclude<Unit, { kind: "list" }>, parent: Element): Element[] {
+    return unit.kind === "static" ? unit.to : this.elementsOf(unit.slot, parent);
+  }
+
   /** The elements of a slot of the old tree. Many slots have the same HTML. */
-  private elementsOf(html: string, parent: Element): Element[] {
+  private elementsOf(slot: number, parent: Element): Element[] {
+    const { html } = this.slots[slot];
     if (!html.includes("<")) return [];
     const key = `${nameOf(parent)} ${html}`;
     let els = this.parsed.get(key);
@@ -420,29 +491,56 @@ export class Plan {
     return value ? (key === "id" ? `#${value}` : value) : undefined;
   }
 
-  /** Divides the elements of the page by the counts of the old tree. Undefined if they do not fit. */
-  private fit(live: Element, units: Unit[], lists: KnownRows, had: Element[]): Fit | undefined {
-    let total = 0;
-    for (const { count } of units) total += count;
-    if (total !== had.length) return undefined;
-    const before: Element[][] = [];
-    const keys = new Set<string>();
-    // Before the first update, the page is that of the tree.
+  /**
+   * Divides the elements of the page by the counts of the old tree. Undefined if they do
+   * not fit. If no script changed the children, each one is where the tree says.
+   */
+  private fit(live: Element, to: Element, units: Unit[], lists: KnownRows): Fit | undefined {
+    const isTouched = this.memory.isTouched(live);
     let keysTell = !this.memory.hadRows(live);
-    let at = 0;
+    const keys = new Set<string>();
+    const before: Element[][] = [];
+    let next = firstElementOf(live);
     for (const unit of units) {
-      const els = had.slice(at, (at += unit.count));
-      before.push(els);
       const known = unit.kind === "list" ? lists.get(unit.list) : undefined;
+      if (known) {
+        for (const row of known) {
+          if (next !== row) return undefined;
+          next = nextElementOf(next as Element);
+        }
+        before.push(known as Element[]);
+        continue;
+      }
+      const els: Element[] = [];
+      for (let i = 0; i < unit.count; i++) {
+        if (!next) return undefined;
+        els.push(next);
+        next = nextElementOf(next);
+      }
+      before.push(els);
+      if (!isTouched) continue;
+      const then = unit.kind === "list" ? undefined : this.elementsThen(unit, to);
       const fits = els.every((el, i) => {
-        if (known) return el === known[i];
-        const key = unit.kind === "list" ? this.keyThen(this.lists[unit.list], i) : this.memory.keys.of(unit.els[i]);
+        const key = unit.kind === "list" ? this.keyThen(this.lists[unit.list], i) : this.memory.keys.of(then![i]);
         if (keysTell && key !== undefined) keysTell = keys.size < keys.add(key).size;
-        return unit.kind === "list" ? key === this.memory.keys.of(el) : this.pairing.alike(el, unit.els[i]);
+        return then ? this.pairing.alike(el, then[i]) : key === this.memory.keys.of(el);
       });
       if (!fits) return undefined;
     }
-    return { before, keysTell };
+    if (next || (this.adoptedLive.size > 0 && before.some((els) => els.some((el) => this.adoptedLive.has(el))))) return undefined;
+    return { before, placeTells: !isTouched, keysTell };
+  }
+
+  /** Undefined if two elements have the same key. */
+  private byOwnKey(els: Element[]): Map<string, Element> | undefined {
+    const found = new Map<string, Element>();
+    for (const el of els) {
+      const key = this.pairing.keyOf(el);
+      if (key === undefined) continue;
+      if (found.has(key)) return undefined;
+      found.set(key, el);
+    }
+    return found;
   }
 
   /** The same for a page that a script changed: finds the most likely place of each element. */
@@ -451,15 +549,17 @@ export class Plan {
     to: Element,
     units: Unit[],
     lists: KnownRows,
-    had: Element[]
-  ): (Element | undefined)[][] {
+    had: Element[],
+    unsure: boolean
+  ): Found {
     const before: (Element | undefined)[][] = units.map(({ count }) => new Array(count).fill(undefined));
     const known = new Set<Element>();
     const wanted: Wanted[] = [];
     const places: [number, number][] = [];
+    let keysTell = !unsure && !this.memory.hadRows(live);
     units.forEach((unit, u) => {
       if (unit.kind !== "list") {
-        unit.els.forEach((el, i) => {
+        this.elementsThen(unit, to).forEach((el, i) => {
           wanted.push(this.pairing.wanted(el));
           places.push([u, i]);
         });
@@ -477,156 +577,169 @@ export class Plan {
         return;
       }
       if (count === 0) return;
-      const els = this.rowNodes(plan.old!, to, 0, plan.key ? 1 : count).filter(isElement);
+      const rowsThen = Array.from({ length: plan.key ? 1 : count }, (_, i) => i);
+      const els = rowElements(plan.old!, plan.form, to, rowsThen);
       for (let i = 0; i < count; i++) {
-        wanted.push({ name: els[0] ? nameOf(els[0]) : "", key: this.keyThen(plan, i), el: plan.key ? undefined : els[i] });
+        const key = this.keyThen(plan, i);
+        if (plan.key && key === undefined) keysTell = false;
+        wanted.push({ name: els[0] ? nameOf(els[0]) : "", key, el: plan.key ? undefined : els[i] });
         places.push([u, i]);
       }
     });
-    const others = known.size > 0 ? had.filter((el) => !known.has(el)) : had;
-    this.pairing.align(wanted, others).forEach((el, i) => {
-      const [u, at] = places[i];
+    const isFree = (el: Element): boolean => !known.has(el);
+    let others = known.size > 0 ? had.filter(isFree) : had;
+    let left = wanted.map((_, n) => n);
+    const put = (n: number, el: Element | undefined): void => {
+      const [u, at] = places[n];
       before[u][at] = el;
-    });
-    return before;
+    };
+    const byKey = keysTell ? this.byOwnKey(others) : undefined;
+    keysTell = byKey !== undefined && differ(wanted.map(({ key }) => key));
+    if (keysTell) {
+      left = left.filter((n) => {
+        const { name, key } = wanted[n];
+        const el = units[places[n][0]].kind === "list" && key !== undefined ? byKey!.get(key) : undefined;
+        if (!el || nameOf(el) !== name) return true;
+        put(n, el);
+        known.add(el);
+        return false;
+      });
+      others = others.filter(isFree);
+    }
+    this.pairing.align(left.map((n) => wanted[n]), others).forEach((el, i) => put(left[i], el));
+    return { before, keysTell };
   }
 
   /**
-   * The rows of one list. A run that stays needs each of its rows: one that is not
-   * known, that did not take its last update, or that has something of the client in it,
-   * is written from the tree and compared.
+   * The rows of one list. A row that stays must be known, and it must have taken its last
+   * update. Otherwise it is written from the tree and compared. Gives the rows of the page
+   * that have no partner yet.
    */
   private pairRows(
-    part: { list: number; rows: RowsPart[] },
-    had: (Element | undefined)[],
-    known: boolean,
+    parts: RowsPart[],
+    plan: RowPlan,
+    rows: PageRows,
+    live: Element,
     match: (live: Element | undefined, to: Element) => boolean,
-    runs: Map<Element, Element[]>,
-    used: Set<Element>
-  ): void {
-    const plan = this.lists[part.list];
+    runs: Map<Element, Place[]>
+  ): Element[] {
+    const { from } = plan;
     const written: RowsPart[] = [];
-    const isKnown = (at: number): boolean => {
-      const el = had[plan.from[at]];
-      return known && !!el && !this.page.needsALook(el) && !used.has(el);
-    };
-    for (const rows of part.rows) {
-      if (!rows.kept) {
-        written.push(rows);
+    for (const part of parts) {
+      if (!part.kept) {
+        written.push(part);
         continue;
       }
-      let all = true;
-      for (let i = 0; all && i < rows.count; i++) all = isKnown(rows.first + i);
-      for (const piece of all ? [rows] : this.fillRun(rows, isKnown)) {
-        if (!piece.kept) {
-          written.push(piece);
-          continue;
-        }
-        const run: Element[] = [];
-        for (let i = 0; i < piece.count; i++) {
-          const el = had[plan.from[piece.first + i]]!;
-          used.add(el);
-          run.push(el);
-        }
-        runs.set(piece.el, run);
-      }
+      const pieces = this.cut(part, plan, rows, live);
+      if (pieces.every(({ run }) => run)) runs.set(part.el, pieces);
+      else for (const row of this.fillRun(part, pieces, runs)) written.push(row);
     }
-    const left = written.filter(({ el, first }) => !match(had[plan.from[first]], el));
-    if (plan.key || left.length === 0) return;
+    const left = written.filter(({ el, first }) => {
+      const i = from[first];
+      return i < 0 || !match(rows.take(i), el);
+    });
     // A row whose key is made from its content has a new key after each change.
-    const free = had.filter((el): el is Element => !!el && !used.has(el));
+    const free = rows.free();
     let next = 0;
-    for (const { el, first } of left) {
-      if (plan.from[first] >= 0) continue;
+    for (const { el, first } of plan.key ? [] : left) {
+      if (from[first] >= 0) continue;
       while (next < free.length && !match(free[next++], el));
     }
+    return free;
+  }
+
+  /** Divides a run into the runs that follow each other in the page. One without elements has rows that are not known. */
+  private cut({ el, list, first, count }: RowsPart, plan: RowPlan, rows: PageRows, live: Element): Place[] {
+    const { from } = plan;
+    const pieces: Place[] = [];
+    const stale = rows.isKnown && this.page.staleIn(live);
+    // If a script changed the children, the texts between the rows can be others too.
+    const isSure = rows.start !== undefined && !this.memory.isTouched(live);
+    const parent = parentOf(el) as Element;
+    const stays = (i: number): boolean => {
+      const row = rows.els[from[i]];
+      return rows.isKnown && !!row && !(stale && stale.has(row));
+    };
+    const end = first + count;
+    for (let i = first; i < end; ) {
+      const at = from[i];
+      const start = i++;
+      if (!stays(start)) {
+        while (i < end && !stays(i)) i++;
+        pieces.push({ texts: [], row: { list, first: start } });
+        continue;
+      }
+      while (i < end && from[i] === at + i - start && stays(i) && (isSure || isBeside(rows.els[from[i] - 1]!, rows.els[from[i]]!, this.spaceBefore(plan, i, parent)))) i++;
+      pieces.push({
+        texts: start === first ? [] : this.spaceBefore(plan, start, parent),
+        run: rows.takeRun(at, i - start),
+        row: { list, first: start },
+        at: rows.placeOf(at),
+      });
+    }
+    return pieces;
   }
 
   /** Writes the rows of a run from the tree, but not those that are known. */
-  private fillRun(rows: RowsPart, isKnown: (at: number) => boolean): RowsPart[] {
+  private fillRun(rows: RowsPart, pieces: Place[], runs: Map<Element, Place[]>): RowsPart[] {
     const plan = this.lists[rows.list];
     const parent = parentOf(rows.el) as Element;
-    const pieces: RowsPart[] = [];
-    let first = true;
-    const put = (n: Node): void => void insertBefore(parent, n, rows.el);
-    for (let i = 0; i < rows.count; ) {
-      const start = i;
-      const kept = isKnown(rows.first + i);
-      while (i < rows.count && isKnown(rows.first + i) === kept) i++;
-      if (!first) this.spaceOf(plan, parent).forEach((n) => put(cloneOf(n, true)));
-      first = false;
-      const at = rows.first + start;
-      if (kept) {
+    const endOf = (i: number): number => pieces[i + 1]?.row!.first ?? rows.first + rows.count;
+    const missing = pieces.flatMap(({ run, row }, i) =>
+      run ? [] : Array.from({ length: endOf(i) - row!.first }, (_, j) => row!.first + j)
+    );
+    const els = rowElements(plan.now, plan.form, parent, missing);
+    const looks = els.length > 0 ? findAll(parentOf(els[0]) as Element, LOOK_INSIDE) : [];
+    const written: RowsPart[] = [];
+    let isFirst = true;
+    const put = (el: Element, first: number, count: number, kept: boolean): RowsPart => {
+      if (!isFirst) for (const n of this.spaceBefore(plan, first, parent)) insertBefore(parent, cloneOf(n, true), rows.el);
+      isFirst = false;
+      insertBefore(parent, el, rows.el);
+      const part = { ...rows, el, first, count, kept };
+      this.marks!.rows.set(el, part);
+      return part;
+    };
+    let next = 0;
+    pieces.forEach((piece, i) => {
+      const { first } = piece.row!;
+      if (piece.run) {
         const el = cloneOf(rows.el, true) as Element;
-        put(el);
-        pieces.push({ ...rows, el, first: at, count: i - start });
-        continue;
-      }
-      let row = at;
-      for (const n of this.rowNodes(plan.now, parent, at, i - start)) {
-        put(n);
-        if (isElement(n)) {
-          pieces.push({ ...rows, el: n, first: row++, count: 1, kept: false });
-          this.look(n);
+        put(el, first, endOf(i) - first, true);
+        runs.set(el, [piece]);
+      } else {
+        for (let row = first; row < endOf(i); row++) {
+          const el = els[next++];
+          if (el) written.push(put(el, row, 1, false)); // the parser leaves out a <tr> in a <div>
         }
       }
-    }
+    });
     removeNode(rows.el);
     this.marks!.rows.delete(rows.el);
-    for (const piece of pieces) this.marks!.rows.set(piece.el, piece);
-    return pieces;
+    this.look(looks);
+    return written;
   }
 
   /** An element without a partner needs all its rows. */
   private fillRows(el: Element): void {
     if (!this.open.has(el)) return;
     const { parts } = this.marks!;
-    const filled = parts.get(el)?.flatMap((part) => (part.kind === "rows" && part.kept ? this.fillRun(part, () => false) : [part]));
+    const filled = parts.get(el)?.flatMap((part) => (part.kind === "rows" && part.kept ? this.fillRun(part, [{ texts: [], row: part }], new Map()) : [part]));
     if (filled) parts.set(el, filled);
     for (const inside of elementsIn(el)) this.fillRows(inside);
+    chooseAsNew(el);
   }
 
-  /**
-   * The parsed HTML of some rows, from the first element to the last one. A row without an
-   * end tag has the text before the next row in it, so that row is parsed too.
-   */
-  private rowNodes({ s, d, m }: TreeNode, parent: Element, first: number, count: number): ChildNode[] {
-    const nodes = nodesIn(parseIn(parent, fullHTML({ s, m, d: d.slice(first, first + count + 1) })));
-    const start = nodes.findIndex(isElement);
-    if (start < 0) return []; // such as a <tr> in a <div>
-    let end = start;
-    for (let left = count; left > 0 && end < nodes.length; end++) if (isElement(nodes[end])) left--;
-    return nodes.slice(start, end);
-  }
-
-  /** What the template has between two rows of a list. */
-  spaceOf({ now }: RowPlan, parent: Element): ChildNode[] {
-    const known = this.spaces.get(now.s!) ?? new Map<string, ChildNode[]>();
-    let space = known.get(nameOf(parent));
-    if (!space) {
-      space = this.rowNodes(now, parent, 0, 2).filter((n) => !isElement(n));
-      if (now.d.length > 1) this.spaces.set(now.s!, known.set(nameOf(parent), space));
-    }
+  /** What is between a row and the one before it. */
+  spaceBefore({ now, form }: RowPlan, i: number, parent: Element): ChildNode[] {
+    if (form.varies) return textsBefore(now, i, form, parent);
+    let space = this.spaces.get(form);
+    if (!space) this.spaces.set(form, (space = textsBefore(now, i, form, parent)));
     return space;
   }
 
-  /** The new HTML with all its rows, for a listener of the page. */
-  private inFull(to: Element): Element {
-    if (!this.open.has(to)) return to;
-    const copy = cloneOf(to, false) as Element;
-    for (const n of nodesIn(to)) {
-      const row = this.marks!.rows.get(n as Element);
-      if (row?.kept) {
-        for (const each of this.rowNodes(this.lists[row.list].now, to, row.first, row.count)) {
-          insertBefore(copy, each, null);
-        }
-      } else insertBefore(copy, isElement(n) ? this.copyInFull(n) : cloneOf(n, true), null);
-    }
-    return copy;
-  }
-
-  private copyInFull(el: Element): Element {
-    return this.open.has(el) ? this.inFull(el) : (cloneOf(el, true) as Element);
+  get takesElementsAway(): boolean {
+    return this.gone.size > 0;
   }
 
   /**
@@ -643,7 +756,7 @@ export class Plan {
         seen.add(top);
         for (const el of findFrom(top, this.pairing.keyed)) {
           const key = this.pairing.keyOf(el);
-          if (key === undefined) continue;
+          if (key === undefined || CHOICES.has(nameOf(el))) continue;
           const k = `${namespaceOf(el)} ${nameOf(el)} ${key}`;
           const same = into.get(k);
           if (same) same.push(el);
@@ -677,6 +790,10 @@ export class Plan {
       const top = this.topOf(parent);
       if (top) push(this.listsIn, top, parent);
     });
+    for (const adoption of this.adopted.values()) {
+      const top = this.newPartAround(adoption.to);
+      if (top) push(this.adoptedIn, top, adoption);
+    }
     for (const adoption of [...this.adoptedIn.values()].flat()) {
       const { to } = adoption;
       adoption.seat = documentOf(to).createTextNode("");
@@ -694,12 +811,22 @@ export class Plan {
   }
 
   private adopt(live: Element, to: Element): void {
-    const top = this.topOf(to)!;
     const adoption: Adoption = { live, to };
     this.adopted.set(to, adoption);
     this.adoptedLive.add(live);
-    if (top !== to) push(this.adoptedIn, top, adoption);
+    addPath(this.crossed, to, this.to);
+    addPath(this.crossed, live, this.live);
     adoption.plan = this.planElement(live, to, undefined, this.page.isUnsure(live));
+  }
+
+  /** The new part in which an adopted element gets its place. In another adopted one, the plan of that one does it. */
+  private newPartAround(to: Element): Element | undefined {
+    if (this.fresh.has(to)) return undefined;
+    for (let n = parentOf(to); n; n = parentOf(n)) {
+      if (this.adopted.has(n as Element)) return undefined;
+      if (this.fresh.has(n as Element)) return n as Element;
+    }
+    return undefined;
   }
 
   /** The new part that an element of the new HTML comes with. */
@@ -708,6 +835,50 @@ export class Plan {
       if (this.fresh.has(n as Element)) return n as Element;
     }
     return undefined;
+  }
+}
+
+/** The rows of one list in the page, by their place in the old tree. */
+class PageRows {
+  private readonly taken: Uint8Array;
+  private left: number;
+
+  constructor(
+    readonly els: (Element | undefined)[],
+    /** The place of the first one in the page. Undefined if they do not follow each other. */
+    readonly start: number | undefined,
+    readonly isKnown: boolean,
+    private readonly at: Map<Element, number>
+  ) {
+    this.taken = new Uint8Array(els.length);
+    this.left = els.length;
+  }
+
+  placeOf(i: number): number | undefined {
+    return this.start === undefined ? this.at.get(this.els[i]!) : this.start + i;
+  }
+
+  /** The caller pairs the row, or it is free again. */
+  take(i: number): Element | undefined {
+    const el = this.els[i];
+    if (el && this.start !== undefined) this.at.set(el, this.start + i);
+    return el;
+  }
+
+  takeRun(i: number, count: number): Element[] {
+    this.taken.fill(1, i, i + count);
+    this.left -= count;
+    return this.els.slice(i, i + count) as Element[];
+  }
+
+  /** The rows that are in no run. */
+  free(): Element[] {
+    const free: Element[] = [];
+    if (this.left === 0) return free;
+    this.els.forEach((el, i) => {
+      if (el && !this.taken[i]) free.push(el);
+    });
+    return free;
   }
 }
 
@@ -749,4 +920,19 @@ function contentOf(live: Element, to: Element): (() => void) | null | undefined 
     return textOf(live) === html ? null : () => void (live.textContent = html);
   }
   return undefined;
+}
+
+/** Whether two elements follow each other, with only these texts and comments between them. */
+function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {
+  let n = nextOf(a);
+  for (const { nodeType, nodeValue } of between) {
+    if (!n || typeOf(n) !== nodeType || n.nodeValue !== nodeValue) return false;
+    n = nextOf(n);
+  }
+  return n === b;
+}
+
+function differ(keys: (string | undefined)[]): boolean {
+  const seen = new Set<string>();
+  return keys.every((key) => key === undefined || seen.size < seen.add(key).size);
 }

@@ -106,7 +106,7 @@ export function takeMarks(root: Element, { slots, lists, marks: wanted }: Pick<R
     const value = (row ?? getAttribute(el, KEEP)!).split(":");
     if (value[0] !== TOKEN) return;
     removeAttribute(el, kept ? KEEP : ROW);
-    const [list, first, count] = value.slice(1).map(Number);
+    const [list, first, count] = [+value[1], +value[2], +value[3]];
     if (kept) {
       rows.set(el, { kind: "rows", el, list, first, count, kept });
       found++;
@@ -124,7 +124,9 @@ export function takeMarks(root: Element, { slots, lists, marks: wanted }: Pick<R
 
   const marks: Comment[] = [];
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
-  while (walk.nextNode()) {
+  // Most updates change only rows, and rows have no comments.
+  const hasMarks = slots.length > 0 || lists.some(({ now }) => now.d.length === 0);
+  while (hasMarks && walk.nextNode()) {
     const comment = walk.currentNode as Comment;
     if ([OPEN, CLOSE, EMPTY].some((start) => comment.data.startsWith(start))) marks.push(comment);
   }
@@ -141,7 +143,7 @@ export function takeMarks(root: Element, { slots, lists, marks: wanted }: Pick<R
     }
     if (comment.data.startsWith(EMPTY)) {
       found++;
-      intoTableBody(comment, comment, lists[n].old!.s![0], bodies);
+      intoTableBody(comment, comment, { html: lists[n].old!.s![0] }, bodies);
       empty.set(comment, n);
       continue;
     }
@@ -191,7 +193,7 @@ export function takeMarks(root: Element, { slots, lists, marks: wanted }: Pick<R
 function intoTableBody(
   open: Comment,
   close: Comment,
-  before: string,
+  before: { readonly html: string },
   bodies: Map<Node, Node | null>
 ): void {
   const table = parentOf(open);
@@ -203,7 +205,7 @@ function intoTableBody(
   // The closing mark can be in a row that is still open.
   const inBody = contains(next, close);
   // With an empty slot, both marks are before the body, and the row that went was in it.
-  if (!inBody && !(empty && /^\s*<tr[\s>]/i.test(before))) return;
+  if (!inBody && !(empty && /^\s*<tr[\s>]/i.test(before.html))) return;
   if (!bodies.has(next)) bodies.set(next, firstOf(next));
   const first = bodies.get(next)!;
   insertBefore(next, open, first);

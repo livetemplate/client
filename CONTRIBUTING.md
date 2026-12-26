@@ -116,8 +116,8 @@ Then create a Pull Request on GitHub.
 
 ### Naming Conventions
 
-- **Classes**: PascalCase (`LiveTemplateClient`, `FocusManager`)
-- **Functions**: camelCase (`sendEvent`, `morphTree`)
+- **Classes**: PascalCase (`LiveTemplateClient`, `PageHooks`)
+- **Functions**: camelCase (`sendEvent`, `copyAttributes`)
 - **Constants**: UPPER_SNAKE_CASE (`MAX_RETRIES`, `DEFAULT_TIMEOUT`)
 - **Private members**: prefix with underscore (`_internalState`)
 

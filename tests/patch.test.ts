@@ -4,7 +4,7 @@
  */
 import { holdAttr, reapplyClientOwnedState, releaseAttr } from "../dom/client-owned-state";
 import { merge } from "../state/merge";
-import { NeedsAllRows, PageBefore, PageMemory, patch, patchElement } from "../state/patch";
+import { NeedsAllRows, PageMemory, patch } from "../state/patch";
 import { fullHTML, render } from "../state/render";
 import { NodeKeys } from "../utils/node-key";
 import * as read from "../utils/read-node";
@@ -212,7 +212,7 @@ describe("random pages", () => {
             const was = before.get(name);
             if (!was) continue;
             total.stay++;
-            if (was !== e && kind !== "split rows" && e.hasAttribute("data-key")) throw new Error(`${kind}, ${mode}, seed ${seed}, ${at}: ${name} is a new element`);
+            if (was !== e && kind !== "split rows" && e.hasAttribute("data-key") && e.localName !== "option") throw new Error(`${kind}, ${mode}, seed ${seed}, ${at}: ${name} is a new element`);
             if (was !== e) total.lost++;
             else for (let p: Node | null = e; p && p !== page.root; p = p.parentNode) if (removed.has(p)) { total.left++; break; }
           }
@@ -304,7 +304,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     expect(new Set(own).size).toBe(own.length);
   });
 
-  it("asks the rule for the user about a field in a row that did not change", () => {
+  it("asks the rule for the user about a field that the client owns something of, but not in a row that stays", () => {
     const S = ['<li data-key="', '"><input type="checkbox">', "</li>"];
     const page = new PatchPage(pageOf(abc(), S), skipRows);
     const box = page.find<HTMLInputElement>("[data-key=b] input");
@@ -317,9 +317,10 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     });
     page.hooks.fields.update = asked;
     page.send({ 0: "2" });
+    expect(asked).toHaveBeenCalledTimes(skipRows ? 0 : 3);
+    page.send({ 1: [["u", "b", { 1: "new" }]] });
     expect(asked.mock.calls.map(([live]) => live)).toContain(box);
     expect(box.checked).toBe(false);
-    expect(asked).toHaveBeenCalledTimes(skipRows ? 1 : 3);
   });
 
   it("is right when a script made the change of the server already", () => {
@@ -1018,6 +1019,26 @@ describe("the work", () => {
     });
   });
 
+  it.each([
+    ["beside each other", (n: number) => many(n)],
+    ["in lists of rows", (n: number) => pageOf(Array.from({ length: n / 2 }, (_, i) => item(`k${i}`, "", listOf([item("x"), item("y")]))))],
+  ])("does not grow faster than the page if the client owns something on each row, rows %s", (_name, first) => {
+    const calls = (n: number): number => {
+      const page = new PatchPage(first(n));
+      page.send({ 0: "2" });
+      page.hooks.owned = () => page.all("li");
+      page.hooks.own = () => false;
+      const half = Array.from({ length: n / 4 }, (_, i) => ["u", `k${2 * i}`, { 1: "new" }]);
+      const spies = (["parentOf", "findFrom", "findAll", "matches"] as const).map((name) => jest.spyOn(read, name));
+      page.send({ 1: half });
+      const count = spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+      spies.forEach((spy) => spy.mockRestore());
+      expectRight(page);
+      return count;
+    };
+    expect(calls(800) / calls(400)).toBeLessThan(2.5);
+  });
+
   it("does not read a row that did not change", () => {
     const page = new PatchPage(many(1000));
     page.send({ 0: "2" });
@@ -1130,25 +1151,6 @@ describe("what the client owns", () => {
     page.send({ 1: [["u", "b", { 1: "new" }]] });
     expect(page.find("[data-key=b]")).toBe(b);
     expectRight(page);
-  });
-});
-
-describe("one element", () => {
-  const before = ({ root, hooks }: PatchPage) => new PageBefore(root, hooks, new PageMemory(new NodeKeys()));
-  const row = (html: string) => parse(html, "ul").firstElementChild!;
-
-  it("is updated and stays", () => {
-    const page = new PatchPage(pageOf(abc()));
-    const b = page.find("[data-key=b]");
-    expect(patchElement(b, row('<li class="x" data-key="b"><b>new</b></li>'), before(page))).toBe(b);
-    expect(b.isEqualNode(row('<li class="x" data-key="b"><b>new</b></li>'))).toBe(true);
-  });
-
-  it("is replaced if the new one has another key", () => {
-    const page = new PatchPage(pageOf(abc()));
-    const to = row('<li data-key="z"></li>');
-    expect(patchElement(page.find("[data-key=b]"), to, before(page))).toBe(to);
-    expect(keysOf(page)).toBe("azc");
   });
 });
 

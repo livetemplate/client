@@ -4,16 +4,16 @@ import {
   cloneOf,
   contains,
   copyAttributes,
+  countOf,
   elementsIn,
-  findAll,
-  firstElementOf,
+  findFrom,
   firstOf,
   hasAttribute,
   insertBefore,
   isElement,
   isInPage,
   moveNode,
-  nextElementOf,
+  nameOf,
   nextOf,
   parentOf,
   removeNode,
@@ -21,13 +21,14 @@ import {
   setAttribute,
   typeOf,
 } from "../utils/read-node";
+import { rememberTicks } from "../utils/radio-groups";
 import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
 import {
   NeedsAllRows, PageBefore, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place,
 } from "./patch-plan";
-import type { Rendered, RowPlan } from "./render";
+import type { Rendered } from "./render";
 
 export { NeedsAllRows, PageBefore, PageMemory };
 
@@ -44,7 +45,7 @@ export interface FieldRule {
 
 export interface PatchHooks {
   /** True: leave the element and all that is in it. It is not behind. */
-  skip(live: Element, to: Element): boolean;
+  skip(live: Element): boolean;
   /**
    * False: the page refuses the update of this element and of all that is in it.
    * Asked one time for one patch, before the first change.
@@ -58,11 +59,15 @@ export interface PatchHooks {
   before(live: Element, to: Element): void;
   /** One call for the top of each new part, when it is in the page. */
   added(el: Element): void;
+  /** One call before the many changes of a large update. */
+  many(): void;
   readonly fields: FieldRule;
 }
 
 /** Elements that start again when they move. */
 const HEAVY = "iframe,video,audio,object,embed,dialog[open]";
+/** With more moves than this, nobody watches the scripts that run during an update. */
+const MANY = 50;
 
 /** The children of `live` become the children of `to`. */
 export function patch(
@@ -78,43 +83,22 @@ export function patch(
   memory.update(live, () => {
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
+    const restoreTicks = plan.takesElementsAway ? rememberTicks(live) : undefined;
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
+    restoreTicks?.();
+    if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
   });
-}
-
-/** One element, for a row of the row path. Gives the element that is in the page. */
-export function patchElement(live: Element, to: Element, page: PageBefore): Element {
-  const { hooks, memory } = page;
-  let now = live;
-  memory.update(live, () => {
-    const plan = new Plan(live, to, page);
-    if (!plan.pairing.alike(live, to)) {
-      const parent = parentOf(live);
-      now = to;
-      if (!parent) return;
-      insertBefore(parent, to, live);
-      hooks.added(to);
-      removeNode(live);
-      return;
-    }
-    const element = plan.planElement(live, to, undefined, page.isUnsure(live));
-    plan.acrossParents();
-    const change = new Change(plan, page);
-    if (element) change.element(element);
-    change.finish();
-  });
-  return now;
 }
 
 /** Writes one element as the hooks permit. `inside` changes its content, if there is something to change. */
-export function writeElement(
-  { live, to, refused, differs, field }: ElementPlan,
+function writeElement(
+  { live, to, refused, inFull, differs, field }: ElementPlan,
   { hooks, memory }: PageBefore,
   inside?: () => void
 ): void {
-  if (refused) return memory.refuse(live);
+  if (refused) return memory.refuse(live, inFull);
   const newAttributes = differs && !sameAttributes(live, to);
   if (newAttributes) hooks.before(live, to);
   let written = false;
@@ -133,6 +117,8 @@ class Change {
   /** Gone elements whose parent did change. */
   private readonly leaving: [Element, Element][] = [];
   private readonly placed = new Set<Element>();
+  /** How many elements came or moved. */
+  private moves = 0;
   private readonly hooks: PatchHooks;
   private readonly memory: PageMemory;
 
@@ -160,84 +146,92 @@ class Change {
   }
 
   /** Puts each element at its place, then the texts between them, and then what is in them. */
-  private arrange({ live, to, fits, end, gone, plans }: ChildrenPlan, places: Place[]): void {
-    const els: Element[] = [];
-    /** The place that starts at an element. An element inside a run has none. */
-    const starts: (Place | undefined)[] = [];
-    const fresh = new Set<Element>();
-    for (const place of places) {
-      if (place.run) {
-        for (const el of place.run) {
-          starts.push(el === place.run[0] ? place : undefined);
-          els.push(el);
-        }
-        continue;
+  private arrange({ live, to, end, gone }: ChildrenPlan, places: Place[]): void {
+    let isInOrder = true;
+    let last = -1;
+    const segments = places.map((place): Segment => {
+      const el = place.run ? undefined : this.elementFor(place);
+      const isNew = el !== undefined && el === place.to;
+      if (!isNew) {
+        if (place.at === undefined || place.at <= last) isInOrder = false;
+        else last = place.at;
       }
-      const el = this.elementFor(place)!;
-      if (el === place.to) fresh.add(el);
-      starts.push(place);
-      els.push(el);
-    }
-
-    const stays = this.staying(live, els);
-    /** The list of the run that goes on here, if there is one. */
-    const lists: (RowPlan | undefined)[] = [];
-    let list: RowPlan | undefined;
-    for (const place of starts) {
-      lists.push(place ? undefined : list);
-      if (place) list = place.run && this.plan.lists[place.row!.list];
-    }
-    const spaceAt = (i: number): ChildNode[] | undefined => lists[i] && this.plan.spaceOf(lists[i]!, to);
-    const untouched = els.map(
-      (el, i) => fits && !!lists[i] && stays(els[i - 1]) && stays(el) && isBeside(els[i - 1], el, spaceAt(i)!)
-    );
-
-    /** Those that have their place. A new element can take itself away, or put another one around it. */
-    const before: Element[] = [];
-    for (const el of els) {
-      let previous: Element | null = null;
-      while (before.length > 0 && !(previous = childAround(live, before[before.length - 1]))) before.pop();
-      const next = previous ? nextOf(previous) : firstOf(live);
-      if (!stays(el) || parentOf(el) !== live) {
-        if (fresh.has(el)) insertBefore(live, el, next);
-        else if (el !== next && !contains(el, live)) moveNode(live, el, next);
-      }
-      this.placed.add(el);
-      before.push(el);
-    }
+      return { place, els: place.run ?? [el!], isNew, stays: !isNew };
+    });
+    if (!isInOrder) this.decideMoves(live, segments);
+    this.place(live, segments);
 
     let previous: Element | null = null;
     /** What comes before an element that is not here any more comes before the next one. */
     let wanted: ChildNode[] = [];
-    for (let i = 0; i <= els.length; i++) {
-      const next = i < els.length ? childAround(live, els[i]) : null;
-      if (!untouched[i] || !previous || !next || wanted.length > 0) {
-        wanted.push(...(i === els.length ? end : starts[i]?.texts ?? spaceAt(i)!));
-        if (i < els.length && !next) continue;
-        if (!next || next !== previous) this.setTexts(live, previous, next, wanted);
-        wanted = [];
-      }
+    const goTo = (next: Element | null, texts: ChildNode[], isLast = false): void => {
+      wanted.push(...texts);
+      if (!next && !isLast) return;
+      if (!next || next !== previous) this.setTexts(live, previous, next, wanted);
+      wanted = [];
       previous = next;
+    };
+    for (const { place, els, stays } of segments) {
+      goTo(childAround(live, els[0]), place.texts);
+      if (els.length === 1) continue;
+      if (stays) previous = childAround(live, els[els.length - 1]) ?? previous;
+      else {
+        const { list, first } = place.row!;
+        for (let i = 1; i < els.length; i++) goTo(childAround(live, els[i]), this.plan.spaceBefore(this.plan.lists[list], first + i, to));
+      }
     }
-    for (const el of gone) this.leaving.push([el, live]);
+    goTo(null, end, true);
+    // The choice of a select is made after this, and it must be an option that stays.
+    if (nameOf(live) === "SELECT" || nameOf(live) === "OPTGROUP") for (const el of gone) this.remove(el);
+    else for (const el of gone) this.leaving.push([el, live]);
 
-    const rows = new Map<TreeNode, (Element | undefined)[]>();
-    for (const place of places) {
-      if (!place.row) continue;
-      const known = this.rowsIn(rows, place.row);
-      if (place.run) place.run.forEach((el, i) => (known[place.row!.first + i] = el));
-      else known[place.row.first] = this.elementFor(place);
-    }
-    this.memory.noteRows(live, rows);
+    this.memory.noteRows(live, this.rowsOf(segments));
 
     // In the sequence of the page, because the handlers get the new elements in it.
-    let done = 0;
-    els.forEach((el, i) => {
-      const wanted = starts[i]?.to;
-      if (fresh.has(el)) return this.settle(el);
-      const inside = plans[done]?.live === el ? plans[done++] : wanted && this.plan.adopted.get(wanted)?.plan;
-      if (inside) this.element(inside);
-    });
+    for (const { place, els, isNew } of segments) {
+      if (isNew) this.settle(els[0]);
+      else {
+        const inside = place.plan ?? (place.to && this.plan.adopted.get(place.to)?.plan);
+        if (inside) this.element(inside);
+      }
+    }
+  }
+
+  /** Those that come are at their place after it, and those that go are still there. */
+  private place(live: Element, segments: Segment[]): void {
+    const before = this.moves;
+    for (const { els, stays } of segments) if (!stays) this.moves += els.length;
+    if (this.moves > MANY && before <= MANY) this.hooks.many();
+    for (let s = 0; s < segments.length; s++) {
+      const { els, isNew, stays } = segments[s];
+      if (stays && parentOf(els[0]) === live) {
+        this.placed.add(els[0]).add(els[els.length - 1]);
+        continue;
+      }
+      let previous = lastBefore(live, segments, s);
+      for (const el of els) {
+        const next = previous ? nextOf(previous) : firstOf(live);
+        if (isNew) this.insert(live, el, next);
+        else if (el !== next && !contains(el, live)) this.move(live, el, next);
+        this.placed.add(el);
+        previous = childAround(live, el) ?? previous;
+      }
+    }
+  }
+
+  private rowsOf(segments: Segment[]): Map<TreeNode, (Element | undefined)[]> {
+    const rows = new Map<TreeNode, (Element | undefined)[]>();
+    for (const { place, els } of segments) {
+      if (!place.row) continue;
+      const { now } = this.plan.lists[place.row.list];
+      const { first } = place.row;
+      if (els.length === now.d.length) rows.set(now, els);
+      else {
+        const known = this.rowsIn(rows, place.row);
+        for (let i = 0; i < els.length; i++) known[first + i] = els[i];
+      }
+    }
+    return rows;
   }
 
   /** The element of the page, or a new one. */
@@ -255,13 +249,13 @@ class Change {
       } else if (i < wanted.length && typeOf(n) === typeOf(wanted[i])) {
         if (n.nodeValue !== wanted[i].nodeValue) n.nodeValue = wanted[i].nodeValue;
         i++;
-      } else removeNode(n);
+      } else this.remove(n);
       n = after;
     }
-    for (; i < wanted.length; i++) insertBefore(live, cloneOf(wanted[i], true), next);
+    for (; i < wanted.length; i++) this.insert(live, cloneOf(wanted[i], true), next);
   }
 
-  private rowsIn(rows: Map<TreeNode, (Element | undefined)[]>, { list }: RowsPart): (Element | undefined)[] {
+  private rowsIn(rows: Map<TreeNode, (Element | undefined)[]>, { list }: Pick<RowsPart, "list">): (Element | undefined)[] {
     const { now } = this.plan.lists[list];
     let known = rows.get(now);
     if (!known) rows.set(now, (known = new Array(now.d.length).fill(undefined)));
@@ -274,12 +268,12 @@ class Change {
     for (const { live, to, seat } of inside) {
       const parent = parentOf(seat!) as Element | null;
       if (!parent) continue;
-      if (contains(live, parent)) insertBefore(parent, to, seat!);
+      if (contains(live, parent)) this.insert(parent, to, seat!);
       else {
-        moveNode(parent, live, seat!);
+        this.move(parent, live, seat!);
         this.placed.add(live);
       }
-      removeNode(seat!);
+      this.remove(seat!);
     }
     for (const parent of this.plan.listsIn.get(top) ?? []) {
       const rows = new Map<TreeNode, (Element | undefined)[]>();
@@ -296,55 +290,96 @@ class Change {
     for (const { plan } of inside) if (plan) this.element(plan);
   }
 
-  /** Answers which elements stay where they are. The others move around them. */
-  private staying(live: Element, els: Element[]): (el: Element) => boolean {
-    let next = firstElementOf(live);
-    const inOrder = els.every((el) => {
-      if (parentOf(el) !== live) return true;
-      while (next && next !== el) next = nextElementOf(next);
-      return next !== null;
+  /** Decides which elements stay where they are. The others move around them. */
+  private decideMoves(live: Element, segments: Segment[]): void {
+    const here = segments.filter((segment) => {
+      segment.stays &&= parentOf(segment.els[0]) === live;
+      return segment.stays;
     });
-    if (inOrder) return (el) => parentOf(el) === live;
+    let at = here.map(({ place }) => place.at);
+    if (at.includes(undefined)) {
+      const places = new Map(elementsIn(live).map((el, i) => [el, i]));
+      at = here.map(({ els }) => places.get(els[0]));
+    }
+    const order = at as number[];
+    if (order.every((place, i) => i === 0 || order[i - 1] < place)) return;
 
-    const place = new Map(elementsIn(live).map((el, i) => [el, i]));
-    const here = els.filter((el) => place.has(el));
-    const heavy = this.heavyIn(live);
+    const decide = (weight: (i: number) => number): Segment[] => {
+      const run = heaviestRun(order, weight);
+      return here.filter((segment, i) => !(segment.stays = run.has(i)));
+    };
+    const moving = decide((i) => here[i].els.length);
+    const { focused } = this.page;
+    const heavy = this.heavyIn(live, moving);
+    if (heavy.size === 0 && !moving.some(({ els }) => els.some((el) => focused.has(el)))) return;
     // One heavy element counts more than all the others, and the focus more than all heavy ones.
-    const n = here.length + 1;
-    const weights = (i: number): number =>
-      this.page.focused.has(here[i]) ? n * n : heavy.has(here[i]) ? n : 1;
-    const run = heaviestRun(here.map((el) => place.get(el)!), weights);
-    const stay = new Set(here.filter((_, i) => run.has(i)));
-    return (el) => stay.has(el);
+    const n = here.reduce((sum, { els }) => sum + els.length, 1);
+    const all = this.heavyIn(live, [{ els: elementsIn(live) }]);
+    decide((i) => here[i].els.reduce((sum, el) => sum + (focused.has(el) ? n * n : all.has(el) ? n : 1), 0));
   }
 
   /** The children of an element that hold something that a move stops or closes. */
-  private heavyIn(live: Element): Set<Node> {
-    const found = Array.from(findAll(live, HEAVY));
-    try {
-      found.push(...Array.from(findAll(live, ":popover-open")));
-    } catch {
-      // A browser without popovers.
-    }
-    return pathsTo(found, live);
+  private heavyIn(live: Element, segments: Pick<Segment, "els">[]): Set<Node> {
+    const moving = segments.flatMap(({ els }) => els);
+    // One search in all of them is quicker than one in each of many.
+    const tops = moving.length * 4 > countOf(live) ? [live] : moving;
+    const found = tops.flatMap((el) => findHeavy(el));
+    const paths = pathsTo(found, live);
+    return new Set(moving.filter((el) => paths.has(el)));
+  }
+
+  private insert(parent: Node, node: Node, next: Node | null): void {
+    this.memory.changes(parent);
+    insertBefore(parent, node, next);
+  }
+
+  private move(parent: Element, node: Node, next: Node | null): void {
+    this.memory.changes(parentOf(node));
+    this.memory.changes(parent);
+    moveNode(parent, node, next);
+  }
+
+  private remove(node: ChildNode): void {
+    this.memory.changes(parentOf(node));
+    removeNode(node);
   }
 
   /** The elements that go are last, so that others can move out of them first. */
   finish(): void {
     for (const [el, parent] of this.leaving) {
-      if (!this.placed.has(el) && parentOf(el) === parent) removeNode(el);
+      if (!this.placed.has(el) && parentOf(el) === parent) this.remove(el);
     }
     // The browser closes a new <details> if another one of its group is open, also one that goes.
     for (const el of this.plan.opened) if (isInPage(el) && !hasAttribute(el, "open")) setAttribute(el, "open", "");
   }
 }
 
-/** Whether two elements follow each other, with only these texts and comments between them. */
-function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {
-  let n = nextOf(a);
-  for (const { nodeType, nodeValue } of between) {
-    if (!n || typeOf(n) !== nodeType || n.nodeValue !== nodeValue) return false;
-    n = nextOf(n);
+/** Elements beside each other that move or stay together. */
+interface Segment {
+  place: Place;
+  els: Element[];
+  isNew: boolean;
+  stays: boolean;
+}
+
+/** The last element before a segment that is still in the parent. A new element can take itself away, or put another one around it. */
+function lastBefore(live: Element, segments: Segment[], s: number): Element | null {
+  while (s-- > 0) {
+    const { els } = segments[s];
+    for (let i = els.length - 1; i >= 0; i--) {
+      const child = childAround(live, els[i]);
+      if (child) return child;
+    }
   }
-  return n === b;
+  return null;
+}
+
+function findHeavy(el: Element): Element[] {
+  const found = findFrom(el, HEAVY);
+  try {
+    found.push(...findFrom(el, ":popover-open"));
+  } catch {
+    // A browser without popovers.
+  }
+  return found;
 }
