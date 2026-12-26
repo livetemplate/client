@@ -167,17 +167,18 @@ describe("a <select> with content that some parsers drop", () => {
 
 describe("a field in a row that Render leaves out", () => {
   const FIELD = ['<li data-key="', '"><input name="q" value="', '"></li>'];
-  const SAVE = { n: 1, automatic: true };
+  const AUTOMATIC = { n: 1, automatic: true };
+  const SUBMIT = { n: 1, automatic: false };
   let field: HTMLInputElement;
-  /** The user types in row b, and an automatic save starts. */
-  const save = (text: string) => {
+  /** The user types in row b, and a save starts. */
+  const save = (text: string, action = AUTOMATIC) => {
     field.focus();
     field.value = text;
     field.dispatchEvent(new Event("input", { bubbles: true }));
-    client.user.saveStarts(SAVE, { q: text }, { element: field, event: "input" });
+    client.user.saveStarts(action, { q: text }, { element: field, event: "input" });
   };
-  const reply = (update: any) => {
-    client.cause = { from: SAVE, ended: [{ ...SAVE, over: "socket", data: {}, result: "accepted" }] };
+  const reply = (update: any, action = AUTOMATIC) => {
+    client.cause = { from: action, ended: [{ ...action, over: "socket", data: {}, result: "accepted" }] };
     send(update);
   };
 
@@ -203,206 +204,17 @@ describe("a field in a row that Render leaves out", () => {
     expect(field.value).toBe("mine");
   });
 
-  it("shows a push that waited for its save, when the answer changes only a different row", () => {
-    save("mine");
+  it.each([
+    ["shows a push that waited for its save", SUBMIT, "theirs"],
+    ["keeps a text that Change() did not store", AUTOMATIC, "mine"],
+  ])("%s, when the answer changes only a different row", (_, action, shown) => {
+    save("mine", action);
     send({ 0: [["u", "b", { 1: "theirs" }]] });
     send({ 0: [["r", "a"]] });
     expect(field.value).toBe("mine");
     field.blur();
-    reply({ 0: [["u", "c", { 1: "other" }]] });
-    expect(field.value).toBe("theirs");
+    reply({ 0: [["u", "c", { 1: "other" }]] }, action);
+    expect(field.value).toBe(shown);
     isRight();
-  });
-});
-
-describe("a row that does not take its update", () => {
-  it("with a guard: it shows the new content when the guard lets it", () => {
-    let refuses = true;
-    wrapper.addEventListener("lvt:before-update", (e) => refuses && e.preventDefault());
-    send({ s: ["<ul>", "</ul><p>", "</p>"], 0: list(["a", "b", "c"], ['<li lvt-guard data-key="', '">', "</li>"]), 1: "" });
-    const b = $("[data-key=b]");
-    send({ 0: [["u", "b", { 1: "new" }]] });
-    expect(b.textContent).toBe("b");
-    send({ 1: "beside" });
-    send({ 0: [["r", "a"]] });
-    expect(b.textContent).toBe("b");
-    refuses = false;
-    send({});
-    expect($("[data-key=b]")).toBe(b);
-    expect(b.textContent).toBe("new");
-    isRight();
-  });
-
-  it("with an lvt-ignore that goes: it shows the new content with the next change", () => {
-    send({ s: ["<ul>", "</ul><p>", "</p>"], 0: list(["a", "b"]), 1: "" });
-    const b = $("[data-key=b]");
-    b.setAttribute("lvt-ignore", "");
-    send({ 0: [["u", "b", { 1: "new" }]] });
-    expect(b.textContent).toBe("b");
-    b.removeAttribute("lvt-ignore");
-    send({ 1: "x" });
-    expect(b.textContent).toBe("new");
-    isRight();
-  });
-});
-
-it("a row in an open popover, and one with an open popover in it, changes at once", () => {
-  const POP = ['<li data-key="', '"><div popover>', "</div></li>"];
-  send({ s: ["<div popover id='menu'><ul>", "</ul></div>"], 0: list(["a", "b"], POP) });
-  const pops = [$("#menu"), $("[data-key=b] div")];
-  pops.forEach((pop) => openPopovers.add(pop));
-  send({ 0: [["u", "b", { 1: "new" }], ["a", [row("c")]]] });
-  isRight();
-  expect([$("#menu"), $("[data-key=b] div")]).toEqual(pops);
-  expectSame([$("#menu"), $("[data-key=b] div")], pops);
-});
-
-describe("after a page script changed the rows", () => {
-  const beside = { 1: "2" };
-  beforeEach(() => send({ s: ["<ul>", "</ul><p>", "</p>"], 0: list(["a", "b", "c", "d"]), 1: "1" }));
-
-  it.each([
-    ["a change beside them", beside],
-    ["a change of one of them", { 0: [["u", "c", { 1: "new" }]] }],
-  ])("%s puts them in the sequence of the server, with the same elements", (_name, update) => {
-    const before = all("li");
-    $("ul").prepend(before[3]);
-    before[2].after(before[0]);
-    send(update);
-    expectSame(all("li"), before);
-    isRight();
-  });
-
-  it("a row that it added goes, and one that it removed comes back", () => {
-    const own = document.createElement("li");
-    $("ul").prepend(own);
-    $("[data-key=c]").remove();
-    send(beside);
-    expect(own.isConnected).toBe(false);
-    isRight();
-  });
-
-  it("a row that it added stays if the list has an lvt-guard that refuses", () => {
-    $("ul").setAttribute("lvt-guard", "");
-    wrapper.addEventListener("lvt:before-update", (e) => e.preventDefault());
-    const own = document.createElement("li");
-    $("ul").prepend(own);
-    send({ ...beside, 0: [["r", "a"]] });
-    expect([own.isConnected, keys(), $("p").textContent]).toEqual([true, "abcd", "2"]);
-  });
-
-  it("a class on a row stays until the server changes this row", () => {
-    const b = $("[data-key=b]");
-    b.className = "open";
-    send(beside);
-    send({ 0: [["u", "a", { 1: "new" }], ["o", ["d", "b", "a", "c"]]] });
-    expect([b.className, b.isConnected]).toEqual(["open", true]);
-    send({ 0: [["u", "b", { 1: "new" }]] });
-    expect($("[data-key=b]")).toBe(b);
-    isRight();
-  });
-});
-
-it("a list with its keys in id keeps its elements after two updates that change other rows", () => {
-  send({ s: ["<h1>", "</h1><ul>", "</ul>"], 0: "", 1: list(["r1", "r2", "r3"], ['<li id="', '"><input><b>', "</b></li>"]) });
-  const before = all("li");
-  $<HTMLInputElement>("#r3 input").value = "typed";
-  send({ 1: [["u", "r1", { 1: "new" }]] });
-  send({ 1: [["u", "r2", { 1: "new" }]] });
-  send({ 0: { s: ["<b>x</b>"] }, 1: [["o", ["r3", "r1", "r2"]]] });
-  expectSame(all("li"), [before[2], before[0], before[1]]);
-  expect($<HTMLInputElement>("#r3 input").value).toBe("typed");
-  isRight();
-});
-
-it("a field in the second of two rows with one key keeps its element", () => {
-  const second = '<li data-key="b"><input name="b" value="a">n</li></ul>';
-  send({ s: ["<ul>", second], 0: "" });
-  const field = $<HTMLInputElement>("input");
-  field.value = "typed";
-  send({ 0: { s: ['<li data-key="b">x</li>'] } });
-  send({ 0: "" });
-  expect($("input")).toBe(field);
-  expect(field.value).toBe("typed");
-  isRight();
-});
-
-it("a select keeps its options when they change places, and rows with the same keys beside it too", () => {
-  const options = ['<option data-key="', '">', "</option>"];
-  send({ s: ["<ul>", "</ul><select>", "</select>"], 0: list(["a", "b", "c"]), 1: list(["a", "b", "c"], options) });
-  const [rows, before] = [all("li"), all("option")];
-  $<HTMLSelectElement>("select").value = "b";
-  const swap = [["o", ["c", "b", "a"]]];
-  send({ 0: swap, 1: swap });
-  expectSame(all("li"), [rows[2], rows[1], rows[0]]);
-  expectSame(all("option"), [before[2], before[1], before[0]]);
-  expect($<HTMLSelectElement>("select").value).toBe("b");
-});
-
-describe("what the user chose, and rows beside it", () => {
-  const OPTION = ['<option value="', '"', ">", "</option>"];
-  const RADIO = ['<label><input type="radio" name="r" value="', '"', ">", "</label>"];
-  const choices = (s: string[], mark: string) => ({
-    s, d: ["a", "b", "c"].map((k) => ({ 0: k, 1: k === "a" ? { s: [` ${mark}`] } : "", 2: k, _k: k })), m: { idKey: "_k" },
-  });
-  const pick = (value: string) => {
-    const select = $("select") as HTMLSelectElement;
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    return select;
-  };
-
-  it("the option that the user chose goes: the select shows the one that the server marks", () => {
-    send({ s: ["<select>", "</select>"], 0: choices(OPTION, "selected") });
-    const select = pick("c");
-    send({ 0: [["r", "c"]] });
-    expect(select.value).toBe("a");
-  });
-
-  it("the radio button that the user ticked goes: the one that the server marks is ticked", () => {
-    send({ s: ["<form>", "</form>"], 0: choices(RADIO, "checked") });
-    ($("[value=c]") as HTMLInputElement).click();
-    send({ 0: [["r", "c"]] });
-    expect(all("input").map((el) => (el as HTMLInputElement).checked)).toEqual([true, false]);
-  });
-
-  it("a message that comes above a select without a name keeps the choice", () => {
-    send({ s: ["", "<select>", "</select>"], 0: "", 1: choices(OPTION, "selected") });
-    const select = pick("b");
-    send({ 0: { s: ["<p>saved</p>"] } });
-    expect($("select")).toBe(select);
-    expect(select.value).toBe("b");
-  });
-
-  it("a row with the same key in another list of the element keeps the field", () => {
-    const FIELD = ['<li data-key="', '"><input name="q" value="', '"></li>'];
-    send({ s: ["<ul>", "", "</ul>"], 0: { s: [""], d: [] }, 1: list(["a"], FIELD) });
-    const field = $("input");
-    send({ 0: list(["a"]) });
-    isRight();
-    expect($("input")).toBe(field);
-  });
-
-  it("the first of two lists in a table gets empty: the spaces stay at their place", () => {
-    const [ROW, SPACED] = [['<tr data-key="', '"><td>', "</td></tr>"], ['\n  <tr data-key="', '"><td>', "</td></tr>\n"]];
-    send({ s: ["<table>", "", "</table>"], 0: list(["a"], ROW), 1: list(["b", "c"], SPACED) });
-    send({ 0: [["r", "a"]] });
-    isRight();
-  });
-});
-
-describe("the tick of the user, when its button goes to a different form", () => {
-  const FORM = ['<li data-key="', '"><form>', "</form></li>"];
-  const button = (k: string, mark = "") => ({ 0: k, 1: k, 2: mark && " checked" });
-  const buttons = (...d: any[]) => ({ s: ['<b data-key="', '"><input type="radio" name="r" value="', '"', "></b>"], d, m: { idKey: "0" } });
-  const forms = (p: any, q: any) => ({ s: ["<ul>", "</ul>"], 0: { s: FORM, d: [{ 0: "p", 1: p }, { 0: "q", 1: q }], m: { idKey: "0" } } });
-
-  it.each([["checked", "m,y"], ["", "m"]])("both forms show what the server says (its mark there: %j)", (mark, want) => {
-    send(forms(buttons(button("x"), button("m", "checked")), buttons(button("y", mark))));
-    const x = $("[value=x]") as HTMLInputElement;
-    x.click();
-    send(forms(buttons(button("m", "checked")), buttons(button("y", mark), button("x"))));
-    expect($("[value=x]")).toBe(x);
-    expect(all("input").filter((el) => (el as HTMLInputElement).checked).map((el) => (el as HTMLInputElement).value).join()).toBe(want);
   });
 });

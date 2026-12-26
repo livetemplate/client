@@ -214,6 +214,39 @@ describe("a value of a different person never takes the place of the text of the
   });
 });
 
+describe("an automatic save, for which the user did not ask", () => {
+  const isSaved = [edits("mine"), saves(automatic(1), "mine")];
+
+  it("without an error is no promise: a text that Change() does not store stays", () => {
+    const d = after("old", ...isSaved, gets(reply(automatic(1))), gets(push("theirs")));
+    expect(d).toMatchObject({ keptBack: true, field: { shown: "mine" } });
+    expect(after("old", ...isSaved, gets(reply(automatic(1))), gets({ from: "connect", value: "theirs" })).write).toBeUndefined();
+  });
+
+  it("counts if the page has the text, or if its answer brings a new value", () => {
+    expect(after("old", ...isSaved, gets(reply(automatic(1), "mine")), gets(push("theirs"))).write).toBe("theirs");
+    expect(after("old", ...isSaved, gets(push("mine")), gets(reply(automatic(1))), gets(push("theirs"))).write).toBe("theirs");
+    expect(after("old", ...isSaved, gets(reply(automatic(1), "Mine")), gets(push("theirs"))).write).toBe("theirs");
+  });
+
+  it("counts if Change() stored the text before, because the clean text can be the same", () => {
+    const steps = [...isSaved, gets(reply(automatic(1), "mine")), edits("mine ", 1), saves(automatic(2), "mine ")];
+    expect(after("old", ...steps, gets(reply(automatic(2))), gets(push("theirs"))).write).toBe("theirs");
+  });
+
+  it("does not count because a submit stored the text before", () => {
+    const steps = [edits("mine"), saves(click(1), "mine"), gets(reply(click(1), "Mine")), edits("mine too", 1)];
+    const d = after("old", ...steps, saves(automatic(2), "mine too"), gets(reply(automatic(2))), gets(push("theirs")));
+    expect(d).toMatchObject({ keptBack: true, field: { shown: "mine too" } });
+  });
+
+  it("without an error can have replaced a text that the server accepted before", () => {
+    const steps = [edits("a"), saves(click(1), "a"), gets(reply(click(1), "a")), edits("ab", 1), saves(automatic(2), "ab")];
+    const d = after("", ...steps, gets(reply(automatic(2))), edits("a", 2), gets(push("ab")));
+    expect(d).toMatchObject({ keptBack: true, field: { shown: "a" } });
+  });
+});
+
 describe("the saves that count", () => {
   it("a lost save says nothing about a text that the user typed after the client wrote", () => {
     const d = after("s", edits("ab"), saves(click(1), "ab"),

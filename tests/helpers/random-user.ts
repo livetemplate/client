@@ -52,8 +52,14 @@ export class RandomUser {
       sets: chance(0.35) ? other() : undefined,
       reset: chance(0.05) ? [pick(ALL)] : undefined,
     });
+    // Change() of an app often stores only some of the fields, always the same. The form saves the others.
+    const notStored = ALL.filter(() => chance(0.25));
+    const doesAlone = (name: string): Does => {
+      const d = does();
+      return { ...d, store: notStored.includes(name) ? "not" : d.store === "not" ? "asSent" : d.store };
+    };
     const typed = (name: string) => {
-      if (saved.includes(name)) w.waitingSaves.add(name);
+      if (saved.includes(name) && w.typed[name]) w.waitingSaves.add(name);
     };
     const changed = (text: string) =>
       text && chance(0.35) ? text.slice(0, -1) : text + pick(["a", "b", "A", " "]);
@@ -91,19 +97,19 @@ export class RandomUser {
         typed("day");
       }],
       ["goes to a different field", 3, () => w.enter(pick([...ALL, undefined]))],
-      ["clicks a button", 2, () => void w.click(does(), does())],
-      ["submits", 3, () => void w.submit(page || chance(0.5) ? ALL : [pick(ALL)], does(), pick(["button", "Enter"]), does())],
+      ["clicks a button", 2, () => void w.click(does(), doesAlone)],
+      ["submits", 3, () => void w.submit(page || chance(0.5) ? ALL : [pick(ALL)], does(), pick(["button", "Enter"]), doesAlone)],
     ];
     const network: [string, number, () => void][] = [
       ["an automatic save", 6, () => {
         const [name] = w.waitingSaves;
-        if (name) w.autosave(name, does());
+        if (name) w.autosave(name, doesAlone(name));
       }],
       // The single steps rarely come in this sequence.
       ["the user waits for an automatic save, and then leaves the field", 1.5, () => {
         if (!w.focus || !w.waitingSaves.has(w.focus)) return;
         w.endComposition();
-        w.autosave(w.focus, does());
+        w.autosave(w.focus, doesAlone(w.focus));
         while (w.toServer.length) w.serve();
         while (w.toClient.length) w.receive();
         w.enter(undefined);

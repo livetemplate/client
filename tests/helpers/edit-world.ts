@@ -90,6 +90,13 @@ interface Sent {
   ended?: { result: ActionResult; t: number };
   /** Set if the server accepted it: what it then had. */
   stored?: { values: Values; t: number };
+  /**
+   * The fields whose text the server has. An accepted submit promises it for all of its
+   * fields. Change() of an app can store only some, and then its answer has no error too.
+   */
+  took?: Set<string>;
+  /** The fields for which the client could see it. */
+  told: Set<string>;
 }
 
 /** Why the client looks at a field. */
@@ -163,7 +170,7 @@ export class EditWorld {
   private heldBefore: EndedAction[] = [];
   private serverThinks: Values;
   private pageUnknown = false;
-  private readonly received: Record<string, { value: Value; t: number }> = {};
+  private readonly received: Record<string, { value: Value; t: number; byChange?: boolean }> = {};
   private readonly minWaits = new Set<string>();
   private readonly composed: Cause[] = [];
   private readonly lastChange: Record<string, Cause | undefined> = {};
@@ -249,19 +256,19 @@ export class EditWorld {
   }
 
   /** A button that has nothing to do with the fields. */
-  click(does: Does = {}, saves: Does = {}): number {
+  click(does: Does = {}, saves: (name: string) => Does = () => ({})): number {
     this.enter(undefined);
-    for (const name of [...this.waitingSaves]) this.autosave(name, saves);
+    for (const name of [...this.waitingSaves]) this.autosave(name, saves(name));
     return this.act("click", [], does);
   }
 
   /** With an Enter key, the focus stays. */
-  submit(names: string[], does: Does = {}, key: "button" | "Enter" = "Enter", saves: Does = {}): number {
+  submit(names: string[], does: Does = {}, key: "button" | "Enter" = "Enter", saves: (name: string) => Does = () => ({})): number {
     if (key === "button") this.enter(undefined);
     this.endComposition();
     for (const name of [...this.waitingSaves]) {
       if (names.includes(name)) this.waitingSaves.delete(name);
-      else this.autosave(name, saves);
+      else this.autosave(name, saves(name));
     }
     return this.act("submit", names, does);
   }
@@ -282,6 +289,7 @@ export class EditWorld {
     this.say(`the socket closes${lostState ? ", and the server loses its state" : ""}`);
     this.connected = false;
     this.o.page?.close();
+    if (this.o.page) for (const h of this.held) this.resetsNow(h);
     this.toServer.length = 0;
     this.toClient.length = 0;
     if (lostState) Object.assign(this.server, this.first);
@@ -327,6 +335,9 @@ export class EditWorld {
         for (const [name, v] of Object.entries(m.fields)) this.server[name] = store === "clean" ? clean(v) : v;
       }
       this.sent.get(m.n)!.stored = { values: { ...this.server }, t: ++this.t };
+      const s = this.sent.get(m.n)!;
+      const isPromise = s.by !== "automatic" || store !== "not";
+      s.took = new Set(Object.keys(m.fields).filter((name) => isPromise || same(this.server[name], m.fields[name])));
     }
     this.answer({ from: m.n, t: ++this.t, seq: m.seq, result: answer, reset, values: {} });
   }
@@ -460,7 +471,7 @@ export class EditWorld {
       fields[name] = Array.isArray(v) && this.o.onlyLastChoice ? sentOf(v, by === "automatic" && !!this.o.page) : v;
     }
     this.say(`action ${action.n} (${by}${box ? " on a box" : ""}) ${JSON.stringify(fields)}`);
-    this.sent.set(action.n, { action, by, t: ++this.t, fields, box });
+    this.sent.set(action.n, { action, by, t: ++this.t, fields, box, told: new Set() });
     if (this.o.page && this.o.page.act(by, names, box) !== action.n) this.fault("the client counts in a different way");
     for (const name of names) {
       const { [name]: field } = this.fields;
@@ -516,6 +527,7 @@ export class EditWorld {
         this.minWaits.add(name);
       }
       if (a.min) this.minWaits.add(name);
+      this.tells(name, [...ended, ...held.flatMap((h) => (h.result ? [{ n: h.from as number, result: h.result }] : []))], a.from, changed);
       if (typed) this.sendsBack(name, typed, a);
       const u: Update = {
         from: typeof a.from === "number" ? this.sent.get(a.from)!.action : a.from,
@@ -529,15 +541,26 @@ export class EditWorld {
         if (!this.o.page) this.fields[name] = rule.lookAtPart(this.fields[name], !!this.part[name], this.last).field;
       }
       const wasOpen = this.saves(name).some((s) => !s.ended || ended.some((e) => e.n === s.action.n));
-      const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, saved: this.lastAccepted(name, isAccepted)?.action.n, held: this.heldBefore };
+      const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, saved: this.lastAccepted(name, (s) => isAccepted(s) && s.told.has(name))?.action.n, held: this.heldBefore };
       if (changed) this.lastChange[name] = cause;
       const after = later.map(({ answer, open }): Cause & { at: "update" } => ({
         ...cause, answer, changed: false, before: this.received[name].value, wasOpen: open.includes(name),
       }));
       this.decided(name, () => rule.update(this.fields[name], u), cause, ...after);
       if (!after.length) this.checkShows(name, cause, typed);
-      if (u.reset) this.wasReset(name, a);
+      for (const answer of [a, ...held]) if (answer.reset.includes(name)) this.wasReset(name, answer);
       if (a.from === "connect" && this.composing !== name) this.tookTree(name, this.received[name].value);
+    }
+  }
+
+  /** The full page does not come any more, so the names in a reply that waited for it count now. */
+  private resetsNow(h: Answer): void {
+    const names = h.reset.splice(0);
+    if (!h.result) return; // a push that the page never showed is lost, as all pushes without a connection
+    for (const name of names) {
+      const { value } = this.received[name];
+      this.decided(name, () => this.fault("no rule"), { at: "update", answer: { ...h, reset: [name] }, changed: false, value, before: value, wasOpen: false, saved: undefined, held: [] });
+      this.wasReset(name, h);
     }
   }
 
@@ -635,7 +658,7 @@ export class EditWorld {
 
   /** Only the answer to a save can bring what the server has for the text. Anyone else has a text of their own. */
   private madeOf(name: string, typed: Typed, value: Value, causes: Cause[]): Typed["made"] {
-    const s = this.lastAccepted(name, isAccepted);
+    const s = this.lastAccepted(name, (s) => isAccepted(s) && s.told.has(name));
     if (!s || typed.part) return undefined;
     if (!typed.made && !same(s.fields[name], typed.value)) return undefined;
     const change = [this.lastChange[name], ...causes]
@@ -652,7 +675,7 @@ export class EditWorld {
   /** The last save of the field that the server accepted, also if the client does not know it. */
   private lastAccepted(name: string, also: (s: Sent) => boolean = () => true): Sent | undefined {
     return this.saves(name)
-      .filter((s) => s.stored && also(s))
+      .filter((s) => s.stored && s.took?.has(name) && also(s))
       .sort((a, b) => b.stored!.t - a.stored!.t)[0];
   }
 
@@ -730,6 +753,29 @@ export class EditWorld {
     return this.sent.get(cause.answer.from)!.by === "automatic";
   }
 
+  /**
+   * The page tells of an automatic save if it has its text, or if the answer to it brings
+   * a new value. No client can see if the app made this value of the text or got it from
+   * a different person. While the page has it, the next save can have made the same value.
+   */
+  private tells(name: string, ended: readonly EndedAction[], from: Answer["from"], changed: boolean): void {
+    for (const { n, result } of ended) {
+      const s = this.sent.get(n)!;
+      if (result !== "accepted" || !(name in s.fields)) continue;
+      const got = this.received[name];
+      if (s.by === "automatic" && changed && from === n && s.t > (this.typed[name]?.since ?? Infinity)) got.byChange = true;
+      if (s.by !== "automatic" || got.byChange || same(got.value, s.fields[name])) {
+        s.told.add(name);
+        s.took?.add(name);
+      }
+    }
+  }
+
+  /** The client cannot know if the server has the text of this save. */
+  private isDoubtful(name: string, { ended, told }: Sent): boolean {
+    return !!ended && ended.result !== "refused" && !told.has(name);
+  }
+
   private saves(name: string): Sent[] {
     return [...this.sent.values()].filter((s) => name in s.fields);
   }
@@ -743,7 +789,7 @@ export class EditWorld {
     const s = typeof a.from === "number" ? this.sent.get(a.from)! : undefined;
     const automatic = this.isAutomatic(cause);
     const later = !!typed && !!s && s.t > typed.t;
-    const lost = this.saves(name).some((x) => x.ended?.result === "lost");
+    const lost = this.saves(name).some((x) => this.isDoubtful(name, x));
     if (!typed) {
       const waits = this.focus === name && this.isAutomatic(this.lastChange[name]!);
       if (!waits) this.fault(`${name} does not show the value of the server, and the user typed nothing`);
@@ -769,9 +815,9 @@ export class EditWorld {
     // After a first tree, a text that the server does not store stays.
     if (typed.kept && got.t <= typed.kept.at && same(got.value, typed.before)) return;
     const saves = this.saves(name);
-    // The server possibly has the text of an open or a lost save.
-    if (saves.some((s) => !s.ended || (s.ended.result === "lost" && !same(s.fields[name], typed.value)))) return;
-    const known = saves.filter((s) => s.ended!.result === "accepted" && s.t > typed.since && s.ended!.t > (typed.kept?.at ?? 0));
+    // The server possibly has the text of an open, a lost or a doubtful save.
+    if (saves.some((s) => !s.ended || (this.isDoubtful(name, s) && !same(s.fields[name], typed.value)))) return;
+    const known = saves.filter((s) => s.ended!.result === "accepted" && s.told.has(name) && s.t > typed.since && s.ended!.t > (typed.kept?.at ?? 0));
     const last = known[known.length - 1];
     if (!last || !same(last.fields[name], typed.value)) return;
     // After a later edit, the value waits for the next reply to a save.
