@@ -1,6 +1,6 @@
+import { chooseAsNew } from "../dom/controls";
 import type { TreeNode } from "../types";
 import { cloneOf, documentOf, elementsIn, insertBefore, isElement, nodesIn, parseIn } from "../utils/read-node";
-import { chooseAsNew } from "../utils/select-choice";
 import type { RowsPart } from "./marks";
 import { fullHTML, textsAround, type RowPlan } from "./render";
 import type { RowForm } from "./row-element";

@@ -1,3 +1,4 @@
+import { chooseAsNew } from "../dom/controls";
 import { countControlKeys } from "../utils/control-key";
 import { decodeKey } from "../utils/decode-key";
 import {
@@ -27,7 +28,6 @@ import {
   textOf,
   typeOf,
 } from "../utils/read-node";
-import { chooseAsNew } from "../utils/select-choice";
 import { takeMarks, type Marks, type Part, type RowsPart } from "./marks";
 import { rowKey } from "./merge";
 import type { PageMemory } from "./page-memory";
@@ -105,9 +105,8 @@ export class PageBefore {
 export interface ElementPlan {
   live: Element;
   to: Element;
-  refused: boolean;
-  /** All of the new HTML, for a refused one. */
-  inFull?: () => Element;
+  /** The page refuses the update. Gives all of the new HTML. */
+  refused?: () => Element;
   /** Something differs, so the attributes are written. */
   differs: boolean;
   field: boolean;
@@ -282,10 +281,10 @@ export class Plan {
     same ??= this.isSame(live, to);
     // Most elements are equal, so the questions come after this.
     if (same && !look) return undefined;
-    const plan: ElementPlan = { live, to, refused: false, differs: true, field: false };
+    const plan: ElementPlan = { live, to, differs: true, field: false };
     const { lists, marks, open } = this;
     const inFull = (): Element => (marks ? inFullOf(to, lists, marks.rows, open) : to);
-    if (!hooks.guard(live, inFull)) return { ...plan, refused: true, inFull };
+    if (!hooks.guard(live, inFull)) return { ...plan, refused: inFull };
     let written = hooks.own(live, to);
     if (hooks.skip(live)) {
       memory.leave(live, stale.has(live));

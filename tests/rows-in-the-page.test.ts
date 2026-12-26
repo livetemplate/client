@@ -390,3 +390,19 @@ describe("what the user chose, and rows beside it", () => {
     isRight();
   });
 });
+
+describe("the tick of the user, when its button goes to a different form", () => {
+  const FORM = ['<li data-key="', '"><form>', "</form></li>"];
+  const button = (k: string, mark = "") => ({ 0: k, 1: k, 2: mark && " checked" });
+  const buttons = (...d: any[]) => ({ s: ['<b data-key="', '"><input type="radio" name="r" value="', '"', "></b>"], d, m: { idKey: "0" } });
+  const forms = (p: any, q: any) => ({ s: ["<ul>", "</ul>"], 0: { s: FORM, d: [{ 0: "p", 1: p }, { 0: "q", 1: q }], m: { idKey: "0" } } });
+
+  it.each([["checked", "m,y"], ["", "m"]])("both forms show what the server says (its mark there: %j)", (mark, want) => {
+    send(forms(buttons(button("x"), button("m", "checked")), buttons(button("y", mark))));
+    const x = $("[value=x]") as HTMLInputElement;
+    x.click();
+    send(forms(buttons(button("m", "checked")), buttons(button("y", mark), button("x"))));
+    expect($("[value=x]")).toBe(x);
+    expect(all("input").filter((el) => (el as HTMLInputElement).checked).map((el) => (el as HTMLInputElement).value).join()).toBe(want);
+  });
+});

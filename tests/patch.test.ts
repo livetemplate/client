@@ -175,14 +175,6 @@ describe("random pages", () => {
           held.set(live, live.outerHTML);
           return false;
         };
-        page.hooks.fields.update = (live, _to, write) => {
-          if (refuse && live === document.activeElement) {
-            held.set(live, live.outerHTML);
-            return false;
-          }
-          write();
-          return true;
-        };
         const step = (at: string, change: () => void): void => {
           held.clear();
           const before = named(page);
@@ -227,7 +219,7 @@ describe("random pages", () => {
           let did = "";
           if (kind === "scripts" && pick(2) === 0) did = script(page, pick);
           if (kind === "ahead") did = ahead(page, to, pick);
-          refuse = kind === "guards" || kind === "focus";
+          refuse = kind === "guards";
           if (kind === "focus") {
             const fields = page.all("input") as HTMLElement[];
             if (fields.length) fields[pick(fields.length)].focus();
@@ -390,19 +382,15 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     const S = ['<li lvt-guard data-key="', '"><b>', '</b><input value="', '"><div popover>', "</div><select><option value=1", ">1</option><option value=2", ">2</option></select></li>"];
     const row = (k: string, over: any = {}) => ({ _k: k, 0: k, 1: "t", 2: "v", 3: "p", 4: " selected", 5: "", ...over });
     const reasons: [string, any, (page: PatchPage, no: boolean) => void][] = [
-      ["a field with the focus", { 2: "V" }, refuseField("input")],
-      ["an open popover", { 3: "P" }, refuseField("[popover]")],
-      ["a guard", { 1: "T" }, (page, no) => (page.hooks.guard = (live) => !(no && live.getAttribute("data-key") === "b"))],
-      ["a select with the focus", { 4: "", 5: " selected" }, refuseField("select")],
+      ["a row", { 1: "T" }, refuse("[data-key=b]")],
+      ["a field in a row", { 2: "V" }, refuse("[data-key=b] input")],
+      ["a popover in a row", { 3: "P" }, refuse("[data-key=b] [popover]")],
+      ["a select in a row", { 4: "", 5: " selected" }, refuse("[data-key=b] select")],
     ];
-    function refuseField(css: string) {
+    function refuse(css: string) {
       return (page: PatchPage, no: boolean) => {
-        const field = page.find(`[data-key=b] ${css}`);
-        page.hooks.fields.update = (live, _to, write) => {
-          if (no && live === field) return false;
-          write();
-          return true;
-        };
+        const el = page.find(css);
+        page.hooks.guard = (live) => !(no && live === el);
       };
     }
     const next: [string, (page: PatchPage) => void][] = [

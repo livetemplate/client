@@ -33,12 +33,12 @@ export class PageHooks implements PatchHooks {
   }
 
   guard(live: Element, to: () => Element): boolean {
-    return !hasAttribute(live, "lvt-guard") || this.ask(live, to) || keepElement(live, "guard");
+    return this.allows(live, to) || keepElement(live, "guard");
   }
 
   /** Whether an element that did not take its last update would take it now. */
   isBehind(memory: PageMemory): boolean {
-    return memory.isBehind((el, to) => to !== undefined && hasAttribute(el, "lvt-guard") && !this.ask(el, to));
+    return memory.isBehind((el, to) => !this.allows(el, to));
   }
 
   /**
@@ -50,7 +50,8 @@ export class PageHooks implements PatchHooks {
    * guarded element in it: check e.target before cancelling, or one row's reason keeps
    * another row. It must not change the page or `detail.to`.
    */
-  private ask(live: Element, to: () => Element): boolean {
+  private allows(live: Element, to: () => Element): boolean {
+    if (!hasAttribute(live, "lvt-guard")) return true;
     let allowed = this.answers.get(live);
     if (allowed === undefined) {
       let wanted: Element | undefined;

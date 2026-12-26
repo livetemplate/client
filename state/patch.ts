@@ -21,7 +21,6 @@ import {
   setAttribute,
   typeOf,
 } from "../utils/read-node";
-import { rememberTicks } from "../utils/radio-groups";
 import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
@@ -34,13 +33,12 @@ export { NeedsAllRows, PageBefore, PageMemory };
 
 export interface FieldRule {
   /**
-   * One field, <details>, dialog or popover. `write` makes the element the same as
-   * `to`, with its children. The rule calls it one time or not at all, and it can act
-   * before and after it. Patch calls it during the change, also for a field that is
-   * equal to `to`. False: the page does not show all of `to`, and the element is
-   * behind. It is behind too if the rule did not call `write` and there was a change.
+   * One field, <details>, dialog or popover, also one that is equal to `to`. The rule
+   * calls `write` one time, which makes the element the same as `to`, with its children.
    */
-  update(live: Element, to: Element, write: () => void): boolean;
+  update(live: Element, to: Element, write: () => void): void;
+  /** Before the first change, if elements of `root` go. A radio button can leave its group then. */
+  leaving(root: Element): void;
 }
 
 export interface PatchHooks {
@@ -83,33 +81,29 @@ export function patch(
   memory.update(live, () => {
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
-    const restoreTicks = plan.takesElementsAway ? rememberTicks(live) : undefined;
+    if (plan.takesElementsAway) hooks.fields.leaving(live);
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
-    restoreTicks?.();
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
   });
 }
 
 /** Writes one element as the hooks permit. `inside` changes its content, if there is something to change. */
 function writeElement(
-  { live, to, refused, inFull, differs, field }: ElementPlan,
+  { live, to, refused, differs, field }: ElementPlan,
   { hooks, memory }: PageBefore,
   inside?: () => void
 ): void {
-  if (refused) return memory.refuse(live, inFull);
+  if (refused) return memory.refuse(live, refused);
   const newAttributes = differs && !sameAttributes(live, to);
   if (newAttributes) hooks.before(live, to);
-  let written = false;
   const write = (): void => {
-    if (written) return;
-    written = true;
     if (newAttributes) copyAttributes(live, to);
     inside?.();
   };
-  if (!field) write();
-  else if (!hooks.fields.update(live, to, write) || (!written && (differs || inside))) memory.refuse(live);
+  if (field) hooks.fields.update(live, to, write);
+  else write();
 }
 
 /** Carries out a plan. A script of the page can run here, and move or remove elements. */

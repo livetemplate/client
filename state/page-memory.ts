@@ -4,8 +4,8 @@ import { contains, isInPage } from "../utils/read-node";
 
 /** What Patch remembers of one page. */
 export class PageMemory {
-  /** The elements that did not take their last update. One that the page refused has its new HTML. */
-  private readonly refused = new Map<Element, (() => Element) | undefined>();
+  /** The elements whose last update the page refused, with their new HTML. */
+  private readonly refused = new Map<Element, () => Element>();
   /** The elements whose update stopped with an error, so any part of them can be old. */
   private readonly broken = new Set<Element>();
   /** The elements that the client left alone, so their content can be old. */
@@ -27,10 +27,10 @@ export class PageMemory {
 
   /**
    * True if an element did not take its last update, so an equal tree must run Patch too.
-   * `waits`: the reason still holds, so Patch would leave the element as it is again.
+   * `refuses`: the page still refuses it.
    */
-  isBehind(waits: (el: Element, to?: () => Element) => boolean = () => false): boolean {
-    return [...this.broken].some(isInPage) || [...this.refused].some(([el, to]) => isInPage(el) && !waits(el, to));
+  isBehind(refuses: (el: Element, to: () => Element) => boolean = () => false): boolean {
+    return [...this.broken].some(isInPage) || [...this.refused].some(([el, to]) => isInPage(el) && !refuses(el, to));
   }
 
   /**
@@ -100,7 +100,7 @@ export class PageMemory {
     return [...[...this.refused.keys(), ...this.broken].filter(inRoot), ...left];
   }
 
-  refuse(el: Element, to?: () => Element): void {
+  refuse(el: Element, to: () => Element): void {
     this.refused.set(el, to);
   }
 

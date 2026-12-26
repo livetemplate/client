@@ -15,22 +15,27 @@ export class OpenState {
   private readonly observer =
     typeof MutationObserver === "undefined" ? undefined : new MutationObserver((records) => this.note(records));
 
+  private wrapper: Element | undefined;
+
   attach(wrapper: Element): void {
-    this.observer?.observe(wrapper, { subtree: true, attributeFilter: ["open"], attributeOldValue: true });
+    this.wrapper = wrapper;
+    this.end();
   }
 
   detach(): void {
+    this.wrapper = undefined;
     this.observer?.disconnect();
   }
 
-  /** Before the client changes the page. */
+  /** Before the client changes the page. An observer makes each move of an element slower. */
   start(): void {
     this.note(this.observer?.takeRecords() ?? []);
+    this.observer?.disconnect();
   }
 
   /** After it. */
   end(): void {
-    this.observer?.takeRecords();
+    if (this.wrapper) this.observer?.observe(this.wrapper, { subtree: true, attributeFilter: ["open"], attributeOldValue: true });
   }
 
   /** `isFirst`: a difference comes from the user, who was faster than the script of the page. */

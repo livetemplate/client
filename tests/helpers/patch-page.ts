@@ -29,12 +29,7 @@ export function plainHooks(): PatchHooks {
     before: () => {},
     added: () => {},
     many: () => {},
-    fields: {
-      update: (_live, _to, write) => {
-        write();
-        return true;
-      },
-    },
+    fields: { update: (_live, _to, write) => write(), leaving: () => {} },
   };
 }
 

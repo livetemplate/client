@@ -56,7 +56,8 @@ export function groupOf(radio: HTMLInputElement): HTMLInputElement[] {
 }
 
 export function isInGroup(el: Element, radio: HTMLInputElement): boolean {
-  return el instanceof HTMLInputElement && el.type === "radio" && el.name === radio.name && el.form === radio.form && isInPage(el);
+  if (!(el instanceof HTMLInputElement) || el.type !== "radio" || !el.name) return false;
+  return el.name === radio.name && el.form === radio.form && isInPage(el);
 }
 
 const itemsOf = ({ el, group }: Control): Item[] => (el instanceof HTMLSelectElement ? Array.from(el.options) : [...group!]);
@@ -142,6 +143,14 @@ function choose(control: Control, value: Value, choice: Choice): boolean {
   if (first) wanted.add(first);
   for (const item of items) setChosen(item, wanted.has(item));
   return true;
+}
+
+/** A select whose options came one after the other chooses as if it came from the parser. */
+export function chooseAsNew(el: Element): void {
+  const kind = kindOf(el);
+  if (kind !== "one" && kind !== "many") return;
+  const select = { el: el as HTMLSelectElement, kind };
+  showValue(select, serverValue(select));
 }
 
 export function setAttributes(el: Element, attributes: NewAttributes): void {

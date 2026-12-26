@@ -6,6 +6,7 @@ import * as rule from "../state/user-edits";
 import { holdAttributes } from "../state/update-record";
 import { findAll, findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
 import { OpenState } from "./open-state";
+import { rememberTicks } from "./radio-groups";
 import {
   choiceOf, groupOf, isInGroup, kindOf, serverValue, setAttributes, shownValue, showValue,
   type Choice, type Control, type ControlElement, type Kind,
@@ -23,6 +24,8 @@ export interface Cause extends Pick<rule.Update, "from" | "ended" | "held"> {
 interface Kept extends Control {
   el: ControlElement;
   group?: HTMLInputElement[];
+  /** The form of the group. */
+  form?: HTMLFormElement | null;
   /** An update added a button that can be in the group, or changed one. */
   isOldGroup?: boolean;
   /** What was chosen before the update. */
@@ -61,6 +64,10 @@ export class UserState implements FieldRule {
   private current: ControlElement | undefined;
   /** The text field that had the focus before the element that has it now, if this is no field. */
   cameFrom: HTMLElement | undefined;
+  /** The radio groups in `records`, during an update. */
+  private groups: Kept[] = [];
+  /** Set if an update takes elements away. */
+  private restoreTicks: (() => void) | undefined;
   /** An update moves elements, which can send events that are not from the user. */
   private changing = false;
 
@@ -105,12 +112,15 @@ export class UserState implements FieldRule {
     this.open.start();
     this.look();
     for (const k of this.records) if (CHOICES.has(k.kind)) k.choice = choiceOf(k);
+    this.groups = [...this.records].filter((k) => k.group);
   }
 
   /** The update is over. `cause` is missing if it failed, and then the next one decides. */
   end(cause?: Cause): void {
     this.changing = false;
     this.open.end();
+    this.restoreTicks?.();
+    this.restoreTicks = undefined;
     if (cause) this.isNew = false;
     const { activeElement, body } = document;
     if (activeElement !== body) this.enter(activeElement);
@@ -119,18 +129,16 @@ export class UserState implements FieldRule {
     for (const k of this.records) k.choice = undefined;
   }
 
-  update(live: Element, to: Element, write: () => void): boolean {
+  leaving(root: Element): void {
+    this.restoreTicks ??= rememberTicks(root);
+  }
+
+  update(live: Element, to: Element, write: () => void): void {
     const el = live as ControlElement;
     const kind = kindOf(live);
-    if (!kind && !(live instanceof HTMLInputElement)) {
-      this.open.update(live, to, write, this.isFirst);
-      return true;
-    }
-    if (this.records.size && (kind === "radio" || kindOf(to) === "radio") && !isEqual(live, to)) this.sawRadio(getAttribute(live, "name"), getAttribute(to, "name"));
-    if (!kind || kindOf(to) !== kind) {
-      this.becomes(el, kind, write);
-      return true;
-    }
+    if (!kind && !(live instanceof HTMLInputElement)) return this.open.update(live, to, write, this.isFirst);
+    if (this.groups.length && (kind === "radio" || kindOf(to) === "radio") && !isEqual(live, to)) this.sawRadio(getAttribute(live, "name"), getAttribute(to, "name"));
+    if (!kind || kindOf(to) !== kind) return this.becomes(el, kind, write);
     const known =
       this.kept.get(el) ?? (kind === "text" && el === this.current && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
     if (known) {
@@ -145,7 +153,6 @@ export class UserState implements FieldRule {
       write();
       if ((el as HTMLInputElement).defaultChecked !== wasTicked) tick(el as HTMLInputElement, !wasTicked);
     }
-    return true;
   }
 
   /** The element becomes a control of a different kind, and shows what the server says. */
@@ -161,17 +168,12 @@ export class UserState implements FieldRule {
 
   /** A new element is in the page. */
   added(el: Element): void {
-    if (!this.hasGroups()) return;
+    if (!this.groups.length) return;
     for (const radio of findFrom(el, 'input[type="radio" i]')) this.sawRadio(getAttribute(radio, "name"));
   }
 
-  private hasGroups(): boolean {
-    for (const k of this.records) if (k.group) return true;
-    return false;
-  }
-
   private sawRadio(...names: (string | null)[]): void {
-    for (const k of this.records) if (k.group && names.includes((k.el as HTMLInputElement).name)) k.isOldGroup = true;
+    for (const k of this.groups) if (names.includes((k.el as HTMLInputElement).name)) k.isOldGroup = true;
   }
 
   /** The rule looks at each field. The page has the new attributes. */
@@ -195,18 +197,20 @@ export class UserState implements FieldRule {
 
   /** Finds the buttons of a group again, if an update changed one. False if none is left. */
   private findGroup(k: Kept): boolean {
-    const first = k.group!.find((radio) => isInPage(radio) && kindOf(radio) === "radio");
+    const el = k.el as HTMLInputElement;
+    if (!k.isOldGroup && el.form === k.form && k.group!.every((radio) => isInGroup(radio, el))) return true;
+    const left = k.group!.filter((radio) => isInGroup(radio, radio));
+    const first = left.find((radio) => radio.form === k.form) ?? left[0];
     if (!first) {
       this.drop(k);
       return false;
     }
-    if (k.isOldGroup || k.group!.some((radio) => !isInGroup(radio, first))) {
-      for (const radio of k.group!) this.kept.delete(radio);
-      k.el = first;
-      k.group = groupOf(first);
-      k.isOldGroup = false;
-      for (const radio of k.group) this.kept.set(radio, k);
-    }
+    for (const radio of k.group!) this.kept.delete(radio);
+    k.el = first;
+    k.form = first.form;
+    k.group = groupOf(first);
+    k.isOldGroup = false;
+    for (const radio of k.group) this.kept.set(radio, k);
     return true;
   }
 
@@ -322,7 +326,7 @@ export class UserState implements FieldRule {
       return known;
     }
     const field = rule.newField(serverValue({ el, kind, group }));
-    const k: Kept = { el, kind, group, field };
+    const k: Kept = { el, kind, group, form: el.form, field };
     k.field = { ...field, open: [...this.savesOf(k)] };
     this.records.add(k);
     for (const member of group ?? [el]) this.kept.set(member, k);

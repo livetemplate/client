@@ -131,6 +131,13 @@ describe("a select in an element that is new", () => {
     expect(chosen()).toEqual(want);
   });
 
+  it("shows the first option that the user can choose, also after a group that is locked", () => {
+    const s = ['<div data-key="', '"><select><optgroup disabled><option>o</option></optgroup>', "</select></div>"];
+    client.updateDOM(wrapper, { s, 0: "1", 1: options([]) });
+    client.updateDOM(wrapper, { 0: "2" });
+    expect(chosen()).toEqual([1]);
+  });
+
   it("with more than one line shows no choice after an option comes", () => {
     client.updateDOM(wrapper, page("select size=3", [[]]));
     client.updateDOM(wrapper, { 1: [["a", [{ 0: "d", 1: "d", 2: "" }]]] });
