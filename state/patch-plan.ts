@@ -531,6 +531,18 @@ export class Plan {
     return { before, placeTells: !isTouched, keysTell };
   }
 
+  /** Undefined if two elements have the same key. */
+  private byOwnKey(els: Element[]): Map<string, Element> | undefined {
+    const found = new Map<string, Element>();
+    for (const el of els) {
+      const key = this.pairing.keyOf(el);
+      if (key === undefined) continue;
+      if (found.has(key)) return undefined;
+      found.set(key, el);
+    }
+    return found;
+  }
+
   /** The same for a page that a script changed: finds the most likely place of each element. */
   private find(
     live: Element,
@@ -542,9 +554,9 @@ export class Plan {
   ): Found {
     const before: (Element | undefined)[][] = units.map(({ count }) => new Array(count).fill(undefined));
     const known = new Set<Element>();
-    let keysTell = !unsure && !this.memory.hadRows(live);
     const wanted: Wanted[] = [];
     const places: [number, number][] = [];
+    let keysTell = !unsure && !this.memory.hadRows(live);
     units.forEach((unit, u) => {
       if (unit.kind !== "list") {
         this.elementsThen(unit, to).forEach((el, i) => {
@@ -574,12 +586,27 @@ export class Plan {
         places.push([u, i]);
       }
     });
-    const others = known.size > 0 ? had.filter((el) => !known.has(el)) : had;
-    keysTell &&= differ(wanted.map(({ key }) => key)) && differ(others.map((el) => this.pairing.keyOf(el)));
-    this.pairing.align(wanted, others).forEach((el, i) => {
-      const [u, at] = places[i];
+    const isFree = (el: Element): boolean => !known.has(el);
+    let others = known.size > 0 ? had.filter(isFree) : had;
+    let left = wanted.map((_, n) => n);
+    const put = (n: number, el: Element | undefined): void => {
+      const [u, at] = places[n];
       before[u][at] = el;
-    });
+    };
+    const byKey = keysTell ? this.byOwnKey(others) : undefined;
+    keysTell = byKey !== undefined && differ(wanted.map(({ key }) => key));
+    if (keysTell) {
+      left = left.filter((n) => {
+        const { name, key } = wanted[n];
+        const el = units[places[n][0]].kind === "list" && key !== undefined ? byKey!.get(key) : undefined;
+        if (!el || nameOf(el) !== name) return true;
+        put(n, el);
+        known.add(el);
+        return false;
+      });
+      others = others.filter(isFree);
+    }
+    this.pairing.align(left.map((n) => wanted[n]), others).forEach((el, i) => put(left[i], el));
     return { before, keysTell };
   }
 
@@ -906,6 +933,6 @@ function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {
 }
 
 function differ(keys: (string | undefined)[]): boolean {
-  const has = keys.filter((key) => key !== undefined);
-  return new Set(has).size === has.length;
+  const seen = new Set<string>();
+  return keys.every((key) => key === undefined || seen.size < seen.add(key).size);
 }
