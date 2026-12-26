@@ -60,6 +60,23 @@ it("a script between two updates", () => {
   isRight();
 });
 
+it("a script before the first change of a list: the rows are found by their key, and those that stay are not read", () => {
+  first();
+  reorder();
+  list().querySelector("[data-key=a]")!.textContent = "of a script";
+  client.updateDOM(wrapper, { 2: [["u", "d", { 1: "new" }]] });
+  expect(keys()).toBe("abcd");
+  expect(list().textContent).toBe("of a scriptbcnew");
+});
+
+it("a script before the first change of a list that adds a copy of a row", () => {
+  first();
+  const copy = list().children[2].cloneNode(true) as Element;
+  copy.textContent = "of a script";
+  list().prepend(copy);
+  isRight();
+});
+
 it.each([0, 100])("a script in the first update, with %i more elements that come", (n) => {
   wrapper.innerHTML = PAGE;
   onConnected = reorder;

@@ -53,7 +53,7 @@ rl.on("line", (line) => {
     const result = renderer.applyUpdate(data.diff);
 
     const output = {
-      html: result.html,
+      html: renderer.render(result.tree),
       tree: result.tree,
       error: null,
     };

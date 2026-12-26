@@ -174,14 +174,19 @@ type Unit =
 /** The rows of a list that are known, by the number of the list. */
 type KnownRows = Map<number, (Element | undefined)[] | undefined>;
 
-/** The page has the elements that the old tree says, in this order. */
-interface Fit {
-  /** The elements of the page, by unit. */
+/** The elements of the page that the old tree says. */
+interface Found {
+  /** By unit. Undefined for one that the page does not have. */
+  before: (Element | undefined)[][];
+  /** The key of a row says which one it is, because no other element has it. */
+  keysTell: boolean;
+}
+
+/** The page has them all, in this order. */
+interface Fit extends Found {
   before: Element[][];
   /** No script changed the children, so the place says which one it is. */
   placeTells: boolean;
-  /** The key of a row says it, because no other element has it. */
-  keysTell: boolean;
 }
 
 interface Pairs {
@@ -379,7 +384,7 @@ export class Plan {
     }
     const fit = unsure ? undefined : this.fit(live, to, units, lists);
     const had = fit ? undefined : elementsIn(live).filter((el) => !this.adoptedLive.has(el));
-    const before = fit?.before ?? this.find(live, to, units, lists, had!);
+    const { before, keysTell } = fit ?? this.find(live, to, units, lists, had!, unsure);
 
     const pairs = new Map<Element, Element>();
     const runs = new Map<Element, Place[]>();
@@ -398,8 +403,7 @@ export class Plan {
       const els = before[u];
       if (unit.kind === "list") {
         const known =
-          lists.get(unit.list) !== undefined ||
-          (!!fit && (fit.placeTells || (fit.keysTell && this.lists[unit.list].key !== undefined)));
+          lists.get(unit.list) !== undefined || fit?.placeTells || (keysTell && this.lists[unit.list].key !== undefined);
         const rows = new PageRows(els, fit ? start : undefined, known, at);
         for (const el of this.pairRows(unit.rows, this.lists[unit.list], rows, live, match, runs)) free.push(el);
       } else {
@@ -533,10 +537,12 @@ export class Plan {
     to: Element,
     units: Unit[],
     lists: KnownRows,
-    had: Element[]
-  ): (Element | undefined)[][] {
+    had: Element[],
+    unsure: boolean
+  ): Found {
     const before: (Element | undefined)[][] = units.map(({ count }) => new Array(count).fill(undefined));
     const known = new Set<Element>();
+    let keysTell = !unsure && !this.memory.hadRows(live);
     const wanted: Wanted[] = [];
     const places: [number, number][] = [];
     units.forEach((unit, u) => {
@@ -562,21 +568,25 @@ export class Plan {
       const rowsThen = Array.from({ length: plan.key ? 1 : count }, (_, i) => i);
       const els = rowElements(plan.old!, plan.form, to, rowsThen);
       for (let i = 0; i < count; i++) {
-        wanted.push({ name: els[0] ? nameOf(els[0]) : "", key: this.keyThen(plan, i), el: plan.key ? undefined : els[i] });
+        const key = this.keyThen(plan, i);
+        if (plan.key && key === undefined) keysTell = false;
+        wanted.push({ name: els[0] ? nameOf(els[0]) : "", key, el: plan.key ? undefined : els[i] });
         places.push([u, i]);
       }
     });
     const others = known.size > 0 ? had.filter((el) => !known.has(el)) : had;
+    keysTell &&= differ(wanted.map(({ key }) => key)) && differ(others.map((el) => this.pairing.keyOf(el)));
     this.pairing.align(wanted, others).forEach((el, i) => {
       const [u, at] = places[i];
       before[u][at] = el;
     });
-    return before;
+    return { before, keysTell };
   }
 
   /**
    * The rows of one list. A row that stays must be known, and it must have taken its last
-   * update. Otherwise it is written from the tree and compared. Gives the rows of the page that have no partner yet.
+   * update. Otherwise it is written from the tree and compared. Gives the rows of the page
+   * that have no partner yet.
    */
   private pairRows(
     parts: RowsPart[],
@@ -893,4 +903,9 @@ function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {
     n = nextOf(n);
   }
   return n === b;
+}
+
+function differ(keys: (string | undefined)[]): boolean {
+  const has = keys.filter((key) => key !== undefined);
+  return new Set(has).size === has.length;
 }

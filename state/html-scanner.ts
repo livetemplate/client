@@ -103,12 +103,6 @@ export const CONTENT = contextOf({
   kind: "content", rest: "", quote: "", tag: "", open: [], loose: [], escaped: 0,
 });
 
-/** After <svg>. */
-export const IN_SVG = contextOf({ ...CONTENT, open: ["svg"] });
-
-/** After <table>. */
-export const IN_TABLE = contextOf({ ...CONTENT, open: ["table"] });
-
 const scans = new WeakMap<string[], Scanned[]>();
 
 /** Scans one of the static texts of a node. The last result for it is kept. */

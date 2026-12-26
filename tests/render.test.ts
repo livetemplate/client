@@ -4,7 +4,7 @@ import { decode } from "../state/decode";
 import { mark } from "../state/marks";
 import { merge, type Merged } from "../state/merge";
 import { fullHTML, render, rowHTML, textsAround, rowIdsOf, type Rendered, type RowPlan } from "../state/render";
-import { CONTENT, IN_SVG } from "../state/html-scanner";
+import { CONTENT, scan } from "../state/html-scanner";
 import { rowForm } from "../state/row-element";
 import { TreeRenderer } from "../state/tree-renderer";
 import type { TreeNode } from "../types";
@@ -30,7 +30,7 @@ const htmlOf = (value: any): string => {
   return value.d && value.s ? value.d.map(row).join("") : row(value);
 };
 
-const formOf = ({ s }: TreeNode) => rowForm(s!, CONTENT) ?? rowForm(s!, IN_SVG)!;
+const formOf = ({ s }: TreeNode) => rowForm(s!, CONTENT) ?? rowForm(s!, scan(CONTENT, "<svg>").end)!;
 
 const parsed = (html: string): HTMLElement => {
   const div = document.createElement("div");
