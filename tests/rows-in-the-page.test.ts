@@ -306,3 +306,55 @@ it("a select keeps its options when they change places, and rows with the same k
   expectSame(all("option"), [before[2], before[1], before[0]]);
   expect($<HTMLSelectElement>("select").value).toBe("b");
 });
+
+describe("what the user chose, and rows beside it", () => {
+  const OPTION = ['<option value="', '"', ">", "</option>"];
+  const RADIO = ['<label><input type="radio" name="r" value="', '"', ">", "</label>"];
+  const choices = (s: string[], mark: string) => ({
+    s, d: ["a", "b", "c"].map((k) => ({ 0: k, 1: k === "a" ? { s: [` ${mark}`] } : "", 2: k, _k: k })), m: { idKey: "_k" },
+  });
+  const pick = (value: string) => {
+    const select = $("select") as HTMLSelectElement;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    return select;
+  };
+
+  it("the option that the user chose goes: the select shows the one that the server marks", () => {
+    send({ s: ["<select>", "</select>"], 0: choices(OPTION, "selected") });
+    const select = pick("c");
+    send({ 0: [["r", "c"]] });
+    expect(select.value).toBe("a");
+  });
+
+  it("the radio button that the user ticked goes: the one that the server marks is ticked", () => {
+    send({ s: ["<form>", "</form>"], 0: choices(RADIO, "checked") });
+    ($("[value=c]") as HTMLInputElement).click();
+    send({ 0: [["r", "c"]] });
+    expect(all("input").map((el) => (el as HTMLInputElement).checked)).toEqual([true, false]);
+  });
+
+  it("a message that comes above a select without a name keeps the choice", () => {
+    send({ s: ["", "<select>", "</select>"], 0: "", 1: choices(OPTION, "selected") });
+    const select = pick("b");
+    send({ 0: { s: ["<p>saved</p>"] } });
+    expect($("select")).toBe(select);
+    expect(select.value).toBe("b");
+  });
+
+  it("a row with the same key in another list of the element keeps the field", () => {
+    const FIELD = ['<li data-key="', '"><input name="q" value="', '"></li>'];
+    send({ s: ["<ul>", "", "</ul>"], 0: { s: [""], d: [] }, 1: list(["a"], FIELD) });
+    const field = $("input");
+    send({ 0: list(["a"]) });
+    isRight();
+    expect($("input")).toBe(field);
+  });
+
+  it("the first of two lists in a table gets empty: the spaces stay at their place", () => {
+    const [ROW, SPACED] = [['<tr data-key="', '"><td>', "</td></tr>"], ['\n  <tr data-key="', '"><td>', "</td></tr>\n"]];
+    send({ s: ["<table>", "", "</table>"], 0: list(["a"], ROW), 1: list(["b", "c"], SPACED) });
+    send({ 0: [["r", "a"]] });
+    isRight();
+  });
+});
