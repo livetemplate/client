@@ -3,7 +3,7 @@ import { redactActionData, redactOutgoingMessage } from "../dom/redact";
 import type { Act } from "./act";
 import { draggedKeys } from "./drag";
 import type { Named } from "./find";
-import { attr, isField, type Field } from "./forms";
+import { attr, has, isField, type Field } from "./forms";
 
 type Data = Map<string, unknown>;
 
@@ -11,21 +11,32 @@ type Data = Map<string, unknown>;
 const isOfClient = (name: string): boolean =>
   name === "data-key" || name === "data-confirm" || name.startsWith("data-lvt-");
 
+interface Collected {
+  act: Pick<Act, "data" | "field" | "submitter">;
+  /** The name of the value of the user in the data. */
+  valueName?: string;
+}
+
 /**
  * Reads the values of now, for all ways to the server. Each text stays a text. If two sources have
- * one name, the button wins over the field, and the field wins over the data-* attributes.
+ * one name, the button wins over the field, and the field wins over the data-* of its form. The
+ * data-* of an element that is no form wins over the field: often it says which entry the user chose.
  */
-export function collect(e: Event, named: Named): Pick<Act, "data" | "field" | "submitter"> {
+export function collect(e: Event, named: Named): Collected {
   const { element, onWindow } = named;
   const values: Data = new Map();
   // For an element that listens to the window, the event is not about its fields.
   const form = element instanceof HTMLFormElement && !onWindow ? element : null;
   const field = fieldOf(e, named);
   const submitter = form ? ((e as SubmitEvent).submitter as Act["submitter"]) ?? undefined : undefined;
+  let valueName: string | undefined;
 
   if (!named.change) addAttributes(values, element);
   if (form) addForm(values, form);
-  else if (field) values.set(nameOf(field), valueOf(field, named));
+  else if (field && !hasOwnData(named, nameOf(field))) {
+    values.set(nameOf(field), valueOf(field, named));
+    if (!isEntry(field, named)) valueName = nameOf(field);
+  }
   const button = submitter ?? (e.type === "click" && element instanceof HTMLButtonElement ? element : null);
   if (button) addButton(values, button);
   if (e.type === "drop") draggedKeys(e as DragEvent, element).forEach(([name, key]) => values.set(name, key));
@@ -33,11 +44,15 @@ export function collect(e: Event, named: Named): Pick<Act, "data" | "field" | "s
   let data: Record<string, unknown> = Object.fromEntries(values);
   if (onWindow) data = redactOutgoingMessage({ data }).data;
   else redactActionData(form ?? field ?? element, data);
-  return { data, field, submitter };
+  return { act: { data, field, submitter }, valueName };
 }
 
+/** Does the element with the action have a data-* with this name? */
+const hasOwnData = ({ element, change }: Named, name: string): boolean =>
+  !change && has(element, `data-${name}`) && !isOfClient(`data-${name}`);
+
 /** The key of a field in the data. */
-export const nameOf = (field: Element): string => attr(field, "name") || attr(field, "data-lvt-redact") || "value";
+const nameOf = (field: Element): string => attr(field, "name") || attr(field, "data-lvt-redact") || "value";
 
 /**
  * The field whose value the event is about. With other keys than Enter, the text does not go: a text
@@ -99,9 +114,13 @@ function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
   return box.checked && box.hasAttribute("value") ? box.value : box.checked;
 }
 
+/** With an action of its own, a checkbox with a value says which entry the user clicked, also without its tick. */
+const isEntry = (field: Field, { element, change }: Named): boolean =>
+  isBox(field) && field === element && !change && field.hasAttribute("value");
+
 function valueOf(field: Field, named: Named): unknown {
   if (field instanceof HTMLSelectElement && field.multiple) return Array.from(field.selectedOptions, (o) => o.value);
-  if (isBox(field)) return choiceOf(groupOf(field, named));
+  if (isBox(field)) return isEntry(field, named) ? field.value : choiceOf(groupOf(field, named));
   // After a reset, the form shows a different choice than the one of the event.
   if (field instanceof HTMLInputElement && field.type === "radio" && field.form && !field.checked) {
     return sameNameAs(field, named).find((el) => el.checked)?.value ?? "";

@@ -2,6 +2,8 @@ import { attachEvents, type Act } from "../events/attach";
 import { choose, click, composing, leave, press, type } from "./helpers/user";
 
 const RUNS = Number(process.env.EVENTS_RUNS ?? 1000);
+/** The number of the first sequence, so that a long run can go in parts. */
+const FROM = Number(process.env.EVENTS_FROM ?? 0);
 
 const $ = <T extends HTMLElement = HTMLInputElement>(selector: string) => document.querySelector<T>(selector)!;
 const wait = (ms: number) => jest.advanceTimersByTime(ms);
@@ -20,6 +22,8 @@ const html = `
     <label id="label">Done <input type="checkbox" id="box" lvt-on:change="toggle"></label>
     <label id="own" lvt-on:click="mark">Mark <input type="checkbox"></label>
     <select id="level" lvt-on:change="level"><option>1<option>2</select>
+    <input type="radio" id="on" checked lvt-on:change="pick">
+    <span lvt-on:click=""><i id="quiet">x</i></span>
     <form id="remove"><button name="delete">x</button></form>
   </li></ul>
   <form id="edit" name="save">
@@ -30,10 +34,13 @@ const html = `
   </form>
   <form lvt-form:no-intercept><button id="out" lvt-on:click="bye">o</button></form>
   <b id="talk" tabindex="0" lvt-on:keydown="start" lvt-on:keyup="stop" lvt-key=" ">t</b>
+  <div lvt-on:keyup="mute" lvt-key="m"><b id="mic" tabindex="0" lvt-on:keydown="speak" lvt-key="m">m</b></div>
+  <div lvt-on:keydown="next" lvt-key="Enter"><form><input type="checkbox" id="option"></form></div>
+  <p lvt-on:input="seen"><input name="memo"></p>
   <input name="note">
   <input name="size" lvt-on:input="size" lvt-mod:throttle="100">
   <input name="tag" lvt-on:input="tag" lvt-on:keydown="add" lvt-key="Enter">`;
-const FIELDS = ["title", "body", "note", "size", "tag"];
+const FIELDS = ["title", "body", "note", "memo", "size", "tag"];
 const field = (name: string) => $<HTMLInputElement>(`[name=${name}]`);
 
 function random(seed: number): (n: number) => number {
@@ -94,7 +101,7 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
   window.addEventListener("submit", browser, { signal: end.signal });
   attachEvents($("main"), { send: receive, hasChange: () => true, signal: end.signal });
 
-  for (let seed = 0; seed < RUNS; seed++) {
+  for (let seed = FROM; seed < FROM + RUNS; seed++) {
     const pick = random(seed);
     stored = {};
     typed = {};
@@ -112,6 +119,10 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
       () => save(() => click($("#save"))),
       () => (click($("#preview")), ["preview"]),
       () => (press($("#preview"), " "), ["preview"]),
+      () => (click($("#on")), wait(0), ["open"]),
+      () => (click($("#quiet")), []),
+      () => (press($("#mic"), "m", { times: 2 }), ["speak", "speak", "mute"]),
+      () => (press($("#option"), "Enter", { times: 1 + pick(3) }), wait(0), ["next"]),
       () => (click($("#out")), ["bye"]),
       () => (press($("#out"), "Enter"), ["bye"]),
       () => (press($("#talk"), " ", { times: 2 }), ["start", "start", "stop"]),

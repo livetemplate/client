@@ -1,12 +1,12 @@
 import { elementPath, listenLast } from "../dom/cancelled";
 import { formElements, matches, parentElementOf, queryAll } from "../dom/form-methods";
 import { lvtSelector } from "../utils/lvt-selector";
-import type { Page } from "./act";
+import type { Page, Submitter } from "./act";
 import { collect, fieldOf } from "./collect";
-import { decide, isWorkOfBrowser, warnPrivate } from "./decide";
+import { decide, isWorkOfBrowser, warnPrivate, type Decision } from "./decide";
 import { prepareDrag } from "./drag";
-import { changeEvent, find, findForWindow, isRelease, type Named, type Saves } from "./find";
-import { attr, isPrivate, isSubmit, keyAround, methodOf, sentForm } from "./forms";
+import { changeEvent, find, findForm, findForWindow, isOwnKeyup, isRelease, nearest, type Named, type Saves } from "./find";
+import { attr, has, isPrivate, isSubmit, keyAround, methodOf, sentForm, startsAt } from "./forms";
 import { Gestures, type ForBrowser, type Gesture } from "./gesture";
 import { Hold, isEqual, type Held } from "./hold";
 import { isCombo } from "./keys";
@@ -60,23 +60,32 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   /** The names of all password fields. A page can show such a field as text, and Change() does not get it then either. */
   const passwords = new Set<string>();
   let isAnswer = false;
-  let lastSubmit: Event | undefined;
+  let lastSubmit: SubmitEvent | undefined;
 
   const saves: Saves = (field) =>
     page.hasChange?.() && !passwords.has(attr(field, "name") ?? "") ? changeEvent(field) : null;
 
   function onEvent(e: Event): void {
     const path = pathInRoot(e);
-    if (!path) return;
+    if (!path || marks.isFocusing) return;
     const gesture = gestures.of(e, path);
     const { rule, names } = find(e, e.bubbles ? path : path.slice(0, 1), gesture, saves);
     page.decided?.(rule, e, names[0]?.element);
     for (const named of names) {
       if (isKey(e) && !named.beside) taken.add(e);
-      take(e, path, named, gesture);
+      if (named.unlessSent) gesture.ifNothingFollows = () => void take(e, path, named, gesture);
+      else take(e, path, named, gesture);
     }
     if (!names.length) take(e, path, undefined, gesture);
-    if (e.type === "click" && e.defaultPrevented) gestures.clickIsCancelled();
+    if (e.type !== "click") return;
+    if (e.defaultPrevented) gestures.clickIsCancelled();
+    else if (rule === "e7" && matches(path[0], "input[type=radio]")) {
+      // It is possibly on already. Without a change, the click goes to the row.
+      gestures.ifNoChange(gesture, () => {
+        const { names } = find(e, path, gesture, saves, true);
+        names.forEach((named) => take(e, path, named, gesture));
+      });
+    }
   }
 
   function onWindowEvent(e: Event): void {
@@ -113,7 +122,7 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     return near === root;
   }
 
-  function take(e: Event, path: Element[], named: Named | undefined, gesture: Gesture): void {
+  function take(e: Event, path: Element[], named: Named | undefined, gesture: Gesture): Decision["next"] {
     // An element that listens to the window only looks on.
     const isOfForm = e.type === "submit" && !named?.onWindow;
     const comesWithKeyup = isOfForm && !named && !e.defaultPrevented;
@@ -132,10 +141,12 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     if (isOfForm) gesture.forBrowser = undefined;
     if (next === "browser") {
       if (isOfForm) forBrowser?.run?.();
+      if (isOfForm && !gesture.done) tellAround(e, path);
       if (e.type === "submit") hold.flush();
-      return;
+      return next;
     }
-    if (isOfForm && forBrowser && rule === "g1") gestures.submitIsCancelled(e as SubmitEvent, forBrowser);
+    if (isOfForm && forBrowser && rule === "g1") pageHasSubmit(e as SubmitEvent, forBrowser);
+    if (comesWithKeyup) gesture.ifNoKeyup ??= () => sendAfterKeyup(e as SubmitEvent, path, gesture);
     // The browser can still make a submit or a keyup from this act.
     if (next === "nothing" && !named?.beside && !comesWithKeyup) gesture.done = true;
     if (rule === "g5") {
@@ -145,28 +156,51 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     // The throttle drops the action, but the button still closes its dialog, as a link still opens its page.
     if (rule === "g4" && named && isBeforeWorkOfBrowser(e, path)) gesture.forBrowser = { element: named.element };
     if (named && (next === "now" || next === "later")) {
-      const held: Held = { ...heldFor(e, named), throttle };
+      const held: Held = { ...heldFor(e, named, marks), throttle };
       if (!named.beside) gesture.done = true;
-      if (e.type === "keydown") (gesture.pressed ??= new Set()).add(named.element);
-      if (throttle && isRelease(e, named.element, gesture)) dropKeydown(named);
+      if (e.type === "keydown") (gesture.pressed ??= new Map()).set(named.element, !named.beside);
+      if (gesture.pressed && (isRelease(e, named.element, gesture) || isOwnKeyup(e, gesture))) hold.dropKeydown(gesture.pressed.keys());
       if (isBeforeWorkOfBrowser(e, path)) {
         held.locksLate = true;
         runWithSubmit(e, gesture, named.element, () => (next === "later" ? hold.add(held, wait) : void send(held)));
-        return;
+        return next;
       }
       if (next === "later") hold.add(held, wait);
       else if (!send(held)) {
         gesture.done = false;
-        return;
+        return next;
       }
       if (isOfForm) taken.add(e);
     }
     if (isOfForm) e.preventDefault();
+    return next;
+  }
+
+  /** An element around a form of the browser can listen to its submit. */
+  function tellAround(e: Event, path: Element[]): void {
+    if (!has(path[0], "lvt-form:no-intercept") || !(page.ready?.() ?? true)) return;
+    const named = nearest(path.slice(1), "submit");
+    if (named?.action) send(heldFor(e, { ...named, beside: true }, marks));
+  }
+
+  /**
+   * The keyup of an Enter had no action, for example because the page moved the focus. So the form
+   * goes now. Nobody gets a second submit event for it.
+   */
+  function sendAfterKeyup(e: SubmitEvent, path: Element[], gesture: Gesture): void {
+    taken.add(e);
+    if (take(e, path, findForm(e).names[0], gesture) === "browser") submitAgain(e.target as HTMLFormElement, e.submitter);
+  }
+
+  /** The page cancelled the submit, for example to send the form itself. The action of the button goes out, as with each other button. */
+  function pageHasSubmit(e: SubmitEvent, { element, run }: ForBrowser): void {
+    run?.();
+    gestures.submitIsCancelled(e, { element });
   }
 
   /**
    * After this click, the browser sends the form or closes the dialog of the button. The action
-   * goes out with the submit, because the page or the user can still cancel both there.
+   * goes out with the submit, because the user can still answer No there.
    */
   function runWithSubmit(click: Event, gesture: Gesture, element: Element, run: () => void): void {
     const forBrowser: ForBrowser = (gesture.forBrowser = { element, run });
@@ -175,14 +209,10 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
       // No submit came to the document, for example because a field is not valid.
       if (gesture.forBrowser !== forBrowser) return;
       gesture.forBrowser = undefined;
-      if (!click.defaultPrevented && !lastSubmit?.defaultPrevented) run();
+      if (click.defaultPrevented) return;
+      if (lastSubmit?.defaultPrevented) pageHasSubmit(lastSubmit, forBrowser);
+      else run();
     });
-  }
-
-  /** With a throttle, a held key leaves a last action for later. It must not go out after the one for keyup. */
-  function dropKeydown({ element, onWindow }: Named): void {
-    const action = attr(element, `lvt-on:${onWindow ? WINDOW : ""}keydown`);
-    if (action) hold.drop({ element, action });
   }
 
   /** False if the browser does it. */
@@ -257,6 +287,7 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     },
   };
   if (page.signal?.aborted) return events;
+  startsAt(location.pathname);
   roots.get(root)?.();
   roots.set(root, stop);
   page.signal?.addEventListener("abort", stop, { signal });
@@ -269,7 +300,11 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   }
   // A field can become a password field, or be new without a scan.
   for (const name of ["focusin", "input"]) {
-    window.addEventListener(name, (e) => e.target instanceof Element && notePassword(e.target), { signal, capture: true });
+    window.addEventListener(name, (e) => {
+      if (!(e.target instanceof Element)) return;
+      notePassword(e.target);
+      if (name === "input") marks.typed(e.target);
+    }, { signal, capture: true });
   }
   window.addEventListener("submit", (e) => (lastSubmit = e), { signal, capture: true });
   document.addEventListener("reset", onReset, { signal });
@@ -290,9 +325,9 @@ function prepare(e: Event, element: Element): void {
   prepareDrag(e as DragEvent, element);
 }
 
-function heldFor(e: Event, named: Named): Held {
-  const { element, action, change } = named;
-  const values = collect(e, named);
+function heldFor(e: Event, named: Named, marks: Marks): Held {
+  const { element, action, change, beside } = named;
+  const { act: values, valueName } = marks.withFields(element, () => collect(e, named));
   const act = {
     ...values,
     key: keyAround(values.field ?? values.submitter ?? element),
@@ -305,10 +340,12 @@ function heldFor(e: Event, named: Named): Held {
   const onlyListens = isKey(e) ? !attr(element, "lvt-key") : named.onWindow && e.type === "submit";
   return {
     act,
+    valueName,
+    leaves: beside ? values.field : undefined,
     flushes: !onlyListens && !PASSES_BY.test(e.type),
     // A listener of the page can have removed the form, so this does not ask the form.
     dialog: isSubmit(act) && isDialog(act) ? elementPath(e).find((el) => el instanceof HTMLDialogElement) : undefined,
-    again: () => heldFor(e, named),
+    again: () => heldFor(e, named, marks),
   };
 }
 
@@ -333,25 +370,30 @@ function leaveToBrowser(held: Held): boolean {
   return !held.isLate || submitLate(held);
 }
 
-/** After a pause, the browser needs a new submit. The page already saw it, so nobody gets the event. */
+/** The browser sends the form with a new submit. The page already saw the first one, so nobody gets the event. */
+function submitAgain(form: HTMLFormElement, button: HTMLElement | null): boolean {
+  let isSent = false;
+  if (!document.contains(form) || (button && (button as Submitter).form !== form)) return false;
+  const hide = (e: Event) => {
+    isSent = true;
+    e.stopImmediatePropagation();
+  };
+  window.addEventListener("submit", hide, true);
+  try {
+    HTMLFormElement.prototype.requestSubmit.call(form, button); // sends nothing if a field is not valid now
+  } finally {
+    window.removeEventListener("submit", hide, true);
+  }
+  return isSent;
+}
+
+/** After a pause, the browser needs a new submit. */
 function submitLate({ act, again }: Held): boolean {
   const form = act.element as HTMLFormElement;
   const button = act.submitter ?? null;
   const now = again().act;
   const isSame = now.key === act.key && isEqual(now.data, act.data);
-  let isSent = false;
-  if (isSame && document.contains(form) && (!button || button.form === form)) {
-    const hide = (e: Event) => {
-      isSent = true;
-      e.stopImmediatePropagation();
-    };
-    window.addEventListener("submit", hide, true);
-    try {
-      HTMLFormElement.prototype.requestSubmit.call(form, button); // sends nothing if a field is not valid now
-    } finally {
-      window.removeEventListener("submit", hide, true);
-    }
-  }
+  const isSent = isSame && submitAgain(form, button);
   if (!isSent) console.error("LiveTemplate: the browser did not send this form after its pause, because it changed.", form);
   return isSent;
 }

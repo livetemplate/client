@@ -82,34 +82,59 @@ const setting = (form: HTMLFormElement, submitter: Element | null, name: "action
 export const methodOf = (form: HTMLFormElement, submitter: Element | null): string | undefined =>
   setting(form, submitter, "method")?.toLowerCase();
 
+/** Two addresses can show the same page: with a slash at the end, with index.html, or with a coded letter. */
+function pageOf(path: string): string {
+  const page = path.replace(/\/(index\.html)?$/, "");
+  try {
+    return decodeURI(page);
+  } catch {
+    return page;
+  }
+}
+
+/** The page of the server. A script can change the address with pushState later. */
+let firstPage: string | undefined;
+export const startsAt = (path: string): void => void (firstPage = pageOf(path));
+
+/** Where the browser sends the form: to this page, to a different one, or to a different server. */
+function goesTo(form: HTMLFormElement, submitter: Element | null): "here" | "page" | "server" | "nowhere" {
+  const action = setting(form, submitter, "action");
+  // With <base>, the browser sends "#" to a different page. The author means this one.
+  if (!action || action.startsWith("#")) return "here";
+  let url: URL;
+  try {
+    url = new URL(action, document.baseURI);
+  } catch {
+    return "here"; // the browser does not send this form
+  }
+  if (url.protocol === "javascript:") return "nowhere"; // it says that the browser does nothing
+  if (url.origin !== location.origin) return "server";
+  const page = pageOf(url.pathname);
+  return page === pageOf(location.pathname) || page === firstPage ? "here" : "page";
+}
+
 /**
  * Does the form belong to the browser, and not to an action? It goes to a different server, or
  * it names no action and opens a page.
  */
 export function opensPage(form: HTMLFormElement, submitter: Element | null): boolean {
-  const action = setting(form, submitter, "action");
-  let url = new URL(location.href);
-  try {
-    if (action) url = new URL(action, document.baseURI);
-  } catch {
-    // The browser does not send this form.
-  }
-  if (url.protocol === "javascript:") return false; // it says that the browser does nothing
-  if (url.origin !== location.origin) return true;
-  return !submitName(form, submitter) && (methodOf(form, submitter) === "get" || url.pathname !== location.pathname);
+  const target = goesTo(form, submitter);
+  if (target === "server" || target === "nowhere") return target === "server";
+  return !submitName(form, submitter) && (target === "page" || methodOf(form, submitter) === "get");
 }
 
-/** Does the client never send the fields of this form? */
+/** Does the client never send the fields of this form? A search form with GET to this page still searches while the user types. */
 export function isOfBrowser(form: HTMLFormElement): boolean {
   if (has(form, "lvt-form:no-intercept")) return true;
+  const leaves = (submitter: Element | null) => opensPage(form, submitter) && goesTo(form, submitter) !== "here";
   // Each typed character asks this, so the quick answers come first. Mostly, the first button is enough.
   const first: Element | null = Element.prototype.querySelector.call(form, "button");
-  if (first && sentForm(first) === form && !opensPage(form, first)) return false;
+  if (first && sentForm(first) === form && !leaves(first)) return false;
   const elements = formElements(form);
   // Without such an attribute in the page, all buttons do what the form says. This is quicker than to look at many fields.
-  if (elements.length > 500 && !opensPage(form, null) && !document.querySelector("[formaction], [formmethod]")) return false;
+  if (elements.length > 500 && !leaves(null) && !document.querySelector("[formaction], [formmethod]")) return false;
   const submitters = [...Array.from(elements).filter(sentForm), ...imagesOf(form)];
-  return (submitters.length ? submitters : [null]).every((s) => opensPage(form, s));
+  return (submitters.length ? submitters : [null]).every(leaves);
 }
 
 /** Does the form have a field whose value must stay in the browser? */

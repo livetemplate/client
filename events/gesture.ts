@@ -6,16 +6,23 @@ export interface Gesture {
   /** Its action went out or waits, or the user answered No. */
   done: boolean;
   key?: Key;
-  /** The elements whose action for `keydown` ran. Their keyup is an act of its own, for example for push-to-talk. */
-  pressed?: Set<Element>;
+  /**
+   * The elements whose action for `keydown` ran, and if it was the one of the act. The keyup is then
+   * an act of its own, for example for push-to-talk.
+   */
+  pressed?: Map<Element, boolean>;
   /** The click was on a submit button with an action of its own. The submit is then only for the browser. */
   forBrowser?: ForBrowser;
+  /** Runs if the browser makes no submit from the Enter, or no change from the click on a radio button. */
+  ifNothingFollows?(): void;
+  /** Sends the form that waited for the keyup of its Enter, if the keyup had no action. */
+  ifNoKeyup?(): void;
 }
 
 export interface ForBrowser {
   /** The element with the action. */
   element: Element;
-  /** Runs the action. Without it, the throttle dropped the click. */
+  /** Runs the action. Without it, the action went out before, or the throttle dropped the click. */
   run?(): void;
 }
 
@@ -65,6 +72,20 @@ function sendsWithoutClick({ name, target }: Key, form: EventTarget | null): boo
 const isInside = (el: Element, other: EventTarget | null): boolean =>
   other instanceof Element && Node.prototype.contains.call(other, el);
 
+/** The browser made all events from the click, or from the press of the key. */
+function nothingFollows(gesture: Gesture): void {
+  const run = gesture.ifNothingFollows;
+  gesture.ifNothingFollows = undefined;
+  if (!gesture.done) run?.();
+}
+
+function keyIsUp(gesture: Gesture): void {
+  nothingFollows(gesture);
+  const run = gesture.ifNoKeyup;
+  gesture.ifNoKeyup = undefined;
+  if (!gesture.done) run?.();
+}
+
 /** Finds which events belong together, by what they are about. The time does not say it: a script can click too. */
 export class Gestures {
   /** The keys that are down. */
@@ -83,7 +104,10 @@ export class Gestures {
     on("keydown", (e) => this.keyGoesDown(e as KeyboardEvent));
     // It goes to the element that has the focus after keydown, and the browser clicks for Enter after it.
     on("keypress", (e) => {
-      if (this.byKey) this.byKey.key.target = elementPath(e)[0] ?? null;
+      const { byKey } = this;
+      if (!byKey) return;
+      byKey.key.target = elementPath(e)[0] ?? null;
+      if (byKey.ifNothingFollows) setTimeout(() => nothingFollows(byKey)); // a submit comes in the same task
     });
     on("keyup", (e) => this.keyGoesUp(e as KeyboardEvent));
     on("pointerdown", () => (this.byKey = undefined));
@@ -91,8 +115,10 @@ export class Gestures {
       if (e.target !== window) return;
       this.byKey = undefined;
       // The keyup can go to a different window. If it comes here, it still ends its keydown.
-      for (const [id, { key, pressed }] of this.down) {
+      for (const [id, gesture] of this.down) {
+        const { key, pressed } = gesture;
         this.down.set(id, { done: false, key: { ...key, composing: false }, pressed });
+        keyIsUp(gesture);
       }
     });
   }
@@ -108,7 +134,10 @@ export class Gestures {
         return this.ofSubmit(e as SubmitEvent);
       case "input":
       case "change": // of a checkbox or a radio button. That of a select comes later than its click
-        if (path[0] instanceof HTMLInputElement && isChoice(path[0]) && this.click?.path[0] === path[0]) return this.click.gesture;
+        if (path[0] instanceof HTMLInputElement && isChoice(path[0]) && this.click?.path[0] === path[0]) {
+          this.click.gesture.ifNothingFollows = undefined;
+          return this.click.gesture;
+        }
     }
     return { done: false };
   }
@@ -116,6 +145,12 @@ export class Gestures {
   /** The browser makes nothing from a click that is cancelled. */
   clickIsCancelled(): void {
     this.click = undefined;
+  }
+
+  /** The user can click on a radio button that is on already. The browser makes a change in the same task, or none. */
+  ifNoChange(gesture: Gesture, run: () => void): void {
+    gesture.ifNothingFollows = run;
+    setTimeout(() => nothingFollows(gesture));
   }
 
   submitIsCancelled({ submitter }: SubmitEvent, forBrowser: ForBrowser): void {
@@ -130,7 +165,8 @@ export class Gestures {
 
   private keyGoesDown(e: KeyboardEvent): void {
     const key = { name: e.key, target: elementPath(e)[0] ?? null, repeat: e.repeat, composing: isOfKeyboard(e) };
-    this.byKey = { done: false, key, pressed: e.repeat ? this.down.get(idOf(e))?.pressed : undefined };
+    const { pressed, ifNoKeyup }: Partial<Gesture> = (e.repeat && this.down.get(idOf(e))) || {};
+    this.byKey = { done: false, key, pressed, ifNoKeyup };
     this.down.set(idOf(e), this.byKey);
   }
 
@@ -142,6 +178,7 @@ export class Gestures {
     setTimeout(() => {
       if (this.down.get(id) === key) this.down.delete(id);
       if (this.byKey === key) this.byKey = undefined;
+      keyIsUp(key);
     });
   }
 
@@ -169,6 +206,7 @@ export class Gestures {
     // An element around the form can stop the click, so that only the submit comes.
     if (byKey && (submitter ? clicks(byKey.key, submitter) : sendsWithoutClick(byKey.key, target))) {
       this.byKey = undefined;
+      byKey.ifNothingFollows = undefined;
       return byKey;
     }
     return { done: !!forBrowser, forBrowser };

@@ -116,6 +116,42 @@ describe("one act has one action", () => {
     expect($("input").checked).toBe(false);
   });
 
+  it("a radio button in a row: its change, or the click for the row if it is on already", () => {
+    inRow(`<label>a <input type="radio" name="p" value="1" checked lvt-on:change="pick"></label><input type="radio" name="p" value="2" lvt-on:change="pick">`);
+    click($("[value='1']"));
+    wait(0);
+    expect(actions()).toEqual(["open"]);
+    click($("[value='2']"));
+    wait(0);
+    click($("label"));
+    wait(0);
+    expect(actions()).toEqual(["open", "pick", "pick"]);
+    click($("label"));
+    press($("[value='1']"), " ");
+    wait(0);
+    expect(actions()).toEqual(["open", "pick", "pick", "open", "open"]);
+  });
+
+  it("a radio button whose change send refuses: the row gets nothing", () => {
+    inRow(`<input type="radio" name="p" lvt-on:change="pick">`, { send: (act) => (sent.push(act), false) });
+    click($("input"));
+    wait(0);
+    expect(actions()).toEqual(["pick"]);
+  });
+
+  it("a radio button that is on already, in a row with a question or in a page that cancels the click", () => {
+    page(`<ul lvt-on:click="far"><li id="row" lvt-on:click="open" data-confirm="?"><input type="radio" name="p" checked lvt-on:change="pick"></li></ul>`);
+    answer(false);
+    click($("input"));
+    wait(0);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    answer(true);
+    $("#row").addEventListener("click", (e) => e.preventDefault());
+    click($("input"));
+    wait(0);
+    expect(actions()).toEqual([]);
+  });
+
   it("a select in a row, and an arrow key in it", () => {
     inRow(`<select name="level" lvt-on:change="set"><option>a<option>b</select>`);
     choose($("select"), "b");
@@ -452,6 +488,111 @@ describe("keys", () => {
     expect([actions(), posted]).toEqual([["add"], []]);
   });
 
+  describe("Enter in a form that some browsers do not send, and an element around it names Enter", () => {
+    const step = (fields: string, more = "") =>
+      page(`<div lvt-on:keydown="next" lvt-key="Enter" data-step="1"><form name="save" ${more}>${fields}</form></div>`);
+    const radios = `<input type="radio" name="plan" value="a" checked><input type="radio" name="plan" value="b">`;
+
+    it.each([
+      ["a radio button", radios],
+      ["a checkbox", `<input type="checkbox" name="c">`],
+      ["a slider", `<input type="range" name="r">`],
+      ["a date", `<input type="date" name="d">`],
+    ])("%s: the element around it, one time", (_name, fields) => {
+      step(fields);
+      press($("input"), "Enter", { times: 3 });
+      wait(0);
+      expect(sent.map((act) => [act.action, act.data])).toEqual([["next", { step: "1" }]]);
+      press($("input"), "Enter");
+      wait(0);
+      expect(actions()).toEqual(["next", "next"]);
+    });
+
+    it("a browser that sends it: only the form, also if the submit stops", () => {
+      step(radios);
+      key($("input"), "keydown", { key: "Enter" });
+      fire($("input"), new KeyboardEvent("keypress", { key: "Enter", bubbles: true }));
+      $<HTMLFormElement>("form").requestSubmit();
+      wait(0);
+      key($("input"), "keyup", { key: "Enter" });
+      wait(0);
+      expect(actions()).toEqual(["save"]);
+    });
+
+    it("a browser that sends it, and the form belongs to the browser: only the form", () => {
+      step(radios, "lvt-form:no-intercept");
+      key($("input"), "keydown", { key: "Enter" });
+      fire($("input"), new KeyboardEvent("keypress", { key: "Enter", bubbles: true }));
+      $<HTMLFormElement>("form").requestSubmit();
+      wait(0);
+      key($("input"), "keyup", { key: "Enter" });
+      wait(0);
+      expect([actions(), posted.length]).toEqual([[], 1]);
+    });
+
+    it("no keypress comes, for example from a keyboard on the screen: the element around it, at the keyup", () => {
+      step(radios);
+      key($("input"), "keydown", { key: "Enter" });
+      key($("input"), "keyup", { key: "Enter" });
+      wait(0);
+      expect(actions()).toEqual(["next"]);
+    });
+
+    it("the page takes the key, so no submit comes: the element around it, at once", () => {
+      step(`<input name="a" onkeydown="event.preventDefault()"><button>x</button>`);
+      press($("input"), "Enter");
+      expect(actions()).toEqual(["next"]);
+    });
+  });
+
+  describe("Enter with a keyup that comes at a different field", () => {
+    const move = (times = 1) => {
+      for (let i = 0; i < times; i++) {
+        key($("input"), "keydown", { key: "Enter", repeat: i > 0 });
+        fire($("input"), new KeyboardEvent("keypress", { key: "Enter", bubbles: true }));
+        fire($("button"), new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+      }
+      $("#b").focus();
+      key($("#b"), "keyup", { key: "Enter" });
+      wait(0);
+    };
+    const form = (more = "", options: Partial<Page> = {}) => {
+      page(`<form id="f" name="save" ${more}><input name="a" value="1" lvt-on:keyup="look" lvt-key="Enter"><input id="b" name="b"><button value="2">x</button></form>`, options);
+    };
+
+    it.each([1, 3])("the form goes, one time (%d keydown)", (times) => {
+      form();
+      move(times);
+      expect(sent.map((act) => [act.action, act.data])).toEqual([["save", { a: "1", b: "", value: "2" }]]);
+      expect(posted).toEqual([]);
+    });
+
+    it("a form of the browser goes there, and the page sees one submit", () => {
+      form("lvt-form:no-intercept");
+      let seen = 0;
+      $("#f").addEventListener("submit", () => seen++);
+      const requests = jest.spyOn(HTMLFormElement.prototype, "requestSubmit");
+      move();
+      expect([actions(), seen, requests.mock.calls.length]).toEqual([[], 1, 1]);
+    });
+
+    it("the page cancelled the submit: nothing goes", () => {
+      form(`onsubmit="return false"`);
+      move();
+      expect(actions()).toEqual([]);
+    });
+
+    it("the window loses the focus while the key is down: the form goes", () => {
+      form();
+      key($("input"), "keydown", { key: "Enter" });
+      fire($("input"), new KeyboardEvent("keypress", { key: "Enter", bubbles: true }));
+      fire($("button"), new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+      expect(actions()).toEqual([]);
+      window.dispatchEvent(new Event("blur"));
+      expect(actions()).toEqual(["save"]);
+    });
+  });
+
   it("Enter for the action of its form, beside a date: one action in each browser", () => {
     page(`<form name="add"><input name="a" lvt-on:keydown="add" lvt-key="Enter"><input type="date" name="d"></form>`);
     press($("input"), "Enter"); // Chrome sends this form, and the HTML standard does not
@@ -590,17 +731,32 @@ describe("a submit button with its own lvt-on:click, and work for the browser", 
     expect(result()).toEqual([["cancel"], 0]);
   });
 
-  it.each([
-    ["the click", `onclick="return false"`, ""],
-    ["the submit", "", `onsubmit="return false"`],
-    ["the submit, and also stops it", "", `onsubmit="event.preventDefault(); event.stopPropagation()"`],
-  ])("if the page cancels %s, nothing goes", (_name, button, form) => {
-    dialog(button, form);
+  it("if the page cancels the click, nothing goes", () => {
+    dialog(`onclick="return false"`);
     click($("button"));
-    expect(result()).toEqual([[], 0]);
-    signOut(button, form);
+    signOut(`onclick="return false"`);
     press($("button"), "Enter");
     expect(result()).toEqual([[], 0]);
+  });
+
+  it.each([
+    ["the submit", `onsubmit="return false"`],
+    ["the submit, and also stops it", `onsubmit="event.preventDefault(); event.stopPropagation()"`],
+  ])("if the page cancels %s, the action goes, and the browser gets no form", (_name, form) => {
+    dialog("", form);
+    click($("button"));
+    expect(result()).toEqual([["cancel"], 0]);
+    signOut("", form);
+    press($("button"), "Enter");
+    expect(result()).toEqual([["cancel", "bye"], 0]);
+  });
+
+  it("the page cancels the submit and clicks on the button itself: two acts", () => {
+    signOut();
+    $("form").addEventListener("submit", (e) => (e.preventDefault(), setTimeout(() => $("button").click(), 40)), { once: true });
+    click($("button"));
+    wait(40);
+    expect(result()).toEqual([["bye", "bye"], 1]);
   });
 
   it("if a listener of the window cancels the click last, nothing goes", () => {
@@ -614,10 +770,10 @@ describe("a submit button with its own lvt-on:click, and work for the browser", 
     dialog("", "", `<input>`);
     $("form").addEventListener("submit", (e) => e.preventDefault(), { once: true });
     click($("button"));
-    expect(result()).toEqual([[], 0]);
+    expect(result()).toEqual([["cancel"], 0]);
     $("input").required = true;
     click($("button"));
-    expect(result()).toEqual([["cancel"], 0]);
+    expect(result()).toEqual([["cancel", "cancel"], 0]);
   });
 
   it("if the page only stops the submit, the action still goes", () => {
@@ -643,8 +799,13 @@ describe("a submit button with its own lvt-on:click, and work for the browser", 
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 
-  it("the page cancels the submit, checks, and sends the form with this button itself", () => {
-    signOut();
+  it.each([
+    ["a sign-out", signOut],
+    ["a sign-out that stops its submit", () => signOut("", `onsubmit="event.stopPropagation()"`)],
+    ["a dialog", dialog],
+    ["a dialog that stops its submit", () => dialog("", `onsubmit="event.stopPropagation()"`)],
+  ])("the page cancels the submit of %s, checks, and sends the form with this button itself: one action", (_name, show) => {
+    show();
     let checked = false;
     $("form").addEventListener("submit", (e) => {
       if (checked) return;
@@ -652,20 +813,35 @@ describe("a submit button with its own lvt-on:click, and work for the browser", 
       setTimeout(() => ((checked = true), $<HTMLFormElement>("form").requestSubmit($<HTMLButtonElement>("button"))), 50);
     });
     click($("button"));
-    expect(result()).toEqual([[], 0]);
+    expect(result()).toEqual([[expect.any(String)], 0]);
     wait(50);
+    expect(actions()).toHaveLength(1);
+  });
+
+  it("the page cancels and stops the submit of a dialog, and later sends the form with this button: one action", () => {
+    dialog();
+    $("form").addEventListener("submit", (e) => (e.preventDefault(), e.stopPropagation()), { once: true });
+    click($("button"));
+    expect(result()).toEqual([["cancel"], 0]);
+    $<HTMLFormElement>("form").requestSubmit($<HTMLButtonElement>("button"));
+    expect(result()).toEqual([["cancel"], 1]);
+  });
+
+  it("by Enter, in an element that names it for keyup: the action, and the browser gets the form", () => {
+    page(`<form name="out" lvt-form:no-intercept><p lvt-on:keyup="look" lvt-key="Enter"><button lvt-on:click="bye">x</button></p></form>`);
+    press($("button"), "Enter");
     expect(result()).toEqual([["bye"], 1]);
   });
 
-  it("the page cancels one time, the next click goes, and then a script sends the form: the old action stays away", () => {
+  it("the page cancels one time, the next click goes, and then a script sends the form: no third action", () => {
     signOut();
     $("form").addEventListener("submit", (e) => e.preventDefault(), { once: true });
     click($("button"));
-    expect(result()).toEqual([[], 0]);
+    expect(result()).toEqual([["bye"], 0]);
     click($("button"));
-    expect(result()).toEqual([["bye"], 1]);
+    expect(result()).toEqual([["bye", "bye"], 1]);
     $<HTMLFormElement>("form").requestSubmit($<HTMLButtonElement>("button"));
-    expect(result()).toEqual([["bye"], 2]);
+    expect(result()).toEqual([["bye", "bye"], 2]);
   });
 
   it("the throttle drops the action, but the dialog still closes", () => {
@@ -711,7 +887,7 @@ describe("a submit button with its own lvt-on:click, and work for the browser", 
   });
 });
 
-describe("push-to-talk: keydown and keyup on one element", () => {
+describe("push-to-talk: keydown and keyup", () => {
   const talk = (tag = "div", keys = `lvt-key=" "`, more = "") =>
     page(`<${tag} id="t" tabindex="0" lvt-on:keydown="start" lvt-on:keyup="stop" ${keys} ${more}><i tabindex="0" id="in"></i></${tag}>`);
   const el = () => $("#t");
@@ -796,16 +972,63 @@ describe("push-to-talk: keydown and keyup on one element", () => {
     expect(actions()).toEqual(["start", "stop"]);
   });
 
+  it("with a debounce, both go after the pause", () => {
+    talk("div", `lvt-key="ArrowUp"`, `lvt-mod:debounce="100"`);
+    press(el(), "ArrowUp");
+    wait(100);
+    expect(actions()).toEqual(["start", "stop"]);
+  });
+
+  it("the last action of a different event still goes after its throttle", () => {
+    talk("div", `lvt-key=" "`, `lvt-on:mousemove="move" lvt-mod:throttle="100"`);
+    for (let i = 0; i < 2; i++) fire(el(), new MouseEvent("mousemove", { bubbles: true }));
+    press(el(), " ");
+    wait(100);
+    expect(actions()).toEqual(["move", "start", "stop", "move"]);
+  });
+
   it("a keyup without its keydown here has no action after a click of the key", () => {
     page(`<div lvt-on:keyup="row" lvt-key="Enter"><button name="delete">x</button></div>`);
     press($("button"), "Enter");
     expect(actions()).toEqual(["delete"]);
   });
 
-  it("two elements are one act: the field adds, and the row around it gets nothing", () => {
-    page(`<div lvt-on:keyup="row" lvt-key="Enter"><input name="t" lvt-on:keydown="add" lvt-key="Enter"></div>`);
-    press($("input"), "Enter");
-    expect(actions()).toEqual(["add"]);
+  describe("on two elements", () => {
+    const two = (inner: string) =>
+      page(`<div lvt-on:keyup="stop" lvt-key=" "><${inner} id="t" tabindex="0" lvt-on:keydown="start" lvt-key=" "></${inner.split(" ")[0]}></div>`);
+
+    it.each(["b", "button", `button name="other"`])("the keydown on <%s>, and the keyup around it", (inner) => {
+      two(inner);
+      press(el(), " ", { times: 2 });
+      expect(actions()).toEqual(["start", "start", "stop"]);
+    });
+
+    it("the window loses the focus while the key is down, and the key goes up here", () => {
+      two("b");
+      key(el(), "keydown", { key: " " });
+      window.dispatchEvent(new Event("blur"));
+      key(el(), "keyup", { key: " " });
+      expect(actions()).toEqual(["start", "stop"]);
+    });
+
+    it("no start of a throttle goes after the stop", () => {
+      page(`<div lvt-on:keyup="stop" lvt-key="ArrowUp"><b id="t" tabindex="0" lvt-on:keydown="start" lvt-key="ArrowUp" lvt-mod:throttle="100"></b></div>`);
+      press(el(), "ArrowUp", { times: 4 });
+      wait(500);
+      expect(actions()).toEqual(["start", "stop"]);
+    });
+
+    it("the nearest element with the key gets the keyup", () => {
+      page(`<p lvt-on:keyup="far" lvt-key=" "><i lvt-on:keyup="stop" lvt-key=" "><b id="t" tabindex="0" lvt-on:keydown="start" lvt-key=" "></b></i></p>`);
+      press(el(), " ");
+      expect(actions()).toEqual(["start", "stop"]);
+    });
+
+    it("an element that only listens to the keydown gives the submit of an Enter no second action", () => {
+      page(`<div lvt-on:keyup="row" lvt-key="Enter"><form name="save" lvt-on:keydown="seen"><input name="t"><button>x</button></form></div>`);
+      press($("input"), "Enter");
+      expect(actions()).toEqual(["seen", "save"]);
+    });
   });
 });
 
@@ -965,6 +1188,111 @@ describe("what waits or is locked", () => {
     click($("button"));
     click($("button"));
     expect(actions()).toEqual(["post", "post"]);
+  });
+
+  describe("a <fieldset> that does not hold the typed field, as in a chat with options", () => {
+    const chat = (more = "", form = "") =>
+      page(`<form name="post" ${form}><input id="m" name="m"><button>s</button><fieldset ${more}><input type="checkbox" name="opt" checked><input name="to" value="all"></fieldset></form>`, waits);
+
+    it("a new text sends the form again, also with the fields that the client locked", () => {
+      chat();
+      type($("#m"), "ok");
+      press($("#m"), "Enter");
+      press($("#m"), "Enter");
+      expect(actions()).toEqual(["post"]);
+      type($("#m"), "ok"); // the same message two times
+      press($("#m"), "Enter");
+      press($("#m"), "Enter");
+      expect(data()).toEqual([{ m: "ok", opt: true, to: "all" }, { m: "ok", opt: true, to: "all" }]);
+      expect($<HTMLFieldSetElement>("fieldset").disabled).toBe(true);
+      events.end(sent[0].id, { success: true, errors: {} });
+      expect($("#m").value).toBe("ok");
+      events.end(sent[1].id, { success: true, errors: {} });
+      expect([$("#m").value, $<HTMLFieldSetElement>("fieldset").disabled]).toEqual(["", false]);
+    });
+
+    it("three messages have the fields, and the <fieldset> stays locked while one waits for a pause", () => {
+      chat("", `lvt-mod:debounce="100"`);
+      for (const text of ["a", "b", "c"]) {
+        type($("#m"), text);
+        press($("#m"), "Enter");
+        expect($<HTMLFieldSetElement>("fieldset").disabled).toBe(text !== "a");
+        wait(100);
+        if (text === "b") events.end(sent[0].id, "lost");
+      }
+      expect(data()).toEqual(["a", "b", "c"].map((m) => ({ m, opt: true, to: "all" })));
+    });
+
+    it("the server locked it: its fields do not go", () => {
+      chat("disabled");
+      for (const text of ["a", "b"]) {
+        type($("#m"), text);
+        press($("#m"), "Enter");
+      }
+      expect(data()).toEqual([{ m: "a" }, { m: "b" }]);
+    });
+
+    it("a text in a different form changes nothing", () => {
+      page(`<form name="post"><input name="m"><button>s</button><fieldset></fieldset></form><form><input id="o"></form>`, waits);
+      click($("button"));
+      type($("#o"), "x");
+      click($("button"));
+      expect(actions()).toEqual(["post"]);
+    });
+  });
+
+  describe("a button with disable-with and the focus", () => {
+    /** The browser takes the focus away from a disabled element. */
+    const lock = () => {
+      const other = document.body.appendChild(document.createElement("input"));
+      other.focus();
+      other.remove();
+    };
+
+    it.each([
+      ["outside a form", `<button name="inc" lvt-form:disable-with="Wait">+1</button>`],
+      ["in a form", `<form><button name="inc" lvt-form:disable-with="Wait">+1</button></form>`],
+    ])("%s: it gets its focus back after the answer, and this is no act", (_name, html) => {
+      page(`<p lvt-on:focusin="near">${html}</p>`, waits);
+      $("button").setAttribute("lvt-on:focus", "focus");
+      events.scan($("p"));
+      press($("button"), "Enter");
+      lock();
+      expect(document.activeElement).toBe(document.body);
+      sent = sent.filter((act) => act.action === "inc");
+      events.end(sent[0].id, { success: true, errors: {} });
+      expect(document.activeElement).toBe($("button"));
+      expect(actions()).toEqual(["inc"]);
+    });
+
+    it("not if the user went to a different element", () => {
+      page(`<button name="inc" lvt-form:disable-with="Wait">+1</button><input>`, waits);
+      press($("button"), "Enter");
+      lock();
+      $("input").focus();
+      events.end(sent[0].id, { success: true, errors: {} });
+      expect(document.activeElement).toBe($("input"));
+    });
+
+    it("only a click locks it: a push-to-talk button still gets its keyup", () => {
+      page(`<button lvt-on:focus="focus" lvt-on:mouseenter="hover" lvt-on:keydown="start" lvt-on:keyup="stop" lvt-key=" " lvt-form:disable-with="Wait">x</button>`, waits);
+      fire($("button"), new MouseEvent("mouseenter"));
+      press($("button"), " ");
+      expect(actions()).toEqual(["hover", "focus", "start", "stop"]);
+      expect($<HTMLButtonElement>("button").disabled).toBe(false);
+    });
+
+    it("of two buttons, only the last one", () => {
+      page(`<button name="a" lvt-form:disable-with="Wait">a</button><button name="b" lvt-form:disable-with="Wait">b</button>`, waits);
+      click($("[name=a]"));
+      lock();
+      click($("[name=b]"));
+      lock();
+      events.end(sent[0].id, { success: true, errors: {} });
+      expect(document.activeElement).toBe(document.body);
+      events.end(sent[1].id, "lost");
+      expect(document.activeElement).toBe($("[name=b]"));
+    });
   });
 
   it("a button outside a form with disable-with", () => {
@@ -1128,6 +1456,47 @@ describe("a form that the browser sends", () => {
     page(html);
     click($("button"));
     expect([actions(), posted]).toEqual([expected, []]);
+  });
+
+  it.each([
+    ["/todos", "/todos/"],
+    ["/todos/", "/todos"],
+    ["/a%7Eb", "/a~b"],
+    ["/index.html", "/"],
+    ["/100%", "/100%"],
+    ["/todos", "#"],
+    ["/todos", "#top"],
+  ])("on the page %s, the address %s is the same page", (path, action) => {
+    history.replaceState(null, "", path);
+    document.head.innerHTML = `<base href="/">`;
+    page(`<form method="post" action="${action}"><input name="q" value="1"><button>x</button></form>`);
+    click($("button"));
+    document.head.innerHTML = "";
+    expect([actions(), posted]).toEqual([["submit"], []]);
+  });
+
+  it("a script changes the address with pushState: the address of the start is still this page, and a third one is not", () => {
+    history.replaceState(null, "", "/todos");
+    page(`<form method="post" action="/todos"><button>x</button></form><form method="post" action="/other"><button id="b">x</button></form>`);
+    history.pushState(null, "", "/todos/7");
+    click($("button"));
+    click($("#b"));
+    expect([actions(), posted]).toEqual([["submit"], ["b"]]);
+  });
+
+  it("an element around a form with no-intercept hears its submit, beside the browser", () => {
+    const form = `<form id="f" lvt-form:no-intercept><input name="a"><button lvt-on:click="own" id="own">x</button><button id="b">x</button></form>`;
+    page(`<main lvt-on:submit="far"><div lvt-on:submit="saved" data-id="1">${form}</div></main>`);
+    click($("#b"));
+    expect(sent.map((act) => [act.action, act.data])).toEqual([["saved", { id: "1" }]]);
+    click($("#own"));
+    expect([actions(), posted]).toEqual([["saved", "own"], ["b", "own"]]);
+    page(`<main lvt-on:submit="far"><form method="get" action="/search"><button>x</button></form></main>`);
+    click($("button"));
+    expect(posted).toHaveLength(3); // only no-intercept is a sign that the app looks at this submit itself
+    page(`<main lvt-on:submit="far"><div lvt-on:submit="">${form}</div></main>`);
+    click($("#b"));
+    expect(actions()).toEqual(["saved", "own"]);
   });
 
   it("before the connection, the browser gets a form without a private field, and the client keeps the others", () => {
@@ -1536,6 +1905,9 @@ describe("Change()", () => {
     [`<form><input name="a"><input type="image" formaction="/search"></form>`, false],
     [`<form><input name="a"><button formaction="/search">x</button><button>y</button></form>`, true],
     [`<form method="get" action="/search"><input name="a"></form>`, false],
+    [`<form method="get"><input name="a"></form>`, true],
+    [`<form method="get" action="?q=1"><input name="a"><button>x</button></form>`, true],
+    [`<form method="post" action="/here/"><input name="a"></form>`, true],
     [`<form method="get" action="/search"><input name="a"><button name="find">x</button></form>`, true],
   ])("%s", (html, goes) => {
     page(html, withChange);
@@ -1592,6 +1964,79 @@ describe("Change()", () => {
     choose($("select"), "x", "y");
     expect(data()).toEqual([{ tags: ["a", "b"] }, { r: "1" }, { s: ["x", "y"] }]);
     expect(sent.every((act) => act.automatic)).toBe(true);
+  });
+
+  describe("with an action of an element around the field: both go", () => {
+    it("lvt-on:input for each text, and Change() after its pause", () => {
+      page(`<main lvt-on:input="active"><input name="title"></main>`, withChange);
+      type($("input"), "a");
+      wait(200);
+      type($("input"), "ab");
+      wait(300);
+      expect(sent.map((act) => [act.action, act.data.title])).toEqual([["active", "a"], ["active", "ab"], ["change", "ab"]]);
+    });
+
+    it("a form with lvt-on:input and a throttle", () => {
+      page(`<form name="f" lvt-on:input="dirty" lvt-mod:throttle="5000"><input name="title"></form>`, withChange);
+      type($("input"), "a");
+      type($("input"), "ab");
+      wait(300);
+      expect(actions()).toEqual(["dirty", "change"]);
+    });
+
+    it("lvt-on:change around a text field, and the user leaves it at once", () => {
+      page(`<form name="f" lvt-on:change="dirty"><input name="title"></form>`, withChange);
+      type($("input"), "ab");
+      leave();
+      expect(actions()).toEqual(["dirty"]);
+      wait(300);
+      expect(actions()).toEqual(["dirty", "change"]);
+    });
+
+    it("a select, and a checkbox with both events", () => {
+      page(`<main lvt-on:input="seen" lvt-on:change="dirty"><select name="k"><option>1<option>2</select><input type="checkbox" name="c"></main>`, withChange);
+      choose($("select"), "2");
+      expect(sent.map((act) => [act.action, act.data])).toEqual(["seen", "dirty", "change"].map((name) => [name, { k: "2" }]));
+      sent = [];
+      click($("input"));
+      expect(actions()).toEqual(["seen", "dirty", "change"]);
+    });
+
+    it("a checkbox whose click has an action: only this one", () => {
+      page(`<main lvt-on:change="dirty"><input type="checkbox" name="c" lvt-on:click="toggle"></main>`, withChange);
+      click($("input"));
+      expect(actions()).toEqual(["toggle"]);
+    });
+
+    it("the text of a submit is not sent again, and after a reset both get the value of now", () => {
+      page(`<form name="f" lvt-on:input="dirty"><input name="title" value="x"><button>x</button></form>`, withChange);
+      type($("input"), "ab");
+      click($("button"));
+      wait(300);
+      expect(actions()).toEqual(["dirty", "f"]);
+      sent = [];
+      type($("input"), "abc");
+      wait(300);
+      sent = [];
+      $<HTMLFormElement>("form").reset();
+      wait(0);
+      expect(sent.map((act) => [act.action, act.data])).toEqual([["dirty", { title: "x" }], ["change", { title: "x" }]]);
+    });
+  });
+
+  it("a data-* of the field does not replace its text", () => {
+    page(`<input name="title" data-title="old">`, withChange);
+    type($("input"), "new");
+    wait(300);
+    expect(data()).toEqual([{ title: "new" }]);
+  });
+
+  it("a part of a date goes away: the server gets the empty text", () => {
+    page(`<input type="date" name="d" value="2026-01-02">`, withChange);
+    Object.defineProperty($("input"), "validity", { value: { badInput: true } }); // jsdom has no parts of a date
+    type($("input"), "");
+    wait(300);
+    expect(data()).toEqual([{ d: "" }]);
   });
 
   it("starts when the controller is known to have it", () => {
@@ -1691,12 +2136,50 @@ describe("the values", () => {
   });
 
   it("the button wins over the field, and the field over data-* of the form", () => {
-    page(`<form name="f" data-id="form" data-a="1"><input name="id" value="field"><button id="x">x</button><button id="y" data-id="button">y</button></form>
-      <input id="z" name="id" data-id="attribute" lvt-on:input="set">`);
+    page(`<form name="f" data-id="form" data-a="1"><input name="id" value="field"><button id="x">x</button><button id="y" data-id="button">y</button></form>`);
     click($("#x"));
     click($("#y"));
-    type($("#z"), "typed");
-    expect(data()).toEqual([{ id: "field", a: "1" }, { id: "button", a: "1" }, { id: "typed" }]);
+    expect(data()).toEqual([{ id: "field", a: "1" }, { id: "button", a: "1" }]);
+  });
+
+  it("the entries of the multi-select dropdown of lvt say which one the user clicked", () => {
+    page(`<div role="listbox">${["apple", "pear"].map((name) => `
+      <label role="option" class="flex"><input type="checkbox" lvt-on:change="toggle_item_x" data-value="${name}" class="sr"><span>${name}</span></label>`).join("")}</div>`);
+    click($("label"));
+    click($("label"));
+    click($("[data-value=pear]"));
+    expect(sent.map((act) => [act.action, act.data])).toEqual(["apple", "apple", "pear"].map((value) => ["toggle_item_x", { value }]));
+  });
+
+  it.each([
+    [`<input type="radio" data-value="gold" lvt-on:change="set">`, { value: "gold" }],
+    [`<input value="typed" data-value="17" lvt-on:change="set">`, { value: "17" }],
+    [`<select data-value="7" lvt-on:change="set"><option>1</select>`, { value: "7" }],
+    [`<input type="checkbox" name="id" data-id="5" lvt-on:change="set">`, { id: "5" }],
+    [`<p data-s="row" lvt-on:change="set"><select name="s"><option>1</select></p>`, { s: "row" }],
+    [`<form data-s="row" name="f" lvt-on:change="set"><select name="s"><option>1</select></form>`, { s: "1" }],
+    [`<input name="key" value="typed" data-key="5" lvt-on:change="set">`, { key: "typed" }],
+  ])("the data-* of the element wins over its field, but not that of a form: %s", (html, expected) => {
+    page(html);
+    fire($("input, select"), new Event("change", { bubbles: true }));
+    expect(data()).toEqual([expected]);
+  });
+
+  it.each(["data-value", "value"])("a debounced change goes for each entry that the element shows in its %s", (name) => {
+    page(`<input type="checkbox" ${name}="apple" lvt-on:change="toggle" lvt-mod:debounce="100">`);
+    click($("input"));
+    $("input").setAttribute(name, "pear");
+    click($("input"));
+    wait(100);
+    expect(data()).toEqual([{ value: "apple" }, { value: "pear" }]);
+  });
+
+  it.each(["change", "input"])("a checkbox with a value and its own lvt-on:%s says which one the user clicked, also in a form", (event) => {
+    const box = (id: number) => `<input type="checkbox" name="id" value="${id}" lvt-on:${event}="toggle">`;
+    page(`<form name="f">${box(11)}${box(12)}<button>x</button></form>`);
+    for (const id of [11, 12, 11]) click($(`[value="${id}"]`));
+    click($("button"));
+    expect(data()).toEqual([{ id: "11" }, { id: "12" }, { id: "11" }, { id: ["12"] }]);
   });
 
   it("the label of an <input type=submit> does not replace a field named value", () => {
@@ -1763,10 +2246,56 @@ describe("listeners", () => {
     expect(actions()).toEqual(["edit"]);
   });
 
-  it("an empty lvt-on: names nothing, so the element around it gets the event", () => {
-    page(`<p lvt-on:click="outer"><b lvt-on:click="">x</b></p>`);
-    click($("b"));
-    expect(actions()).toEqual(["outer"]);
+  describe("an empty lvt-on: stops the event for the elements around it, and sends nothing", () => {
+    it("a click on the content of a modal", () => {
+      page(`<div id="far" lvt-on:click="close"><div lvt-on:click=""><b>panel</b><button name="save">x</button><form name="f"><button id="s">x</button></form></div></div>`);
+      click($("b"));
+      expect(actions()).toEqual([]);
+      click($("button"));
+      click($("#s"));
+      click($("#far"));
+      expect(actions()).toEqual(["save", "f", "close"]);
+    });
+
+    it("a button with a name, and one that sends a form", () => {
+      page(`<p lvt-on:click="open"><button name="a" lvt-on:click="">x</button><form name="f"><button id="s" lvt-on:click="">x</button></form></p>`);
+      click($("button"));
+      click($("#s"));
+      expect(actions()).toEqual(["a", "f"]);
+    });
+
+    it("a label and its checkbox", () => {
+      page(`<p lvt-on:click="open"><label lvt-on:click="">x<input type="checkbox" lvt-on:change="toggle"></label></p>`);
+      click($("label"));
+      expect(actions()).toEqual(["toggle"]);
+    });
+
+    it("a change, and the click that made it then goes to the row", () => {
+      page(`<p lvt-on:click="open" lvt-on:change="set"><i lvt-on:change=""><input type="checkbox" name="a"></i></p>`);
+      click($("input"));
+      expect(actions()).toEqual(["open"]);
+    });
+
+    it("a field that saves itself still does it", () => {
+      page(`<p lvt-on:input="far"><input name="a" lvt-on:input=""></p>`, withChange);
+      type($("input"), "x");
+      wait(300);
+      expect(actions()).toEqual(["change"]);
+    });
+
+    it("a key that fits, and no other key", () => {
+      page(`<p lvt-on:keydown="close" lvt-key="Escape"><input id="all" lvt-on:keydown=""><input id="one" lvt-on:keydown="" lvt-key="Enter"></p>`);
+      press($("#all"), "Escape");
+      expect(actions()).toEqual([]);
+      press($("#one"), "Escape");
+      expect(actions()).toEqual(["close"]);
+    });
+
+    it("the click of a key: the action for the key still runs", () => {
+      page(`<p lvt-on:keydown="open" lvt-key="Enter"><button type="button" lvt-on:click="">x</button></p>`);
+      press($("button"), "Enter");
+      expect(actions()).toEqual(["open"]);
+    });
   });
 
   const cancel = (e: Event) => e.preventDefault();

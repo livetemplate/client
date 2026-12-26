@@ -1,5 +1,4 @@
 import type { Act } from "./act";
-import { nameOf } from "./collect";
 import { keyAround } from "./forms";
 
 /** An act that waits, with the data from its event. */
@@ -9,6 +8,10 @@ export interface Held {
   throttle?: number;
   /** The saves that wait go out before it. */
   flushes: boolean;
+  /** The name of the value of the user in the data. The others can say which record it is. */
+  valueName?: string;
+  /** This field saves itself beside the act, and its save keeps its pause. */
+  leaves?: Element;
   /** The dialog that its form closes. */
   dialog?: HTMLDialogElement;
   /** The browser still needs the button for the form, so it is locked after that. */
@@ -35,8 +38,8 @@ export class Hold {
   private line: Waiting[] = [];
   /** For each field and action, the time when the next act can go. */
   private readonly closed = new WeakMap<Element, Map<string, number>>();
-  /** For each field, the automatic save that went out last. */
-  private readonly saved = new WeakMap<Element, Held>();
+  /** For each field and action, the automatic save that went out last. */
+  private readonly saved = new WeakMap<Element, Map<string, Held>>();
   private isHolding = false;
 
   constructor(
@@ -63,7 +66,8 @@ export class Hold {
    * necessary, so it is in the result.
    */
   flush(by?: Held): Held[] {
-    const saves = this.remove(({ act }) => isSave(act)).map((held) => ({ ...held, flushes: false }));
+    const goes = ({ act }: Held) => isSave(act) && !(by?.leaves && by.leaves === act.field);
+    const saves = this.remove(goes).map((held) => ({ ...held, flushes: false }));
     this.tell();
     const covered = saves.filter((held) => by && hasValueOf(by, held));
     saves.filter((held) => !covered.includes(held)).forEach(this.go);
@@ -79,12 +83,12 @@ export class Hold {
 
   /** After a reset of the form. A text that waits is gone, and the value of now goes in the place of one that went out. */
   reset(fields: Element[]): void {
-    const lasts = fields.map((field) => this.saved.get(field));
+    const lasts = fields.flatMap((field) => Array.from(this.saved.get(field)?.values() ?? []));
     fields.forEach((field) => this.forget(field));
     const news: Held[] = [];
     for (const last of lasts) {
-      const now = last?.again();
-      if (now && !isEqual(now.act.data, last!.act.data) && !news.some((other) => isCopy(other.act, now.act))) news.push(now);
+      const now = last.again();
+      if (!isEqual(now.act.data, last.act.data) && !news.some((other) => isCopy(other.act, now.act))) news.push(now);
     }
     news.forEach((held) => this.go({ ...held, flushes: false }));
   }
@@ -93,6 +97,12 @@ export class Hold {
   drop(act: Pick<Act, "element" | "action">): void {
     this.remove((other) => other.act.element === act.element && other.act.action === act.action);
     this.tell();
+  }
+
+  /** A key went up. With a throttle, it left a last action for later, which must not go out after the one for keyup. */
+  dropKeydown(elements: Iterable<Element>): void {
+    const all = Array.from(elements);
+    this.remove(({ act, throttle }) => !!throttle && act.event === "keydown" && all.includes(act.element));
   }
 
   /** The time until the next act of this field or element can go, or 0. An open window.confirm() stops timers, but not the clock. */
@@ -104,7 +114,10 @@ export class Hold {
   /** It went out. */
   went(held: Held): void {
     const { act, throttle } = held;
-    if (act.automatic && act.field) this.saved.set(act.field, held);
+    if (act.automatic && act.field) {
+      if (!this.saved.has(act.field)) this.saved.set(act.field, new Map());
+      this.saved.get(act.field)!.set(act.action, held);
+    }
     if (throttle) this.close(act, throttle);
   }
 
@@ -148,20 +161,20 @@ const isCopy = (a: Held["act"], b: Held["act"]): boolean => a.action === b.actio
 const owns = (data: object, name: string): boolean => Object.prototype.hasOwnProperty.call(data, name);
 
 /** Is the next act about the record that the save has? The key says it, and the values that both have, for example `data-id`. */
-function isOneRecord(save: Held, { act: next }: Held): boolean {
-  const { data, field, key } = save.act;
+function isOneRecord({ act, valueName }: Held, { act: next }: Held): boolean {
+  const { data, field, key } = act;
   const keyOfNow = field ? keyAround(field) : next.key;
-  const both = Object.keys(data).filter((name) => owns(next.data, name) && !(field && name === nameOf(field)));
+  const both = Object.keys(data).filter((name) => owns(next.data, name) && name !== valueName);
   return key === keyOfNow && both.every((name) => isEqual(data[name], next.data[name]));
 }
 
 /** Does the next act send the same text for the field of the same record? */
 function hasValueOf(next: Held, save: Held): boolean {
-  const { field, data } = save.act;
-  if (!field) return false;
+  const { act, valueName } = save;
+  const { field, data } = act;
+  if (!field || valueName === undefined) return false;
   const { element } = next.act;
   const isInForm = element instanceof HTMLFormElement && (field as HTMLInputElement).form === element;
-  const name = nameOf(field);
-  const hasText = owns(next.act.data, name) && isEqual(next.act.data[name], data[name]);
+  const hasText = owns(next.act.data, valueName) && isEqual(next.act.data[valueName], data[valueName]);
   return (next.act.field === field || isInForm) && hasText && isOneRecord(save, next);
 }

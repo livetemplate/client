@@ -2,7 +2,7 @@ import { isCancelled } from "../dom/cancelled";
 import { matches } from "../dom/form-methods";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import { staysInside } from "./drag";
-import { isRelease, type Named } from "./find";
+import { isOwnKeyup, isRelease, type Named } from "./find";
 import { attr, has, isChoice, isField, isPrivate, methodOf, opensPage } from "./forms";
 import { isOfKeyboard, type Gesture } from "./gesture";
 
@@ -46,7 +46,8 @@ export function decide(e: Event, path: Element[], named: Named | undefined, earl
     return !isAsked && isRefused(asks) ? say("g5", "nothing") : say("g6", "browser");
   }
   if (named) {
-    if (gesture.done && !named.beside && !isRelease(e, named.element, gesture)) return say("g1", "nothing");
+    const isFree = named.beside || isRelease(e, named.element, gesture) || isOwnKeyup(e, gesture);
+    if (gesture.done && !isFree) return say("g1", "nothing");
     if (named.action === "" || staysInside(e as DragEvent, named.element)) return say("g2", "nothing");
     if (isPartOfHeldKey(e, named, gesture)) return say("g3", "nothing");
     if (isPress && (rest > 0 || earlier.isLocked(form, submitter ?? named.element))) return say("g4", "nothing");
