@@ -104,12 +104,17 @@ type Cause =
       before: Value;
       /** A save of the field was open when the update arrived. */
       wasOpen: boolean;
+      /** The last save that the server accepted, as far as the client knows. */
+      saved: number | undefined;
       /** The replies that waited for this page. */
       held: readonly EndedAction[];
     }
   | { at: "event" | "leave" };
 
 const same = (a: Value | undefined, b: Value | undefined) => JSON.stringify(a) === JSON.stringify(b);
+const isAccepted = (s: Sent): boolean => s.ended?.result === "accepted";
+/** A message has only one choice. The client saves the first one by itself, and a form sends the last one. */
+const sentOf = (v: readonly string[], first: boolean) => (first ? v.slice(0, 1) : v.slice(-1));
 const clean = (v: Value): Value => (typeof v === "string" ? v.trim().toLowerCase() : v);
 
 /** The real client and its page. */
@@ -123,6 +128,8 @@ export interface EditPage {
   close(): void;
   connect(): void;
   receive(answer: Answer, fails: boolean): void;
+  /** The time after the last letter is over, but the date is typed only in part. */
+  timeIsOver(name: string): void;
   shows(name: string): { value: Value; part: string };
 }
 
@@ -233,7 +240,10 @@ export class EditWorld {
   /** The time after the last letter is over. */
   autosave(name: string, does: Does = {}): number {
     this.waitingSaves.delete(name);
-    if (this.part[name]) return 0;
+    if (this.part[name]) {
+      this.o.page?.timeIsOver(name);
+      return 0;
+    }
     if (this.o.page) this.connectNow();
     return this.act("automatic", [name], does);
   }
@@ -394,8 +404,10 @@ export class EditWorld {
   private nothingChanges(part = false): void {
     for (const name of Object.keys(this.first)) {
       const { value } = this.o.page!.shows(name);
-      if (part && !this.typed[name]) this.shown[name] = value;
-      else this.decided(name, () => this.fault("no rule"));
+      if (part && !this.typed[name]) {
+        this.shown[name] = value;
+        this.received[name] = { ...this.received[name], value };
+      } else this.decided(name, () => this.fault("no rule"));
     }
   }
 
@@ -445,7 +457,7 @@ export class EditWorld {
     const fields: Values = {};
     for (const name of names) {
       const v = this.shown[name];
-      fields[name] = Array.isArray(v) && this.o.onlyLastChoice ? v.slice(-1) : v;
+      fields[name] = Array.isArray(v) && this.o.onlyLastChoice ? sentOf(v, by === "automatic" && !!this.o.page) : v;
     }
     this.say(`action ${action.n} (${by}${box ? " on a box" : ""}) ${JSON.stringify(fields)}`);
     this.sent.set(action.n, { action, by, t: ++this.t, fields, box });
@@ -517,7 +529,7 @@ export class EditWorld {
         if (!this.o.page) this.fields[name] = rule.lookAtPart(this.fields[name], !!this.part[name], this.last).field;
       }
       const wasOpen = this.saves(name).some((s) => !s.ended || ended.some((e) => e.n === s.action.n));
-      const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, held: this.heldBefore };
+      const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, saved: this.lastAccepted(name, isAccepted)?.action.n, held: this.heldBefore };
       if (changed) this.lastChange[name] = cause;
       const after = later.map(({ answer, open }): Cause & { at: "update" } => ({
         ...cause, answer, changed: false, before: this.received[name].value, wasOpen: open.includes(name),
@@ -613,7 +625,7 @@ export class EditWorld {
 
   /** Only the answer to a save can bring what the server has for the text. Anyone else has a text of their own. */
   private madeOf(name: string, typed: Typed, value: Value, causes: Cause[]): Typed["made"] {
-    const s = this.lastAccepted(name, (x) => x.ended?.result === "accepted");
+    const s = this.lastAccepted(name, isAccepted);
     if (!s || typed.part) return undefined;
     if (!typed.made && !same(s.fields[name], typed.value)) return undefined;
     const change = [this.lastChange[name], ...causes]
@@ -621,9 +633,8 @@ export class EditWorld {
       .pop() as (Cause & { at: "update" }) | undefined;
     if (!change) return undefined;
     const { from } = change.answer;
-    const isAnswer = this.saves(name).some(
-      ({ action: { n }, stored }) => stored && (from === n || change.held.some((h) => h.n === n))
-    );
+    const isAnswer =
+      from === change.saved || this.saves(name).some(({ action: { n }, stored }) => stored && change.held.some((h) => h.n === n));
     if (!isAnswer) return undefined;
     return same(clean(s.fields[name]), value) ? "clean" : "other";
   }

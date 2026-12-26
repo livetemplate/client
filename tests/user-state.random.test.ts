@@ -9,7 +9,7 @@ import { numbers, RandomUser } from "./helpers/random-user";
 
 const RUNS = Number(process.env.USER_STATE_RUNS ?? 150);
 const FIRST_SEED = Number(process.env.USER_STATE_SEED ?? 1);
-const FIRST = { note: "", title: "a", day: "" };
+const FIRST = { note: "", title: "a", day: "", done: false, color: null, tags: [] };
 
 it(`keeps each text of a random user in ${RUNS} runs, except where the plan permits it`, async () => {
   const user = new RandomUser();
@@ -24,4 +24,4 @@ it(`keeps each text of a random user in ${RUNS} runs, except where the plan perm
     }
   }
   console.log(user.report());
-}, 120_000);
+}, 1_000 * RUNS);

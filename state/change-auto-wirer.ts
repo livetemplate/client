@@ -123,6 +123,14 @@ export class ChangeAutoWirer {
     }
   }
 
+  /** The field shows the value of the server now, so there is nothing to save. */
+  forget(el: Element): void {
+    const save = this.waiting.get(el as HTMLElement);
+    if (!save) return;
+    clearTimeout(save.timer);
+    this.waiting.delete(el as HTMLElement);
+  }
+
   teardown(): void {
     for (const cleanup of this.elementCleanups.values()) {
       cleanup();
@@ -264,8 +272,9 @@ export class ChangeAutoWirer {
       // The redactor would send a sentinel for a key a redacted field shares,
       // and Bind rejects a sentinel in a string field on every keystroke.
       if (redactedKeys(element.ownerDocument).has(fieldName)) return;
-      // A date that is typed only in part has no value yet.
-      if ((element as HTMLInputElement).validity?.badInput) return;
+      const { type, checked, validity } = element as HTMLInputElement;
+      // A date that is typed only in part has no value yet, and a different radio button has the choice.
+      if (validity?.badInput || (type === "radio" && !checked)) return;
 
       const value: string | boolean =
         bindingType === "attribute" &&
@@ -286,6 +295,7 @@ export class ChangeAutoWirer {
         else this.waiting.get(element)!.isDue = true; // the client connects again
         sendChange();
       }, wait);
+      this.waiting.delete(element); // the last change goes out last
       this.waiting.set(element, { name: fieldName, timer, send: sendChange });
     };
 

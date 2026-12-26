@@ -4,23 +4,34 @@ import type { FieldRule } from "../state/patch";
 import { sentValue } from "../state/sent-value";
 import * as rule from "../state/user-edits";
 import { holdAttributes } from "../state/update-record";
-import { getAttribute, isEqual, isInPage } from "../utils/read-node";
-import { kindOf, serverValue, setAttributes, shownValue, showValue, type Control, type Kind } from "./controls";
+import { findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
+import {
+  choiceOf, groupOf, isInGroup, kindOf, serverValue, setAttributes, shownValue, showValue,
+  type Choice, type Control, type ControlElement, type Kind,
+} from "./controls";
 
 /** Why the page changes, or can change: a push, a new connection, the full page or an action. */
 export interface Cause extends Pick<rule.Update, "from" | "ended" | "held"> {
   /** The names of ctx.ResetField. */
   reset?: readonly string[];
+  /** The page never shows it, and can have a part of its values. Only `reset` counts. */
+  unseen?: boolean;
 }
 
 /** A field with something in it that the attributes do not say. */
-interface Kept {
-  readonly el: Control;
-  readonly kind: Kind;
+interface Kept extends Control {
+  el: ControlElement;
+  group?: HTMLInputElement[];
+  /** An update added a button that can be in the group, or changed one. */
+  isOldGroup?: boolean;
+  /** What was chosen before the update. */
+  choice?: Choice;
   field: rule.Field;
   /** The new attributes that wait until a date is typed to its end. */
   waiting?: Map<string, string | null>;
 }
+
+const CHOICES = new Set<Kind>(["radio", "one", "many"]);
 
 /** The events of a field that send the value of the field itself. */
 const OWN_EVENTS = new Set(["input", "change", "search"]);
@@ -30,15 +41,26 @@ const OWN_EVENTS = new Set(["input", "change", "search"]);
  * (state/user-edits.ts). No other code writes in a field.
  */
 export class UserState implements FieldRule {
+  private readonly records = new Set<Kept>();
+  /** By the element. All buttons of a radio group have one record. */
   private readonly kept = new Map<Element, Kept>();
   private wrapper: Element | null = null;
   /** The field that the user is in. It stays when the user goes to a different window. */
-  private current: Control | undefined;
+  private current: ControlElement | undefined;
   /** An update moves elements, which can send events that are not from the user. */
   private changing = false;
 
-  /** newest: the number of the last action that started. */
-  constructor(private readonly newest: () => number) {}
+  /** The saves without an answer. A field gets its record later, if the user did not change it yet. */
+  private readonly saves = new Map<number, { data: Readonly<Record<string, unknown>>; element?: Element }>();
+
+  /**
+   * newest: the number of the last action that started. wrote: the value of the server
+   * replaced what the element showed.
+   */
+  constructor(
+    private readonly newest: () => number,
+    private readonly wrote: (el: Element) => void = () => {}
+  ) {}
 
   attach(wrapper: Element): void {
     if (wrapper === this.wrapper) return;
@@ -54,6 +76,8 @@ export class UserState implements FieldRule {
     this.wrapper = null;
     this.current = undefined;
     this.kept.clear();
+    this.records.clear();
+    this.saves.clear();
   }
 
   /** Before an update of what is in `root`. */
@@ -61,6 +85,7 @@ export class UserState implements FieldRule {
     if (!this.wrapper) this.attach(root); // a page can call updateDOM without a connection
     this.changing = true;
     this.look();
+    for (const k of this.records) if (CHOICES.has(k.kind)) k.choice = choiceOf(k);
   }
 
   /** The update is over. `cause` is missing if it failed, and then the next one decides. */
@@ -70,65 +95,126 @@ export class UserState implements FieldRule {
     if (activeElement !== body) this.enter(activeElement);
     else if (this.current) this.leave(this.current);
     if (cause) this.decide(cause);
+    for (const k of this.records) k.choice = undefined;
   }
 
   update(live: Element, to: Element, write: () => void): boolean {
+    const el = live as ControlElement;
     const kind = kindOf(live);
-    if (!kind) {
-      write();
-      if (kindOf(to)) showValue(live as Control, serverValue(live as Control));
+    if (this.records.size && (kind === "radio" || kindOf(to) === "radio") && !isEqual(live, to)) this.sawRadio(getAttribute(live, "name"), getAttribute(to, "name"));
+    if (!kind || kindOf(to) !== kind) {
+      this.becomes(el, kind, write);
       return true;
     }
-    const el = live as Control;
-    if (kindOf(to) !== kind) {
-      // The browser would put the text of the user in the attribute.
-      if (kind === "text") el.value = "";
-      this.kept.delete(el);
-      write();
-      if (kindOf(el)) showValue(el, serverValue(el));
-      return true;
-    }
-    const known = this.kept.get(el) ?? (el === this.current && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
+    const known =
+      this.kept.get(el) ?? (kind === "text" && el === this.current && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
     if (known) {
       if (known.field.part) holdBack(known, to);
       write();
-    } else if (isEqual(el, to)) {
-      write();
+    } else if (kind === "text" || kind === "file") {
+      writeWithValue(el as HTMLInputElement, to as HTMLInputElement, write);
+    } else if (kind === "one" || kind === "many") {
+      writeWithChoice({ el, kind }, to, write);
     } else {
-      writeWithValue(el, to as Control, write);
+      const wasTicked = (el as HTMLInputElement).defaultChecked;
+      write();
+      if ((el as HTMLInputElement).defaultChecked !== wasTicked) tick(el as HTMLInputElement, !wasTicked);
     }
     return true;
   }
 
+  /** The element becomes a control of a different kind, and shows what the server says. */
+  private becomes(el: ControlElement, kind: Kind | undefined, write: () => void): void {
+    if (kind === "text") el.value = ""; // or the browser puts the text of the user in the attribute
+    const known = this.kept.get(el);
+    if (known && kind !== "radio") this.drop(known);
+    write();
+    const now = kindOf(el);
+    if (now === "radio" || now === "tick") tick(el as HTMLInputElement, (el as HTMLInputElement).defaultChecked);
+    else if (now) showValue({ el, kind: now }, serverValue({ el, kind: now }));
+  }
+
+  /** A new element is in the page. */
+  added(el: Element): void {
+    if (!this.hasGroups()) return;
+    for (const radio of findFrom(el, 'input[type="radio" i]')) this.sawRadio(getAttribute(radio, "name"));
+  }
+
+  private hasGroups(): boolean {
+    for (const k of this.records) if (k.group) return true;
+    return false;
+  }
+
+  private sawRadio(...names: (string | null)[]): void {
+    for (const k of this.records) if (k.group && names.includes((k.el as HTMLInputElement).name)) k.isOldGroup = true;
+  }
+
   /** The rule looks at each field. The page has the new attributes. */
-  decide({ from, ended, held, reset }: Cause): void {
+  decide({ from, ended, held, reset, unseen }: Cause): void {
     const again = new Set(this.named(reset));
-    for (const k of this.kept.values()) {
-      if (!k.field.waiting && !k.field.part) showValue(k.el, k.field.shown);
-      const value = serverValue(k.el, k.waiting);
+    for (const k of unseen ? again : this.records) {
+      if (k.group && !this.findGroup(k)) continue;
+      const { waiting, part, shown } = k.field;
+      if (!waiting && !part && !showValue(k, shown, k.choice)) {
+        // The choice of the user is not there any more.
+        this.drop(k);
+        showValue(k, serverValue(k));
+        continue;
+      }
+      const value = unseen ? undefined : serverValue(k, k.waiting);
       const focused = k.el === this.current;
       this.carryOut(k, rule.update(k.field, { from, ended, held, value, reset: again.has(k), focused }));
     }
   }
 
+  /** Finds the buttons of a group again, if an update changed one. False if none is left. */
+  private findGroup(k: Kept): boolean {
+    const first = k.group!.find((radio) => isInPage(radio) && kindOf(radio) === "radio");
+    if (!first) {
+      this.drop(k);
+      return false;
+    }
+    if (k.isOldGroup || k.group!.some((radio) => !isInGroup(radio, first))) {
+      for (const radio of k.group!) this.kept.delete(radio);
+      k.el = first;
+      k.group = groupOf(first);
+      k.isOldGroup = false;
+      for (const radio of k.group) this.kept.set(radio, k);
+    }
+    return true;
+  }
+
   /** `data` is what the message has. `form`: the message has all fields of it. */
   saveStarts(action: rule.Action, data: Readonly<Record<string, unknown>>, origin?: Partial<Origin>): void {
-    this.look();
     const { element, event } = origin ?? {};
-    for (const k of this.kept.values()) {
+    this.saves.set(action.n, { data, element });
+    const clicked = event === "click" && element ? this.clicked(element) : undefined;
+    this.look(clicked);
+    if (clicked) this.carryOut(clicked, rule.saveStarts(clicked.field, action, shownValue(clicked), true));
+    for (const k of this.records) {
+      if (k === clicked) continue;
       const { el, field } = k;
-      const isOwn = el === element && OWN_EVENTS.has(event!);
+      const isOwn = k === this.kept.get(element!) && OWN_EVENTS.has(event!);
       const inForm = element instanceof HTMLFormElement && el.form === element;
       if (element && !isOwn && !inForm) continue;
-      const value = isOwn ? field.shown : sentValue(el, data, field.shown, inForm);
+      // A checkbox sends "on" for both states. A select with more than one choice sends only one of them.
+      const value = isOwn && k.kind !== "many" ? field.shown : sentChoice(k, sentValue(el, data, field.shown, inForm));
       // A script of the page can use the name of the field for something else.
       if (value === undefined || (!element && !rule.sameValue(value, field.shown))) continue;
       this.carryOut(k, rule.saveStarts(field, action, value));
     }
   }
 
+  /** The checkbox or the radio button of a click. It changed, and its input event comes later. */
+  private clicked(el: Element): Kept | undefined {
+    const kind = this.wrapper?.contains(el) ? kindOf(el) : undefined;
+    if (kind !== "tick" && kind !== "radio") return undefined;
+    return this.kept.get(el) ?? this.keep(el as ControlElement, kind);
+  }
+
   saveEnds(end: ActionEnd): void {
-    for (const k of this.kept.values()) this.carryOut(k, rule.saveEnds(k.field, end));
+    this.saves.delete(end.n);
+    for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end));
   }
 
   /** The user changed the field after action n started, or composes a character in it now. */
@@ -149,7 +235,7 @@ export class UserState implements FieldRule {
   ]);
 
   private edited(e: Event): void {
-    this.on(e, ({ el, field }) => rule.userEdits(field, shownValue(el), this.newest(), isPart(el)));
+    this.on(e, (k) => rule.userEdits(k.field, shownValue(k), this.newest(), isPart(k.el)));
   }
 
   /** The browser sends no input event for a part of a date. */
@@ -166,7 +252,7 @@ export class UserState implements FieldRule {
   private on({ target }: Event, decide: (k: Kept) => rule.Decision): void {
     const kind = target instanceof Element && this.wrapper?.contains(target) ? kindOf(target) : undefined;
     if (!kind || kind === "file") return;
-    const k = this.kept.get(target as Control) ?? this.keep(target as Control, kind);
+    const k = this.kept.get(target as Element) ?? this.keep(target as ControlElement, kind);
     this.carryOut(k, decide(k));
   }
 
@@ -174,7 +260,7 @@ export class UserState implements FieldRule {
     if (this.changing || !(target instanceof Element) || target === this.current) return;
     if (this.current) this.left(this.current);
     const isField = this.wrapper?.contains(target) && kindOf(target);
-    this.current = isField ? (target as Control) : undefined;
+    this.current = isField ? (target as ControlElement) : undefined;
   }
 
   /** A change of the window or of the tab sends `blur` too, and a form that locks its fields. */
@@ -186,39 +272,65 @@ export class UserState implements FieldRule {
     this.left(current);
   }
 
-  private left(el: Control): void {
+  private left(el: ControlElement): void {
     const k = this.kept.get(el) ?? (isPart(el) ? this.keep(el, "text") : undefined);
     if (!k) return;
     this.lookAt(k);
     this.carryOut(k, rule.userLeaves(k.field));
   }
 
-  private keep(el: Control, kind: Kind): Kept {
-    const k: Kept = { el, kind, field: rule.newField(serverValue(el)) };
-    this.kept.set(el, k);
+  private keep(el: ControlElement, kind: Kind): Kept {
+    const group = kind === "radio" ? groupOf(el as HTMLInputElement) : undefined;
+    const known = group?.map((radio) => this.kept.get(radio)).find((k) => k);
+    if (known) {
+      known.isOldGroup = true;
+      this.findGroup(known);
+      return known;
+    }
+    const field = rule.newField(serverValue({ el, kind, group }));
+    const k: Kept = { el, kind, group, field };
+    k.field = { ...field, open: [...this.savesOf(k)] };
+    this.records.add(k);
+    for (const member of group ?? [el]) this.kept.set(member, k);
     return k;
   }
 
+  /** The open saves of a form have the value of the server for a field that the user did not change. */
+  private *savesOf(k: Kept): Iterable<{ n: number; value: rule.Value }> {
+    if (k.kind === "file") return;
+    for (const [n, { data, element }] of this.saves) {
+      const inForm = element instanceof HTMLFormElement && k.el.form === element;
+      const value = inForm ? sentChoice(k, sentValue(k.el, data, k.field.shown, true)) : undefined;
+      if (value !== undefined) yield { n, value };
+    }
+  }
+
+  private drop(k: Kept): void {
+    this.records.delete(k);
+    for (const el of k.group ?? [k.el]) if (this.kept.get(el) === k) this.kept.delete(el);
+  }
+
   /** Without an edit. A script can set a text too, and it stays until the server changes its value. */
-  private keepAsShown(el: Control, kind: Kind): Kept {
+  private keepAsShown(el: ControlElement, kind: Kind): Kept {
     const k = this.keep(el, kind);
-    k.field = { ...k.field, shown: shownValue(el) };
+    k.field = { ...k.field, shown: shownValue(k) };
     return k;
   }
 
   /** Finds what changed without an event: a script or a reset, and a part of a date. */
-  private look(): void {
+  private look(except?: Kept): void {
     const { current } = this;
     if (current && !isInPage(current)) this.current = undefined;
     else if (current && isPart(current) && !this.kept.has(current)) this.keep(current, "text");
-    for (const k of this.kept.values()) {
+    for (const k of this.records) {
+      if (k === except || (k.group && !this.findGroup(k))) continue;
       if (isInPage(k.el) && kindOf(k.el) === k.kind) this.lookAt(k);
-      else this.kept.delete(k.el);
+      else this.drop(k);
     }
   }
 
   private lookAt(k: Kept): void {
-    const { field } = rule.pageShows(k.field, shownValue(k.el));
+    const { field } = rule.pageShows(k.field, shownValue(k));
     this.carryOut(k, rule.lookAtPart(field, isPart(k.el), this.newest()));
   }
 
@@ -228,19 +340,25 @@ export class UserState implements FieldRule {
       setAttributes(k.el, k.waiting);
       k.waiting = undefined;
       holdAttributes(k.el);
-      if (write === undefined) showValue(k.el, field.shown);
+      if (write === undefined) showValue(k, field.shown);
     }
-    if (write !== undefined) showValue(k.el, write);
-    if (rule.isIdle(field)) this.kept.delete(k.el);
+    if (write !== undefined) {
+      if (k.kind === "tick") tick(k.el as HTMLInputElement, write as boolean);
+      else showValue(k, write);
+      for (const el of k.group ?? [k.el]) this.wrote(el);
+    }
+    if (rule.isIdle(field)) this.drop(k);
   }
 
   /** What the user typed before the script was loaded, and what the browser put back. */
   private findEdits(wrapper: Element): void {
-    for (const el of wrapper.querySelectorAll<Control>("input,textarea")) {
+    for (const el of wrapper.querySelectorAll<ControlElement>("input,textarea,select")) {
       const kind = kindOf(el);
-      if (!kind || kind === "file" || (el.value === el.defaultValue && !isPart(el))) continue;
+      if (!kind || kind === "file" || this.kept.has(el)) continue;
+      if (kind === "text" && el.value === (el as HTMLInputElement).defaultValue && !isPart(el)) continue;
+      if (kind === "radio" && (el as HTMLInputElement).checked === (el as HTMLInputElement).defaultChecked) continue;
       const k = this.keep(el, kind);
-      this.carryOut(k, rule.userEdits(k.field, shownValue(el), this.newest(), isPart(el)));
+      this.carryOut(k, rule.userEdits(k.field, shownValue(k), this.newest(), isPart(el)));
     }
   }
 
@@ -252,13 +370,13 @@ export class UserState implements FieldRule {
       if (!wanted.has(el.id) && !wanted.has(getAttribute(el, "name")!)) continue;
       const kind = kindOf(el);
       if (!kind) continue;
-      yield this.kept.get(el) ?? this.keepAsShown(el as Control, kind);
+      yield this.kept.get(el) ?? this.keepAsShown(el as ControlElement, kind);
     }
   }
 }
 
 /** The user typed only a part of a date, a time or a number. The browser gives no text for it. */
-const isPart = (el: Control): boolean => el.validity.badInput;
+const isPart = (el: ControlElement): boolean => el.validity.badInput;
 
 /** Leaves these attributes as they are, because a write removes the part that the user typed. */
 function holdBack(k: Kept, to: Element): void {
@@ -279,8 +397,9 @@ function holdBack(k: Kept, to: Element): void {
 }
 
 /** A field without anything of the user takes a changed value, and keeps one that a script set. */
-function writeWithValue(el: Control, to: Control, write: () => void): void {
-  const isSame = kindOf(el) === kindOf(to) && el.type !== "file" && (el.defaultValue === to.defaultValue || serverValue(el) === to.value);
+function writeWithValue(el: HTMLInputElement, to: HTMLInputElement, write: () => void): void {
+  if (isEqual(el, to)) return write();
+  const isSame = el.type !== "file" && (el.defaultValue === to.defaultValue || serverValue({ el, kind: "text" }) === to.value);
   const value = isSame ? el.value : to.value;
   // In Chrome, this puts the caret at the end. A new text in the element leaves it at the start.
   if (el instanceof HTMLTextAreaElement && el.value !== value) el.value = value;
@@ -289,6 +408,34 @@ function writeWithValue(el: Control, to: Control, write: () => void): void {
   } finally {
     if (el.value !== value) el.value = value;
   }
+}
+
+/** A select without a choice of the user takes a changed mark. The browser changes the choice when an option comes or goes. */
+function writeWithChoice(select: Control, to: Element, write: () => void): void {
+  if (isEqual(select.el, to)) return write();
+  const before = serverValue(select);
+  const shown = shownValue(select);
+  const choice = choiceOf(select);
+  try {
+    write();
+  } finally {
+    const now = serverValue(select);
+    if (!rule.sameValue(before, now) || !showValue(select, shown, choice)) showValue(select, now);
+  }
+}
+
+function tick(el: HTMLInputElement, checked: boolean): void {
+  el.checked = checked;
+  el.indeterminate = false;
+}
+
+/** What a message says about a select, in the form of its value. An empty text can be no choice. */
+function sentChoice({ el, kind, field }: Kept, value: rule.Value | undefined): rule.Value | undefined {
+  if (kind === "many" && value) {
+    const sent = [...(value as string[])].sort();
+    return !(field.shown as string[]).length && sent.join() === "" ? [] : sent;
+  }
+  return kind === "one" && field.shown === null && value === el.value ? null : value;
 }
 
 /** Without a sign of a user, a different value comes from the browser itself. */

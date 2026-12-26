@@ -207,11 +207,8 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
   });
 
   it("server wins for a checkbox with an lvt-on:click handler", () => {
-    // A checkbox whose toggle is routed to the server via lvt-on:click is
-    // server-authoritative: the click is dispatched and the server echoes back
-    // the new state. At morph time the live control's checked is still false
-    // (the toggle is owned by the server, not local optimistic state), and the
-    // server's re-render carries the checked attribute. Server must win: issue tinkerdown#292.
+    // A page can cancel the click, so that only the server changes the box
+    // (tinkerdown#292). user-state.test.ts has the answer to a click that also ticks it.
     // Slot 1 is a co-rendered label that changes each push, so every update is
     // a real morphdom pass (an identical tree short-circuits in updateDOM).
     const uncheckedTree = {
@@ -228,18 +225,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, {
       0: `<input type="checkbox" data-key="t1" lvt-on:click="Toggle" checked>`,
       1: `<span>v2</span>`,
-    });
-    expect(
-      wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked
-    ).toBe(true);
-
-    // Inverse: the user optimistically unchecks it (live state now stale), but
-    // the server's next render re-affirms checked. Server authority must win in
-    // both directions — the local control never overrides the server value.
-    wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = false;
-    client.updateDOM(wrapper, {
-      0: `<input type="checkbox" data-key="t1" lvt-on:click="Toggle" checked>`,
-      1: `<span>v3</span>`,
     });
     expect(
       wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked
@@ -317,12 +302,12 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const cb = () => wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     client.updateDOM(wrapper, tree(false, 1));
 
-    cb().checked = true; // the user checks it; the server doesn't track it
+    cb().click(); // the user checks it; the server doesn't track it
     client.updateDOM(wrapper, tree(false, 2));
     expect(cb().checked).toBe(true);
 
     client.updateDOM(wrapper, tree(true, 3)); // the server now renders it on
-    cb().checked = false; // the user unchecks it again
+    cb().click(); // the user unchecks it again
     client.updateDOM(wrapper, tree(true, 4)); // the server re-renders the same
     expect(cb().checked).toBe(false);
   });
@@ -337,7 +322,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, tree);
 
     const cb = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    cb.checked = true; // user checks it
+    cb.click(); // user checks it
 
     client.updateDOM(wrapper, tree); // server refresh, no checked attribute
 
@@ -357,7 +342,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, initialTree);
 
     const radios = wrapper.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-    radios[1].checked = true;
+    radios[1].click();
 
     client.updateDOM(wrapper, initialTree);
 
@@ -378,7 +363,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, initialTree);
 
     const radios = wrapper.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-    radios[1].checked = true;
+    radios[1].click();
 
     // Server sends update with radio A pre-checked via the checked attribute.
     const updateTree = {
@@ -414,10 +399,10 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(ticked()).toBe("b");
 
     // The user's own pick stays, beside a box that the server changes.
-    inputs()[0].checked = true;
+    inputs()[0].click();
     client.updateDOM(wrapper, plain("checkbox", ["b", "c"], 3));
     expect(ticked()).toBe("abc");
-    inputs()[1].checked = false;
+    inputs()[1].click();
     client.updateDOM(wrapper, plain("checkbox", ["b"], 4));
     expect(ticked()).toBe("a");
 
@@ -449,7 +434,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     ["c", "b", "a"],
   ])("keeps the user's radio when the server goes from %s to %s and the user picked %s", (from, to, picked) => {
     client.updateDOM(wrapper, plain("radio", [from], 1));
-    inputs().find((el) => el.value === picked)!.checked = true;
+    inputs().find((el) => el.value === picked)!.click();
     client.updateDOM(wrapper, plain("radio", [to], 2));
     expect(ticked()).toBe(picked);
     client.updateDOM(wrapper, plain("radio", [from], 3));

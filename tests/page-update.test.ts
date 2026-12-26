@@ -274,16 +274,17 @@ describe("a field", () => {
     expect(client.memory.isBehind()).toBe(false);
   });
 
-  it("of the kind <select multiple> keeps the choice, except in an option that changes", () => {
+  it("of the kind <select multiple> keeps the choice of the user", () => {
     const options = (b: string, c = "") => `<select multiple><option>a</option><option${b}>b</option><option${c}>c</option></select>`;
     show(options(""));
     const select = find<HTMLSelectElement>("select");
     const chosen = () => Array.from(select.selectedOptions, (o) => o.value).join("");
     select.options[0].selected = select.options[2].selected = true;
+    show(options("", ` class="x"`));
+    expect(chosen()).toBe("ac");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
     show(options(" selected"));
-    expect(chosen()).toBe("abc");
-    show(options(" selected", ` class="x"`));
-    expect(chosen()).toBe("ab");
+    expect(chosen()).toBe("ac");
     expect(select.multiple).toBe(true);
   });
 

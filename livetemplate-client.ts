@@ -195,7 +195,7 @@ export class LiveTemplateClient {
   private changes: Changes | undefined;
   private readonly focus = new FocusKeeper();
   /** What the user made in the page, and the rule for it. */
-  private readonly user = new UserState(() => this.actions.newest);
+  private readonly user = new UserState(() => this.actions.newest, (el) => this.changeAutoWirer.forget(el));
   private readonly fields = new UserFields(this.user);
   /** The next first tree is of a new connection. */
   private awaitsFirstTree = false;
@@ -301,7 +301,7 @@ export class LiveTemplateClient {
     ask: (newer) => this.askForFullPage(newer),
     use: (replies) => {
       this.endedUnseen.push(...replies.flatMap((reply) => this.endsOf(reply)));
-      this.useReplies(replies);
+      this.useReplies(replies, undefined, true);
       for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
     gaveUp: () => {
@@ -437,7 +437,10 @@ export class LiveTemplateClient {
       nodeKeys: this.nodeKeys,
       renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      onNodeAdded: (row) => this.changes?.add(row),
+      onNodeAdded: (row) => {
+        this.fields.added(row);
+        this.changes?.add(row);
+      },
     });
     this.turns = new Turns(this.logger);
 
@@ -884,11 +887,13 @@ export class LiveTemplateClient {
     return this.actions.ending(answers, meta.success ? "accepted" : "refused");
   }
 
-  /** `decided`: the rule for the fields had this one with its update. */
-  private useReplies(replies: Reply[], decided?: Reply): void {
+  /** `decided`: the rule for the fields had this one with its update. `unseen`: the page never shows these. */
+  private useReplies(replies: Reply[], decided?: Reply, unseen = false): void {
     for (const reply of replies) {
       const { meta, answers, submission, used } = reply;
-      if (reply !== decided && !used) this.user.decide(this.causeOf(reply));
+      if (reply !== decided && !used && (!unseen || answers !== undefined)) {
+        this.user.decide({ ...this.causeOf(reply), unseen });
+      }
       if (!meta || used) continue;
       if (answers !== undefined) {
         this.actions.end(answers, meta.success ? "accepted" : "refused");
@@ -2317,7 +2322,7 @@ export class LiveTemplateClient {
   }
 
   private isPageBehind(): boolean {
-    return this.memory.isBehind((el) => this.fields.waits(el));
+    return this.memory.isBehind((el) => this.fields.keeps(el) !== undefined);
   }
 
   /** Render and Patch. */

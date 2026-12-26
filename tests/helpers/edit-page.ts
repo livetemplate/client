@@ -1,5 +1,6 @@
 import { LiveTemplateClient } from "../../livetemplate-client";
 import { HELD_WHILE_PART_TYPED, type Value } from "../../state/user-edits";
+import { setOrigin } from "../../state/origins";
 import type { Answer, EditPage, Values } from "./edit-world";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./mock-connect";
 
@@ -13,7 +14,8 @@ const S = [
   `>${COLORS[0]}<input type="radio" name="color" value="${COLORS[0]}" `, `><input type="radio" name="color" value="${COLORS[1]}" `,
   `><select multiple name="tags"><option `, `>${TAGS[0]}</option><option `, `>${TAGS[1]}</option><option `, `>${TAGS[2]}</option></select>`,
   `</form><button name="other">Other</button>`,
-];
+  // The saves only go out when a test says so.
+].map((html) => html.replace(/<(input|textarea|select) /g, `<$1 lvt-debounce="3600000" `));
 const slots = (v: Values, min: string, text: string): string[] => {
   const when = (is: boolean, mark: string) => (is ? mark : "");
   return [
@@ -44,7 +46,6 @@ export class ClientPage implements EditPage {
     document.body.replaceChildren(this.wrapper);
     this.client = new LiveTemplateClient({ logLevel: "silent" } as any);
     this.client.heartbeatMs = 0;
-    for (const el of this.wrapper.querySelectorAll("input,textarea,select")) el.setAttribute("lvt-debounce", "3600000");
     const { update } = this.client.fields;
     this.client.fields.update = (live: Element, to: Element, write: () => void) => {
       if (this.fails && (live as HTMLInputElement).name === "day") throw new Error("on purpose");
@@ -139,24 +140,37 @@ export class ClientPage implements EditPage {
 
   act(by: "automatic" | "click" | "submit", names: string[], box?: string): number {
     const { client } = this;
+    const { waiting } = client.changeAutoWirer;
     if (by === "automatic") {
-      const { waiting } = client.changeAutoWirer;
       for (const [el, { send, timer }] of waiting) {
         if (el.name !== names[0]) continue;
         clearTimeout(timer);
         waiting.delete(el);
+        if (el.type === "radio" && !el.checked) continue;
         send();
         return client.actions.newest;
       }
-      const el = this.field(names[0]);
-      const data = { [names[0]]: el.type === "checkbox" ? el.checked : this.shows(names[0]).value };
-      client.passOn({ action: "change", data }, { automatic: true });
+      const { value } = this.shows(names[0]);
+      const data = { [names[0]]: Array.isArray(value) ? (value[0] ?? "") : value };
+      const message = { action: "change", data };
+      setOrigin(message, this.field(names[0]), "change");
+      client.passOn(message, { automatic: true });
     } else if (by === "submit") {
+      // The client sends a save that waits before the submit, if the form leaves out the field, as a
+      // select without a choice. The world knows one action for each submit.
+      for (const [el, { timer }] of waiting) {
+        clearTimeout(timer);
+        waiting.delete(el);
+      }
       this.field("save").dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
     } else if (!box) {
       this.field("other").click();
     }
     return client.actions.newest;
+  }
+
+  timeIsOver(name: string): void {
+    this.client.changeAutoWirer.forget(this.field(name));
   }
 
   close(): void {

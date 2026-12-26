@@ -326,6 +326,151 @@ describe("a form of a different record", () => {
   });
 });
 
+describe("a checkbox, a radio group and a select", () => {
+  const CHOICES: [string, unknown, unknown][] = [
+    ["done", true, false],
+    ["color", "red", "blue"],
+    ["tags", ["x"], ["y"]],
+  ];
+
+  it.each([["done", false, true], ...CHOICES.slice(1)])("%s: the choice of the user stays, until the server has it", (name, mine, theirs) => {
+    push({ [name]: theirs } as Values);
+    expect(shows(name)).toEqual(theirs);
+    page.type(name, mine as string);
+    push({ [name]: FIRST[name] });
+    expect(shows(name)).toEqual(mine);
+    reply(page.act("submit", [name]), { [name]: theirs } as Values);
+    expect(shows(name)).toEqual(theirs);
+  });
+
+  it.each(CHOICES)("%s: goes back with ctx.ResetField", (name, mine) => {
+    page.type(name, mine as string);
+    reply(page.act("click", []), {}, "accepted", [name]);
+    expect(shows(name)).toEqual(FIRST[name]);
+  });
+
+  it.each(CHOICES)("%s: goes back after a submit, but not a choice from after it", async (name, mine) => {
+    page.destroy();
+    page = await ClientPage.open(FIRST, false);
+    page.type(name, mine as string);
+    reply(page.act("submit", [name]));
+    expect(shows(name)).toEqual(FIRST[name]);
+    const n = page.act("submit", [name]);
+    page.type(name, mine as string);
+    reply(n);
+    expect(shows(name)).toEqual(mine);
+  });
+
+  const select = (...options: string[]) => ({ s: [`<select name="s" lvt-on:change="pick">`, `</select>`], 0: { s: options.map((o) => `<option${o}</option>`) } });
+  const show = (tree: unknown) => page.client.updateDOM(page.wrapper, tree);
+  const choose = (value: string) => {
+    el("s").value = value;
+    el("s").dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  it("a select keeps the choice if the app does not write selected, also when its options change", () => {
+    show(select(">a", ">b", ">c"));
+    choose("b");
+    show(select(">new", ">c", ">b"));
+    expect(el("s").value).toBe("b");
+    show(select(` value="1">c`, ` value="b">B`));
+    expect(el("s").value).toBe("b");
+  });
+
+  it("a select shows what the server says when the chosen option goes", () => {
+    show(select(">a", ">b", ">c"));
+    choose("b");
+    show(select(">a", " selected>c"));
+    expect(el("s").value).toBe("c");
+  });
+
+  it("a select goes back to its first option with ctx.ResetField", () => {
+    show(select(">a", ">b"));
+    choose("b");
+    page.client.user.decide({ from: "push", reset: ["s"] });
+    expect(el("s").value).toBe("a");
+  });
+
+  const radio = (value: string, more = "") => `<input type="radio" name="r" value="${value}"${more}>`;
+  const ticked = () => Array.from(page.wrapper.querySelectorAll<HTMLInputElement>("input:checked"), (r) => r.value);
+  const click = (value: string, at = 0) => page.wrapper.querySelectorAll<HTMLInputElement>(`[value="${value}"]`)[at].click();
+
+  it("two groups with one name in two forms are two fields", () => {
+    const form = (mark: string) => `<form>${radio("a", mark)}${radio("b")}</form>`;
+    show({ s: ["", "", ""], 0: { s: [form("")] }, 1: { s: [form("")] } });
+    click("b", 0);
+    show({ 0: { s: [form(" checked")] }, 1: { s: [form(" checked")] } });
+    expect(ticked()).toEqual(["b", "a"]);
+  });
+
+  it("a group keeps the choice when an update brings a new button, or takes the first one away", () => {
+    show({ s: ["<form>", "</form>"], 0: { s: [radio("a"), radio("b")] } });
+    click("b");
+    show({ 0: { s: [radio("a"), radio("b"), radio("c", " checked")] } });
+    expect(ticked()).toEqual(["b"]);
+    show({ 0: { s: [radio("b"), radio("c", " checked"), radio("d")] } });
+    expect(ticked()).toEqual(["b"]);
+    click("d");
+    show({ 0: { s: [radio("b", " checked"), radio("c"), radio("d")] } });
+    expect(ticked()).toEqual(["d"]);
+  });
+
+  it("a group shows the button of the server when the chosen one goes", () => {
+    show({ s: ["<form>", "</form>"], 0: { s: [radio("a", " checked"), radio("b")] } });
+    click("b");
+    show({ 0: { s: [radio("a", " checked"), radio("c")] } });
+    expect(ticked()).toEqual(["a"]);
+  });
+
+  it("a button of the group that does not have the choice any more sends no save", () => {
+    const { changeAutoWirer } = page.client;
+    changeAutoWirer.boundFields.set("color", "attribute");
+    changeAutoWirer.wireElements();
+    for (const color of ["red", "blue", "red"]) page.type("color", color);
+    page.act("click", []);
+    expect(sent()).toEqual([["change", { color: "red" }], ["other", expect.anything()]]);
+  });
+});
+
+describe("lvt-on:click of a checkbox or a radio button", () => {
+  const box = (more = "") => ({ s: [`<input type="checkbox" name="c" lvt-on:click="toggle"`, `><p>`, `</p>`], 0: more, 1: "" });
+  /** The number of the click. */
+  const click = (el: HTMLElement): number => {
+    el.click();
+    return page.client.actions.newest;
+  };
+  const answer = (n: number, tree: unknown, success = true) =>
+    page.client.receive(JSON.stringify({ tree, answers: n, meta: { success, errors: {}, action: "toggle" } }));
+
+  beforeEach(() => {
+    page.client.updateDOM(page.wrapper, box());
+    page.client.eventDelegator.setupEventDelegation();
+  });
+
+  it("goes back if the server refuses it", () => {
+    const n = click(el("c"));
+    expect(el("c").checked).toBe(true);
+    push({}); // a push during the wait changes nothing
+    expect(el("c").checked).toBe(true);
+    answer(n, { 1: "refused" }, false);
+    expect(el("c").checked).toBe(false);
+  });
+
+  it("stays if the server accepts it", () => {
+    answer(click(el("c")), { 0: " checked" });
+    expect(el("c").checked).toBe(true);
+  });
+
+  it("does not go back with the answer to the first of two clicks", () => {
+    const first = click(el("c"));
+    const second = click(el("c"));
+    answer(first, { 0: " checked" });
+    expect(el("c").checked).toBe(false);
+    answer(second, { 0: "" });
+    expect(el("c").checked).toBe(false);
+  });
+});
+
 it("a save of lvt-on:input is automatic, and one of lvt-on:change is not", () => {
   const field = el("note");
   field.setAttribute("lvt-on:input", "typed");

@@ -87,6 +87,7 @@ export class PageHooks implements PatchHooks {
   }
 
   added(el: Element): void {
+    this.fields.added(el);
     this.changes?.add(el);
   }
 }
