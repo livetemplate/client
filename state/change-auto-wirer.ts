@@ -126,9 +126,9 @@ export class ChangeAutoWirer {
   }
 
   /**
-   * The socket closed before the answer to the save of this field came. The text of the
-   * field goes out again after the first tree. It does so only one time, because the server
-   * can have closed the socket for this message.
+   * The connection failed before the answer to the save of this field came. The text of the
+   * field goes out again after the next update. It does so only one time, because this
+   * message can be the reason that the server closed the connection.
    */
   sendAgain(el: HTMLElement): void {
     const save = this.saves.get(el);

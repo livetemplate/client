@@ -255,6 +255,20 @@ describe("a save that waits for a pause in the typing", () => {
     expect(again()).toEqual(["mine", "mine"]);
   });
 
+  it("goes out over the next socket if it was typed without a connection", async () => {
+    const request = jest.spyOn(globalThis, "fetch").mockClear().mockRejectedValue(new TypeError("Failed to fetch"));
+    page.close();
+    wait("note", "mine");
+    page.act("automatic", ["note"]);
+    await new Promise((done) => setTimeout(done));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual([]);
+    page.connect();
+    page.receive({ from: "connect", t: ++t, seq: 0, values: { ...FIRST }, reset: [] }, false);
+    expect(sent()).toEqual([["change", { note: "mine" }]]);
+    request.mockRestore();
+  });
+
   it("has no text of a date that is typed only in part", () => {
     wait("day", "2020-10-10");
     user("day", "", "1");

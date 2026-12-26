@@ -51,6 +51,23 @@ describe("the focus after an update", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("goes to the editor that opens in a different row, if the user came from the one that closes", () => {
+    const row = (key: string, open: boolean) =>
+      `<li data-key="${key}">${open ? `<input id="editor" value="${key}">` : `<button>edit ${key}</button>`}</li>`;
+    const open = (which: string) => show(`<ul>${["a", "b", "c"].map((key) => row(key, key === which)).join("")}</ul>`);
+    open("a");
+    find("#editor").focus();
+    find("#editor").setSelectionRange(1, 1);
+    find('[data-key="b"] button').focus();
+    open("b");
+    expect(document.activeElement).toBe(find("#editor"));
+    expect(find("#editor").selectionStart).toBe(1);
+    find('[data-key="c"] button').focus();
+    open(""); // this editor is gone before the next one comes
+    open("c");
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("goes back to the field from which the user went to an element that the update removes", () => {
     const list = `<div tabindex="-1">apple</div>`;
     show(`<input name="q" value="ap">${list}`);

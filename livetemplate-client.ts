@@ -893,9 +893,9 @@ export class LiveTemplateClient {
   private actionEnded(end: ActionEnd): void {
     const { result, over, submission, action, automatic, element } = end;
     this.user.saveEnds(end);
-    if (result !== "lost" || over !== "socket") return;
-    this.formLifecycleManager.release(submission);
-    // Without a socket, a later message cannot be the reason that it has no answer.
+    if (result !== "lost") return;
+    if (over === "socket") this.formLifecycleManager.release(submission);
+    // With a socket, a later message can be the reason that it has no answer.
     if (!this.ws && automatic && action === "change" && element) this.changeAutoWirer.sendAgain(element as HTMLElement);
   }
 

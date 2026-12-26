@@ -36,7 +36,7 @@ export class FocusKeeper {
   /** This element cannot have the focus now. The user did not leave it. */
   private waits: Focused | undefined;
   /** The text field that had the focus before the element that has it now, if this is no field. */
-  private cameFrom: HTMLElement | undefined;
+  private cameFrom: Focused | undefined;
 
   private readonly listeners = new Map<string, (e: Event) => void>([
     ["focus", (e) => this.entered(e as FocusEvent)],
@@ -57,7 +57,7 @@ export class FocusKeeper {
   private entered({ target, relatedTarget: from }: FocusEvent): void {
     if (this.before || !(target instanceof Element)) return;
     this.waits = undefined;
-    this.cameFrom = from instanceof HTMLElement && kindOf(from) === "text" && !kindOf(target) ? from : undefined;
+    this.cameFrom = from instanceof HTMLElement && kindOf(from) === "text" && !kindOf(target) ? stateOf(from) : undefined;
   }
 
   private left(target: EventTarget | null): void {
@@ -74,8 +74,10 @@ export class FocusKeeper {
 
   /** The update takes elements away. */
   leaving(): void {
-    const { before, root } = this;
-    if (before && root) before.sameName = fieldsLike(root, before.el);
+    const { before, cameFrom, root } = this;
+    if (!before || !root) return;
+    if (cameFrom && !isInPage(cameFrom.el)) this.cameFrom = undefined;
+    for (const focused of [before, cameFrom]) if (focused) focused.sameName = fieldsLike(root, focused.el);
   }
 
   /**
@@ -89,16 +91,18 @@ export class FocusKeeper {
     const { activeElement, body } = document;
     if (!root || !before || (activeElement && activeElement !== body)) return;
     this.waits = undefined;
-    const el = isInPage(before.el) ? before.el : (sameField(root, before) ?? this.cameFrom);
-    if (!el || !isInPage(el)) return;
+    const same = sameElement(root, before);
+    const state = same ? before : this.cameFrom;
+    const el = same ?? (state && sameElement(root, state));
+    if (!el || !state) return;
     el.focus({ preventScroll: true });
     if (el !== document.activeElement) {
-      if (!canHaveFocus(el)) this.waits = { ...before, el };
+      if (!canHaveFocus(el)) this.waits = { ...state, el };
       return;
     }
-    if (before.marked) mark(el as HTMLInputElement, before.marked);
-    if (before.caret) putCaret(el, before.caret);
-    if (before.scroll) [el.scrollLeft, el.scrollTop] = before.scroll;
+    if (state.marked) mark(el as HTMLInputElement, state.marked);
+    if (state.caret) putCaret(el, state.caret);
+    if (state.scroll) [el.scrollLeft, el.scrollTop] = state.scroll;
   }
 }
 
@@ -145,11 +149,12 @@ function fieldsLike(root: Element, el: HTMLElement): Element[] {
 }
 
 /**
- * The field that took the place of one that is gone. If more fields have its name, for
+ * The element, or the field that took its place if it is gone. If more fields have its name, for
  * example one in each row, it is the one at the same place among them. But then each of
  * the others must have kept its place too, or must have a new field at its place.
  */
-function sameField(root: Element, { el: gone, sameName: old = [] }: Focused): HTMLElement | undefined {
+function sameElement(root: Element, { el: gone, sameName: old = [] }: Focused): HTMLElement | undefined {
+  if (isInPage(gone)) return gone;
   const now = fieldsLike(root, gone);
   if (now.length === 1) return now[0] as HTMLElement;
   const isSame = now.length === old.length && old.every((el, i) => el === now[i] || !isInPage(el));
