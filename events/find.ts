@@ -1,0 +1,165 @@
+import { buttonAction } from "../dom/cancelled";
+import { matches } from "../dom/form-methods";
+import { redactedKeys } from "../dom/redact";
+import { actionNamesMatch } from "../utils/action-name";
+import { attr, has, isChoice, isField, isOfBrowser, opensPage, sentByEnter, sentForm, submitName } from "./forms";
+import { isClickOfEnter, type Gesture } from "./gesture";
+import { isCombo, isTyping, keyFits } from "./keys";
+
+/** An element that names an action for the event. */
+export interface Named {
+  element: Element;
+  /** It is empty for a drag event that has work only in the browser. */
+  action: string;
+  /** It only listens, so its action goes beside the one of the gesture: a key without `lvt-key`, or the window. */
+  beside?: boolean;
+  onWindow?: boolean;
+  /** The field saves itself with Change(). */
+  change?: boolean;
+}
+
+/** The rule that ended the search, and what it found. Only a key can have more than one. */
+export interface Found {
+  rule: string;
+  names: Named[];
+}
+
+const none = (rule: string): Found => ({ rule, names: [] });
+const one = (rule: string, element: Element, action: string): Found => ({ rule, names: [{ element, action }] });
+
+/** Asks each element from the target up to the root. The rules are the list e of the tool. */
+export function find(e: Event, path: Element[], gesture: Gesture, hasChange: boolean): Found {
+  switch (e.type) {
+    case "click":
+      return isClickOfEnter(e.target, gesture.key) ? none("e1") : findForClick(e, path, hasChange);
+    case "submit":
+      return findForSubmit(e as SubmitEvent, path, gesture);
+    case "keydown":
+    case "keyup":
+      return findForKey(e as KeyboardEvent, path, hasChange);
+  }
+  const name = `lvt-on:${e.type}`;
+  const isDrag = /^(drag|drop)/.test(e.type);
+  for (const element of path) {
+    const action = attr(element, name);
+    if (action || (isDrag && action === "")) return one("e2", element, action);
+  }
+  const field = path[0];
+  return hasChange && changeEvent(field) === e.type
+    ? { rule: "e8", names: [{ element: field, action: "change", change: true }] }
+    : none("e8");
+}
+
+/** The elements that listen to the window, in the sequence of the page. */
+export function findForWindow(e: Event, elements: Element[]): Named[] {
+  const isKey = e.type === "keydown" || e.type === "keyup";
+  return elements.flatMap((element) => {
+    const action = attr(element, `lvt-on:window:${e.type}`);
+    const fits = !isKey || (!isSkipped(element) && keyFits(e as KeyboardEvent, attr(element, "lvt-key")));
+    return action && fits ? [{ element, action, beside: true, onWindow: true }] : [];
+  });
+}
+
+function findForClick(e: Event, path: Element[], hasChange: boolean): Found {
+  for (const [i, el] of path.entries()) {
+    const form = sentForm(el);
+    const own = attr(el, "lvt-on:click");
+    if (own && !(form && submitHas(own, form, el))) return one("e2", el, own);
+    const name = buttonAction(el, e);
+    if (name) return one("e3", el, name);
+    if (form) return none("e5");
+    if (el instanceof HTMLLabelElement && clicksField(el, path.slice(0, i))) return none("e6");
+    if (isChoice(el) && !el.disabled && sendsChange(path.slice(i), hasChange)) return none("e7");
+  }
+  return none("e8");
+}
+
+function findForSubmit({ submitter, target }: SubmitEvent, path: Element[], { key }: Gesture): Found {
+  const form = target as HTMLFormElement;
+  // The app gave the action to the keyup of this Enter, which comes next.
+  if (key?.target && path[0] === form) {
+    const later = namesKeyup(key.target, form);
+    if (later && !submitHas(later, form, submitter)) return none("e2");
+  }
+  return one(attr(form, "lvt-on:submit") ? "e2" : "e4", form, submitName(form, submitter) ?? "submit");
+}
+
+/** The action of an element from the field up to its form that names Enter in `lvt-key` for keyup. */
+function namesKeyup(field: Element, form: HTMLFormElement): string | null {
+  for (let el: Element | null = field; el; el = el === form ? null : el.parentElement) {
+    if (attr(el, "lvt-key") === "Enter" && attr(el, "lvt-on:keyup")) return attr(el, "lvt-on:keyup");
+  }
+  return null;
+}
+
+function findForKey(e: KeyboardEvent, path: Element[], hasChange: boolean): Found {
+  const names: Named[] = [];
+  for (const [i, element] of path.entries()) {
+    const action = attr(element, `lvt-on:${e.type}`);
+    if (!action || isSkipped(element)) continue;
+    const filter = attr(element, "lvt-key");
+    if (!filter) {
+      names.push({ element, action, beside: true });
+    } else if (keyFits(e, filter)) {
+      const isNext = e.type === "keydown" && !isCombo(filter) && hasNextAction(e, path, i, action, hasChange);
+      if (!isNext) names.push({ element, action });
+      break;
+    }
+  }
+  return { rule: names.length ? "e2" : "e8", names };
+}
+
+const BUTTONS = "button, summary, input[type=submit], input[type=image], input[type=button], input[type=reset]";
+/** What the browser clicks for a key. */
+const CLICKED_BY: Record<string, string> = {
+  Enter: `a[href], ${BUTTONS}`,
+  " ": `${BUTTONS}, input[type=checkbox], input[type=radio]`,
+};
+
+/**
+ * Does the browser make a click or a submit from this key with an action that is nearer to the
+ * target than path[i], or that is the same one?
+ */
+function hasNextAction(e: KeyboardEvent, path: Element[], i: number, action: string, hasChange: boolean): boolean {
+  const [target] = path;
+  const below = path.slice(0, i);
+  const sent = e.key === "Enter" && sentByEnter(target);
+  if (sent) return below.includes(sent.form) || submitHas(action, sent.form, sent.button);
+  const clicked = CLICKED_BY[e.key];
+  return i > 0 && !!clicked && matches(target, clicked) && findForClick(e, below, hasChange).rule !== "e8";
+}
+
+const isSkipped = (element: Element): boolean => has(element, "lvt-mod:skip-when-typing") && isTyping();
+
+/** Does the submit of this form send this action? */
+function submitHas(action: string, form: HTMLFormElement, submitter: Element | null): boolean {
+  if (has(form, "lvt-form:no-intercept") || opensPage(form, submitter)) return false;
+  return actionNamesMatch(action, submitName(form, submitter) ?? "submit");
+}
+
+/** In a label, a click on these does not go to its field. */
+const INTERACTIVE = "a[href], button, input, select, textarea, details, audio[controls], video[controls]";
+
+function clicksField({ control }: HTMLLabelElement, below: Element[]): boolean {
+  return !!control && !matches(control, ":disabled") && !below.some((el) => matches(el, INTERACTIVE));
+}
+
+/** Does something from the field up to the root send its choice? */
+function sendsChange(path: Element[], hasChange: boolean): boolean {
+  return (hasChange && changeEvent(path[0]) !== null) || path.some((el) => attr(el, "lvt-on:change") || attr(el, "lvt-on:input"));
+}
+
+const HAS_NO_TEXT = new Set(["hidden", "submit", "button", "reset", "image", "file", "password"]);
+/** Parts of `autocomplete`. Some pages show a password as text. */
+const SECRET = /(^|\s)(cc-\S*|one-time-code|(current|new)-password)(\s|$)/i;
+
+/** The event with which this field saves itself through Change(), or null if it never does. */
+function changeEvent(field: Element): "input" | "change" | null {
+  if (!isField(field) || !field.name || HAS_NO_TEXT.has(field.type)) return null;
+  if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change")) return null;
+  if (SECRET.test(attr(field, "autocomplete") ?? "")) return null;
+  if (field.form && isOfBrowser(field.form)) return null;
+  // A date that is typed only in part has no value yet. If a private field has the same name, the server gets no text.
+  if (field.validity.badInput || redactedKeys(field.ownerDocument).has(field.name)) return null;
+  return isChoice(field) ? "change" : "input";
+}

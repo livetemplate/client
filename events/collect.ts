@@ -1,0 +1,104 @@
+import { formElements } from "../dom/form-methods";
+import { redactActionData, redactOutgoingMessage } from "../dom/redact";
+import type { Act } from "./act";
+import { draggedKeys } from "./drag";
+import type { Named } from "./find";
+import { attr, isField, type Field } from "./forms";
+
+type Data = Map<string, unknown>;
+
+/** The client reads these itself. They are not data of an action. */
+const isOfClient = (name: string): boolean =>
+  name === "data-key" || name === "data-confirm" || name.startsWith("data-lvt-");
+
+/**
+ * Reads the values of now, for all ways to the server. Each text stays a text. If two sources have
+ * one name, the button wins over the field, and the field wins over the data-* attributes.
+ */
+export function collect(e: Event, named: Named): Pick<Act, "data" | "field" | "submitter"> {
+  const { element, onWindow } = named;
+  const values: Data = new Map();
+  // For an element that listens to the window, the event is not about its fields.
+  const form = element instanceof HTMLFormElement && !onWindow ? element : null;
+  const field = fieldOf(e, named);
+  const submitter = form ? ((e as SubmitEvent).submitter as Act["submitter"]) ?? undefined : undefined;
+
+  if (!named.change) addAttributes(values, element);
+  if (form) addForm(values, form);
+  else if (field) values.set(nameOf(field), valueOf(field, named));
+  const button = submitter ?? (e.type === "click" && element instanceof HTMLButtonElement ? element : null);
+  if (button) addButton(values, button);
+  if (e.type === "drop") draggedKeys(e as DragEvent, element).forEach(([name, key]) => values.set(name, key));
+
+  let data: Record<string, unknown> = Object.fromEntries(values);
+  if (onWindow) data = redactOutgoingMessage({ data }).data;
+  else redactActionData(form ?? field ?? element, data);
+  return { data, field, submitter };
+}
+
+/** The key of a field in the data. */
+export const nameOf = (field: Element): string => attr(field, "name") || attr(field, "data-lvt-redact") || "value";
+
+/**
+ * The field whose value the event is about. With other keys than Enter, the text does not go: a text
+ * in a message counts as sent, and an arrow key saves nothing.
+ */
+export function fieldOf(e: Event, { element, onWindow }: Named): Field | undefined {
+  const { target } = e;
+  if (onWindow || !(target instanceof Element) || !isField(target)) return undefined;
+  if (e.type === "change" || e.type === "input" || e.type === "search") return target;
+  const isEnter = (e.type === "keydown" || e.type === "keyup") && (e as KeyboardEvent).key === "Enter";
+  return isEnter && element === target && attr(element, "lvt-key") ? target : undefined;
+}
+
+function addAttributes(values: Data, element: Element): void {
+  for (const { name, value } of Array.from(element.attributes)) {
+    if (name.startsWith("data-") && !isOfClient(name)) values.set(name.slice(5), value);
+  }
+}
+
+function addButton(values: Data, button: HTMLButtonElement | HTMLInputElement): void {
+  // The value of an <input> is its label. HTML sends it only with a name.
+  if (button.value && (button instanceof HTMLButtonElement || button.name)) values.set("value", button.value);
+  addAttributes(values, button);
+}
+
+function addForm(values: Data, form: HTMLFormElement): void {
+  const boxes = new Map<string, HTMLInputElement[]>();
+  const lists = new Set<string>();
+  for (const el of Array.from(formElements(form))) {
+    if (isBox(el) && el.name) boxes.set(el.name, [...(boxes.get(el.name) ?? []), el]);
+    if (el instanceof HTMLSelectElement && el.multiple && el.name && !el.disabled) lists.add(el.name);
+  }
+  const entries = new FormData(form);
+  for (const name of new Set([...lists, ...entries.keys()])) {
+    const texts = entries.getAll(name).filter((value): value is string => typeof value === "string");
+    if (texts.length > 1 || lists.has(name)) values.set(name, texts);
+    else if (texts.length) values.set(name, texts[0]);
+  }
+  // A hidden field with the name of a checkbox is for browsers without JavaScript.
+  boxes.forEach((group, name) => values.set(name, choiceOf(group)));
+}
+
+const isBox = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "checkbox";
+
+/** Checkboxes with one name are a list. One checkbox is its value or false, and without a value true or false. */
+function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
+  if (boxes.length > 1) return boxes.filter((box) => box.checked).map((box) => box.value);
+  const [box] = boxes;
+  return box.checked && box.hasAttribute("value") ? box.value : box.checked;
+}
+
+function valueOf(field: Field, named: Named): unknown {
+  if (field instanceof HTMLSelectElement && field.multiple) return Array.from(field.selectedOptions, (o) => o.value);
+  return isBox(field) ? choiceOf(groupOf(field, named)) : field.value;
+}
+
+/** The checkboxes that are one list with this one. A checkbox without a value stands for itself, for example in a row. */
+function groupOf(box: HTMLInputElement, { element, change }: Named): HTMLInputElement[] {
+  if (!box.name || !box.hasAttribute("value")) return [box];
+  const around = change ? box.ownerDocument : element;
+  const others = box.form ? formElements(box.form) : around.querySelectorAll("input[type=checkbox]");
+  const group = Array.from(others).filter((el): el is HTMLInputElement => isBox(el) && el.name === box.name && el.hasAttribute("value"));
+  return group.length ? group : [box];
+}

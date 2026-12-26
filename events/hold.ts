@@ -1,0 +1,137 @@
+import type { Act } from "./act";
+import { nameOf } from "./collect";
+import { keyAround } from "./forms";
+
+/** An act that waits, with the data from its event. */
+export interface Held {
+  act: Omit<Act, "id">;
+  /** From `keyAround` at the event. An update can show a different record in the same elements. */
+  key: string | null;
+  /** After it goes out, the next one of the same field waits so many ms. */
+  throttle?: number;
+  /** The saves that wait go out before it. */
+  flushes: boolean;
+  /** The dialog that its form closes. */
+  dialog?: HTMLDialogElement;
+}
+
+interface Waiting {
+  held: Held;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Whose act it is: two fields under one element with `lvt-on:input` have one each. */
+const sourceOf = ({ field, element }: Held["act"]): Element => field ?? element;
+
+/** The text of the user is in it, so it goes out before the page can show something else. */
+const isSave = ({ field, event }: Held["act"]): boolean => field !== undefined || event === "submit";
+
+/** All acts that wait for a pause, in the sequence of their last events. */
+export class Hold {
+  private line: Waiting[] = [];
+  /** For each field and action, the time when the next act can go. */
+  private readonly closed = new WeakMap<Element, Map<string, number>>();
+  private isHolding = false;
+
+  constructor(
+    private readonly go: (held: Held) => void,
+    private readonly holding: (on: boolean) => void = () => {}
+  ) {}
+
+  /**
+   * It takes the place of an earlier act with the same action from the same field. If the field
+   * showed a different record then, both go.
+   */
+  add(held: Held, wait: number): void {
+    for (const earlier of this.remove(({ act }) => isSame(act, held.act))) {
+      if (isSave(earlier.act) && !isOneRecord(earlier, held)) this.go({ ...earlier, flushes: false });
+    }
+    const waiting: Waiting = { held, timer: setTimeout(() => this.isDue(waiting), wait) };
+    this.line.push(waiting);
+    this.tell();
+  }
+
+  /**
+   * Sends the saves that wait. `by` is the act that goes next. A save whose value it has is not
+   * necessary, so it is in the result.
+   */
+  flush(by?: Held): Held[] {
+    const saves = this.remove(({ act }) => isSave(act)).map((held) => ({ ...held, flushes: false }));
+    this.tell();
+    const covered = saves.filter((held) => by && hasValueOf(by, held));
+    saves.filter((held) => !covered.includes(held)).forEach(this.go);
+    return covered;
+  }
+
+  /** The field shows the value of the server now, so there is nothing to save. */
+  forget(field: Element): void {
+    this.remove(({ act }) => act.field === field);
+    this.tell();
+  }
+
+  /** The user answered No to the same act. */
+  drop(act: Pick<Act, "element" | "action">): void {
+    this.remove((other) => other.act.element === act.element && other.act.action === act.action);
+    this.tell();
+  }
+
+  /** The time until the next act of this field or element can go, or 0. An open window.confirm() stops timers, but not the clock. */
+  rest(source: Element, action: string): number {
+    const until = this.closed.get(source)?.get(action) ?? 0;
+    return Math.max(0, until - performance.now());
+  }
+
+  close(act: Held["act"], ms: number): void {
+    const source = sourceOf(act);
+    if (!this.closed.has(source)) this.closed.set(source, new Map());
+    this.closed.get(source)!.set(act.action, performance.now() + ms);
+  }
+
+  clear(): void {
+    this.remove(() => true);
+    this.tell();
+  }
+
+  private isDue(waiting: Waiting): void {
+    this.remove((held) => held === waiting.held);
+    this.tell();
+    // An other field can still wait for the end of its typing.
+    this.go(waiting.held.act.field ? { ...waiting.held, flushes: false } : waiting.held);
+  }
+
+  private remove(fits: (held: Held) => boolean): Held[] {
+    const gone = this.line.filter(({ held }) => fits(held));
+    this.line = this.line.filter(({ held }) => !fits(held));
+    gone.forEach(({ timer }) => clearTimeout(timer));
+    return gone.map(({ held }) => held);
+  }
+
+  private tell(): void {
+    const on = this.line.some(({ held }) => isSave(held.act));
+    if (on !== this.isHolding) this.holding((this.isHolding = on));
+  }
+}
+
+const isSame = (a: Held["act"], b: Held["act"]): boolean => a.action === b.action && sourceOf(a) === sourceOf(b);
+
+const isEqual = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+const owns = (data: object, name: string): boolean => Object.prototype.hasOwnProperty.call(data, name);
+
+/** Is the next act about the record that the save has? The key says it, and the values that both have, for example `data-id`. */
+function isOneRecord(save: Held, { act: next }: Held): boolean {
+  const { data, field } = save.act;
+  const both = Object.keys(data).filter((name) => owns(next.data, name) && !(field && name === nameOf(field)));
+  return save.key === keyAround(sourceOf(save.act)) && both.every((name) => isEqual(data[name], next.data[name]));
+}
+
+/** Does the next act send the same text for the field of the same record? */
+function hasValueOf(next: Held, save: Held): boolean {
+  const { field, data } = save.act;
+  if (!field) return false;
+  const { element } = next.act;
+  const isInForm = element instanceof HTMLFormElement && (field as HTMLInputElement).form === element;
+  const name = nameOf(field);
+  const hasText = owns(next.act.data, name) && isEqual(next.act.data[name], data[name]);
+  return (next.act.field === field || isInForm) && hasText && isOneRecord(save, next);
+}

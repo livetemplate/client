@@ -1,0 +1,135 @@
+import { attachEvents, type Act } from "../events/attach";
+import { choose, click, leave, press, type } from "./helpers/user";
+
+const RUNS = Number(process.env.EVENTS_RUNS ?? 1000);
+
+const $ = <T extends HTMLElement = HTMLInputElement>(selector: string) => document.querySelector<T>(selector)!;
+const wait = (ms: number) => jest.advanceTimersByTime(ms);
+
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
+
+/**
+ * Random users. The page has one of each kind of element, and shows one of three records. This
+ * table says by hand which action each act has, so it does not use the code under test.
+ */
+const html = `
+  <i lvt-on:window:keydown="close" lvt-key="Escape"></i>
+  <ul><li lvt-on:click="open">
+    <b id="text">x</b>
+    <label id="label">Done <input type="checkbox" id="box" lvt-on:change="toggle"></label>
+    <label id="own" lvt-on:click="mark">Mark <input type="checkbox"></label>
+    <select id="level" lvt-on:change="level"><option>1<option>2</select>
+    <form id="remove"><button name="delete">x</button></form>
+  </li></ul>
+  <form id="edit" name="save">
+    <button id="preview" lvt-on:click="preview">p</button><button id="save">s</button>
+    <input type="hidden" name="id">
+    <input name="title" lvt-on:change="rename" lvt-on:keydown="look">
+    <textarea name="body" lvt-on:input="draft" lvt-mod:debounce="150"></textarea>
+  </form>
+  <input name="note">
+  <input name="size" lvt-on:input="size" lvt-mod:throttle="100">
+  <input name="tag" lvt-on:input="tag" lvt-on:keydown="add" lvt-key="Enter">`;
+const FIELDS = ["title", "body", "note", "size", "tag"];
+const field = (name: string) => $<HTMLInputElement>(`[name=${name}]`);
+
+function random(seed: number): (n: number) => number {
+  let state = seed + 1;
+  return (n) => {
+    state = (state * 48271) % 2147483647;
+    return state % n;
+  };
+}
+
+it(`${RUNS} sequences: one act has one action, and no text goes away or into a different record`, () => {
+  let record = 1;
+  /** What the server has, for each record and field. */
+  let stored: Record<string, string> = {};
+  let typed: Record<string, string> = {};
+  let got: Act[] = [];
+
+  /** An update shows a record in the same elements. */
+  const show = (next: number) => {
+    // This field saves only when the user leaves it. The page must keep such a text, and not this code.
+    if (document.activeElement === field("title")) delete typed[`${record} title`];
+    record = next;
+    document.querySelectorAll("li, input:not([type]), textarea").forEach((el) => {
+      el.setAttribute("data-id", `${record}`);
+      el.setAttribute("data-key", `${record}`);
+    });
+    field("id").value = `${record}`;
+    for (const name of FIELDS) field(name).value = stored[`${record} ${name}`] ?? `${record} ${name} empty`;
+  };
+  const receive = (act: Act) => {
+    got.push(act);
+    for (const name of FIELDS) {
+      const value = act.data[name] as string | undefined;
+      if (value === undefined) continue;
+      const [of, kind] = value.split(" ");
+      if (kind !== name || (act.data.id ?? of) !== of) throw new Error(`${act.action} has ${value} for ${act.data.id}`);
+      stored[`${of} ${name}`] = value;
+    }
+    if (act.action === "open") show((record % 3) + 1);
+  };
+  /** The user sends the form as it is, so what it shows is the last text. */
+  const save = (act: () => void) => {
+    for (const name of ["title", "body"]) typed[`${record} ${name}`] = field(name).value;
+    act();
+    return ["save"];
+  };
+  document.body.innerHTML = `<main>${html}</main>`;
+  const end = new AbortController();
+  attachEvents($("main"), { send: receive, hasChange: () => true, signal: end.signal });
+
+  for (let seed = 0; seed < RUNS; seed++) {
+    const pick = random(seed);
+    stored = {};
+    typed = {};
+    let count = 0;
+    const steps: (() => string[])[] = [
+      () => (click($("#text")), ["open"]),
+      () => (click($("#label")), ["toggle"]),
+      () => (click($("#box")), ["toggle"]),
+      () => (press($("#box"), " "), ["toggle"]),
+      () => (click($("#own")), ["mark"]),
+      () => (choose($("#level"), "2"), ["level"]),
+      () => (click($("#remove button")), ["delete"]),
+      () => (press($("#remove button"), "Enter", { times: 1 + pick(3) }), ["delete"]),
+      () => save(() => click($("#save"))),
+      () => (click($("#preview")), ["preview"]),
+      () => (press($("#preview"), " "), ["preview"]),
+      () => save(() => press(field("title"), "Enter", { times: 1 + pick(3) })),
+      () => (press(field("title"), "Enter", { isComposing: true }), []),
+      () => (press(field("tag"), "Enter"), ["add"]),
+      () => (press(field(FIELDS[pick(FIELDS.length)]), "Escape"), ["close"]),
+      () => (press(field(FIELDS[pick(FIELDS.length)]), "a"), []),
+      () => (leave(), []),
+      () => (show(1 + pick(3)), []), // the server opens a record
+      () => (wait(pick(200)), []),
+    ];
+    const typeText = () => {
+      const name = FIELDS[pick(FIELDS.length)];
+      const text = `${record} ${name} ${++count}`;
+      type(field(name), text);
+      typed[`${record} ${name}`] = text;
+      return [];
+    };
+    const log: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      got = [];
+      const step = pick(2) ? typeText : steps[pick(steps.length)];
+      // Saves and the action that listens to all keys come beside the action of the act.
+      const expected = step();
+      const own = got.filter((act) => !act.automatic && act.action !== "rename" && act.action !== "look").map((act) => act.action);
+      log.push(step.toString().slice(6, 60) + ": " + got.map((act) => JSON.stringify([act.action, act.data])));
+      if (`${own}` !== `${expected}`) throw new Error(`Sequence ${seed}: ${own} and not ${expected}\n${log.join("\n")}`);
+    }
+    leave();
+    wait(1000);
+    for (const [key, text] of Object.entries(typed)) {
+      if (stored[key] !== text) throw new Error(`Sequence ${seed}: ${key} has ${stored[key]} and not ${text}\n${log.join("\n")}`);
+    }
+  }
+  end.abort();
+});

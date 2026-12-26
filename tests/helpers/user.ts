@@ -1,0 +1,92 @@
+/**
+ * A user in jsdom. It sends the events that Chrome sends for a click, a key and typed text, in the
+ * same sequence. They are trusted, as those of a browser: jsdom itself has only events of a script.
+ */
+
+const implOf = (wrapper: any): any =>
+  wrapper[Object.getOwnPropertySymbols(wrapper).find((symbol) => symbol.description === "impl")!];
+
+/** Sends an event as the browser does it. */
+export function fire<E extends Event>(target: EventTarget, event: E): E {
+  implOf(event).isTrusted = true;
+  implOf(target)._dispatch(implOf(event));
+  return event;
+}
+
+const bubbles = { bubbles: true, cancelable: true, composed: true };
+/** The fields whose text is new since their last `change`. */
+const dirty = new Map<Element, string>();
+
+function commit(field: Element | null): void {
+  const text = field && dirty.get(field);
+  if (field && dirty.delete(field) && (field as HTMLInputElement).value === text) fire(field, new Event("change", { bubbles: true }));
+}
+
+/** The user types this text. */
+export function type(el: Element, text: string): void {
+  if (document.activeElement !== el) leave();
+  (el as HTMLElement).focus();
+  (el as HTMLInputElement).value = text;
+  dirty.set(el, text);
+  fire(el, new Event("input", { bubbles: true }));
+}
+
+/** The focus goes away, and the browser first sends `change` for new text. */
+export function leave(): void {
+  commit(document.activeElement);
+  (document.activeElement as HTMLElement | null)?.blur();
+}
+
+export function click(el: Element, more: MouseEventInit = {}): Event {
+  fire(el, new MouseEvent("pointerdown", bubbles));
+  if (!fire(el, new MouseEvent("mousedown", bubbles)).defaultPrevented) {
+    if (document.activeElement !== el) leave();
+    (el as HTMLElement).focus?.();
+  }
+  return fire(el, new MouseEvent("click", { ...bubbles, detail: 1, ...more }));
+}
+
+/** Chooses in a select. Chrome sends the click first. */
+export function choose(select: HTMLSelectElement, ...values: string[]): void {
+  click(select);
+  for (const option of Array.from(select.options)) option.selected = values.includes(option.value);
+  fire(select, new Event("input", { bubbles: true }));
+  fire(select, new Event("change", { bubbles: true }));
+}
+
+const BUTTONS = "a[href], button, summary, input[type=submit]";
+const TEXTS = `input:not([type="checkbox"]):not([type="radio"])`;
+
+/** One event of a key, for keys that overlap. */
+export const key = (el: Element, type: "keydown" | "keyup", init: KeyboardEventInit): Event =>
+  fire(el, new KeyboardEvent(type, { ...bubbles, code: init.key, ...init }));
+
+/** A key goes down, `times` times if the user holds it, and up again. */
+export function press(el: Element, key: string, more: KeyboardEventInit & { times?: number } = {}): void {
+  const { times = 1, ...init } = more;
+  if (document.activeElement !== el) {
+    leave();
+    (el as HTMLElement).focus?.();
+  }
+  for (let i = 0; i < times; i++) {
+    const down = fire(el, new KeyboardEvent("keydown", { ...bubbles, code: key, ...init, key, repeat: i > 0 }));
+    if (key === "Enter" && !down.defaultPrevented && !init.isComposing) enter(el);
+  }
+  fire(el, new KeyboardEvent("keyup", { ...bubbles, code: key, ...init, key, isComposing: false }));
+  if (key === " " && el.matches(`${BUTTONS}, input[type=checkbox], input[type=radio]`)) clickByKey(el);
+}
+
+const clickByKey = (el: Element) => fire(el, new MouseEvent("click", { ...bubbles, detail: 0 }));
+
+function enter(el: Element): void {
+  if (el.matches(BUTTONS)) {
+    clickByKey(el);
+    return;
+  }
+  const { form } = el as HTMLInputElement;
+  if (!form || !(el instanceof HTMLInputElement)) return;
+  commit(el);
+  const button = form.querySelector("button:not([type]), button[type=submit]");
+  if (button) clickByKey(button);
+  else if (form.querySelectorAll(TEXTS).length === 1) form.requestSubmit();
+}
