@@ -59,7 +59,6 @@ describe("the page sees the same", () => {
     const uploads = client.uploadHandler;
     jest.spyOn(uploads, "handleUploadStartResponse").mockImplementation(async (r) => void events.push(`start ${JSON.stringify(r)}`));
     jest.spyOn(uploads, "handleProgressMessage").mockImplementation((r) => void events.push(`progress ${JSON.stringify(r)}`));
-    jest.spyOn(client, "onPong").mockImplementation(() => void events.push("pong"));
   }
 
   const overSocket = (text: string) => mockSockets[0].onmessage!(new MessageEvent("message", { data: text }));
@@ -84,7 +83,7 @@ describe("the page sees the same", () => {
     ["a refusal", { tree: {}, meta: { success: false, errors: { _rate_limit: "Slow down." } } }, ["lvt:updated"], "one"],
     ["a refusal of an older core", { tree: null, meta: { success: false, errors: {} } }, ["lvt:updated"], "one"],
     ["an error", { type: "error", code: "topic_forbidden", topic: "a" }, ["lvt:error"], "one"],
-    ["a pong", { pong: true }, ["pong"], "one"],
+    ["a pong", { pong: true }, [], "one"],
     ["the progress of an upload", { type: "upload_progress", upload_name: "photo", progress: 5 }, ["progress"], "one"],
     ["the start of an upload", START, ["start"], "one"],
     ["the end of an upload", { upload_name: "photo", success: true }, [], "one"],

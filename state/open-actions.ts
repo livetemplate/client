@@ -82,6 +82,11 @@ export class OpenActions {
     return this.open.has(n);
   }
 
+  /** Its answer did not arrive. After the answer, the action can still be open, see Entry. */
+  waits(n: number): boolean {
+    return this.open.get(n)?.answered === false;
+  }
+
   /** Also after the action ended. */
   isAutomatic(n: number): boolean {
     return this.get(n)?.automatic ?? this.automatic.has(n);

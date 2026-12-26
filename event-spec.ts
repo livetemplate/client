@@ -51,16 +51,24 @@ export type UpdatedEvent = CustomEvent<{
 }>;
 
 /**
- * Dispatched on the WRAPPER for a topic-level error envelope.
+ * Dispatched on the WRAPPER for an error of the server that has no page, so the page stays as
+ * it is. `code` says what happened: `topic_forbidden`, with the `topic`, or `render` if the
+ * template failed. `message` is a text for the user. `answers` is the number of the action that
+ * caused it. The client itself sends the code `update_failed`, see state/repair.ts.
  *
  * Note the name collision, which is load-bearing to know about: `lvt:error` is
  * ALSO the form-lifecycle failure event, with a completely different payload
- * (`ResponseMetadata` vs `{code, topic}`) on a different target (the form vs
+ * (`ResponseMetadata` vs `{code, topic, …}`) on a different target (the form vs
  * the wrapper). A listener bound to `document` in the capture phase sees both.
  * Documented rather than changed — renaming either one is a wire-visible
  * behaviour change and belongs to its own release, not to a refactor.
  */
-export type TopicErrorEvent = CustomEvent<{ code: string; topic?: string }>;
+export type TopicErrorEvent = CustomEvent<{
+  code: string;
+  topic?: string;
+  message?: string;
+  answers?: number;
+}>;
 
 /** Transport state, dispatched on the WRAPPER as plain (detail-less) Events. */
 export type ConnectionEventName = "lvt:connected" | "lvt:disconnected" | "lvt:reconnected";

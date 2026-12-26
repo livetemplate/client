@@ -204,6 +204,44 @@ describe("Liveness heartbeat", () => {
     expect(client.isReady()).toBe(true);
   });
 
+  it.each([
+    ["an update", JSON.stringify({ tree: { s: ["<p>", "</p>"], 0: "one" } })],
+    ["an error", JSON.stringify({ type: "error", code: "render" })],
+    ["the answer to an upload", JSON.stringify({ upload_name: "doc", entries: [] })],
+    ["a message that it cannot read", "{"],
+  ])("stays connected when %s arrives in place of the pong", async (_, data) => {
+    await connectWithHeartbeat(true);
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    await jest.advanceTimersByTimeAsync(HB);
+    mockSockets[0].onmessage!(new MessageEvent("message", { data }));
+    await jest.advanceTimersByTimeAsync(6000);
+    expect(mockSockets.length).toBe(1);
+    expect(client.isReady()).toBe(true);
+    await jest.advanceTimersByTimeAsync(HB); // the next ping goes out, and gets no answer
+    expect(pingsSent(mockSockets[0])).toBe(2);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(mockSockets.length).toBe(2);
+  });
+
+  it("reconnects when only an answer over HTTP arrives, because the socket can be dead", async () => {
+    await connectWithHeartbeat(true);
+    await jest.advanceTimersByTimeAsync(HB);
+    for (const answer of [{ tree: { s: ["<p>", "</p>"], 0: "one" }, meta: { success: true, errors: {} } }, { pong: true }]) {
+      (client as any).actOnAnswer(JSON.stringify(answer), 1);
+    }
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(mockSockets.length).toBe(2);
+  });
+
+  it("takes more pongs than it sent pings", async () => {
+    await connectWithHeartbeat(true);
+    for (let i = 0; i < 3; i++) mockSockets[0].deliver({ pong: true });
+    await jest.advanceTimersByTimeAsync(HB);
+    for (let i = 0; i < 3; i++) mockSockets[0].deliver({ pong: true });
+    await jest.advanceTimersByTimeAsync(6000);
+    expect([mockSockets.length, pingsSent(mockSockets[0])]).toEqual([1, 1]);
+  });
+
   it("reconnects when the pong never arrives (zombie: OPEN but silent)", async () => {
     await connectWithHeartbeat(true);
     expect(mockSockets.length).toBe(1);

@@ -12,7 +12,7 @@ import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
 import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
-import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
+import { decode, WIRE, type ErrorMessage, type Message, type PageMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
@@ -139,6 +139,11 @@ function isAnswer(text: string, action: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The result of an action for which the server has no page. */
+function failed(action: string | undefined, text = "The request failed. Please try again."): ResponseMetadata {
+  return { success: false, errors: { _general: text }, action };
 }
 
 /** Where a message comes from. */
@@ -721,6 +726,7 @@ export class LiveTemplateClient {
 
   /** Takes a message of the socket. */
   private receive(text: string): void {
+    this.socketLives(); // also if it is no message that the client can read
     this.act(decode(text), { overSocket: true });
   }
 
@@ -728,17 +734,9 @@ export class LiveTemplateClient {
   private act(message: Message, from: Origin = {}): void {
     switch (message.kind) {
       case "pong":
-        this.onPong();
-        return;
+        return; // it only says that the socket lives, see receive
       case "error":
-        // The form lifecycle also has an `lvt:error`, on the form and with the
-        // reply. This one is on the wrapper, and an app reads its code. The server
-        // keeps the connection open.
-        this.wrapperElement?.dispatchEvent(
-          new CustomEvent("lvt:error", {
-            detail: { code: message.code, topic: message.topic },
-          })
-        );
+        this.actOnError(message, from);
         return;
       case "upload":
         this.actOnUpload(message);
@@ -746,6 +744,20 @@ export class LiveTemplateClient {
       case "page":
         this.actOnPage(message, from);
     }
+  }
+
+  /**
+   * The form lifecycle also has an `lvt:error`, on the form and with the reply. This one
+   * is on the wrapper, and an app reads its code. The page and the connection stay.
+   */
+  private actOnError({ code, topic, message, answers }: ErrorMessage, from: Origin): void {
+    this.wrapperElement?.dispatchEvent(new CustomEvent("lvt:error", { detail: { code, topic, message, answers } }));
+    // Often it is about a later result, and the action ended before.
+    if (!from.overSocket || answers === undefined || !this.actions.waits(answers)) return;
+    const { action, submission = 0 } = this.actions.get(answers)!;
+    const meta = failed(action, message);
+    this.useReplies([{ meta, answers, submission }]);
+    this.dispatchUpdated(meta, { ok: true, y: [], z: [] });
   }
 
   /**
@@ -1379,8 +1391,11 @@ export class LiveTemplateClient {
     }, deadline);
   }
 
-  // onPong clears the pending deadline — the socket answered, so it's alive.
-  private onPong(): void {
+  /**
+   * Ends the wait for the pong. Each message of the socket does, because a pong can come
+   * after a large page. An answer over HTTP says nothing about the socket.
+   */
+  private socketLives(): void {
     if (this.pongDeadlineTimer !== null) {
       clearTimeout(this.pongDeadlineTimer);
       this.pongDeadlineTimer = null;
@@ -1723,11 +1738,7 @@ export class LiveTemplateClient {
   private handleFailedRequest(action: string, { n, submission }: Sent): void {
     this.actions.end(n, "lost");
     if (!submission) return;
-    const meta: ResponseMetadata = {
-      success: false,
-      errors: { _general: "The request failed. Please try again." },
-      action,
-    };
+    const meta = failed(action);
     this.formLifecycleManager.handleResponse(meta, submission);
     this.dispatchUpdated(meta, { ok: true, y: [], z: [] });
   }

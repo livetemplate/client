@@ -33,6 +33,13 @@ export class ObserverManager {
   // intersection can re-trigger the load.
   private loadMoreTimeoutId: number | null = null;
   private static readonly LOAD_MORE_TIMEOUT_MS = 30000;
+  /**
+   * The last load_more failed, so the next one waits until the end of the list left the
+   * view. Otherwise, an update that makes the sentinel new sends it again and again.
+   */
+  private failedInView = false;
+  /** What the browser reported last about the end of the list. */
+  private inView = false;
 
   constructor(
     private readonly context: ObserverContext,
@@ -64,6 +71,7 @@ export class ObserverManager {
         this.observedSentinel = null;
       }
       this.releaseLoadMore();
+      this.failedInView = false;
       return;
     }
 
@@ -79,7 +87,7 @@ export class ObserverManager {
 
     this.infiniteScrollObserver = new IntersectionObserver(
       (entries) => {
-        if (!entries[0].isIntersecting) return;
+        if (!this.comesIntoView(entries)) return;
         if (this.loadMorePending) {
           this.logger.debug("Sentinel visible but load_more already pending, skipping");
           return;
@@ -99,6 +107,17 @@ export class ObserverManager {
     this.logger.debug("Observer set up successfully");
   }
 
+  /** The browser can report in one call that the end of the list left the view and came back. */
+  private comesIntoView(entries: IntersectionObserverEntry[]): boolean {
+    let comes = false;
+    for (const { isIntersecting } of entries) {
+      this.inView = isIntersecting;
+      if (!isIntersecting) this.failedInView = false;
+      else if (!this.failedInView) comes = true;
+    }
+    return comes;
+  }
+
   private ensureUpdatedListener(wrapper: Element): void {
     if (this.updatedListener && this.updatedListenerWrapper === wrapper) return;
     // Detach any listener from the previous wrapper (e.g. after cross-
@@ -110,6 +129,8 @@ export class ObserverManager {
       const detail = (e as CustomEvent).detail;
       if (detail?.action !== "load_more") return;
       this.releaseLoadMore();
+      this.failedInView = detail.success === false && this.inView;
+      if (detail.success === false) return;
       // Force a fresh IntersectionObserver so its immediate callback fires
       // with the post-mutation intersection state — lets the auto-advance
       // cascade continue if the sentinel is still visible after the new
@@ -188,5 +209,7 @@ export class ObserverManager {
     this.updatedListenerWrapper = null;
     this.observedSentinel = null;
     this.releaseLoadMore();
+    this.failedInView = false;
+    this.inView = false;
   }
 }

@@ -378,7 +378,8 @@ export class UploadHandler {
     const chunkSize = serverChunkSize(response.chunk_size);
     const files = filesOf(entryInfos, start.files);
 
-    // Too many files get one error for all of them, and only the first has an entry.
+    // A refusal of all files is one entry with the name of the first. Core can lack the name.
+    if (entryInfos.length === 1 && !entryInfos[0].valid) files[0] ??= start.files[0];
     const accepted = files.filter((_, i) => entryInfos[i].valid);
     const gone = start.files.filter((file) => !accepted.includes(file) && !start.replaced.has(file));
     this.removeFromInput(start.input, gone);

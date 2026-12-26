@@ -64,10 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An element that a script added gets its handlers at the next update.** Before, some of its `lvt-*` attributes stayed without a handler until an update that added an element too. An example is `lvt-el:` with an event such as `mouseenter`.
 - **An update does not fail at an element with `lvt-ignore-attrs`.** When the server removed an attribute with a colon in its name from such an element, for example `lvt-on:click`, the update failed and the page stayed old.
 - **A message of an unknown kind changes nothing.** The client took it for an update, and stopped in the middle of it.
+- **A slow page does not lose its connection.** The client waited only for the answer to its ping. A large page or the progress of an upload can come before this answer. Then the client closed a good connection. Now each message of the WebSocket ends the wait. An answer over HTTP does not, because it says nothing about the WebSocket.
+- **A list with infinite scroll does not repeat a failed `load_more` without a pause.** After an error, the client sent the action again at once if the end of the list was still in view. Now it sends the action again when the user scrolls away and comes back.
+- **If the server refuses all files of a choice at once, the page always gets `lvt:upload:error`.** The server can refuse them with one entry that has no file name. The client then took the files out of the input, but gave no reason.
 
 ### Added
 
 - **`data-confirm="Delete this item?"` asks before a click or a submit.** It uses `window.confirm`, and works on a link, on an element that sends an action, on a submit button and on a form. It also works on a button with `command`, for example one that closes a dialog. After No, nothing goes to the server. The browser does not post the form, follow the link or run the command. It also works before the client is connected, and on a page with a strict Content-Security-Policy.
+- **The page hears of an error in the template that is not in the reply to an action.** `lvt:error` then fires on the element with `data-lvt-id`, with the code `render`. `detail.message` is a text for the user. For the later result of an action, `detail.answers` is the number of this action. The page stays as it is. If an action still waits for this answer, it ends, and its form opens and keeps its text.
 
 ### Changed
 

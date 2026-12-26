@@ -23,10 +23,21 @@ export type UploadMessage =
 /** `rule` is the rule of list o that decided. Only an update of the page has a record. */
 export type PageMessage = { kind: "page"; rule: RuleDecision; update: UpdateResponse };
 
+/** An error for which the server has no page. */
+export interface ErrorMessage {
+  kind: "error";
+  code: string;
+  topic?: string;
+  /** A text for the user. */
+  message?: string;
+  /** The number of the action that caused it. */
+  answers?: number;
+}
+
 /** What a message of the server is. */
 export type Message =
   | { kind: "pong" }
-  | { kind: "error"; code: string; topic?: string }
+  | ErrorMessage
   | ({ kind: "upload" } & UploadMessage)
   | PageMessage;
 
@@ -49,7 +60,7 @@ export function decode(text: string): Message {
   if (m.type === "error") {
     // Any code: a later version of core can send one that this client does not know.
     if (typeof m.code !== "string") throw new Error("The message is an error without a code");
-    return { kind: "error", code: m.code, topic: m.topic };
+    return { kind: "error", code: m.code, topic: m.topic, message: m.message, answers: m.answers };
   }
   const upload = uploadMessage(m);
   if (upload) return { kind: "upload", ...upload };

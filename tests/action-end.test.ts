@@ -186,6 +186,65 @@ describe("the end of an action", () => {
     });
   });
 
+  /** The template of core failed, so the message has no page. */
+  describe("and an error without a page", () => {
+    const TEXT = "An error occurred rendering the page. Please try again.";
+    const failure = (answers?: number) => ({ type: "error", code: "render", message: TEXT, answers });
+    let details: any[];
+    let html: string;
+
+    beforeEach(() => {
+      client.loadingIndicator.enablePerActionIndicator(0);
+      details = [];
+      wrapper.addEventListener("lvt:error", (e: any) => details.push(e.detail));
+      html = find("p").outerHTML;
+    });
+
+    it("ends the action that waits for it, opens its form with its text, and changes nothing", () => {
+      submit();
+      expect([waits(), client.loadingIndicator.pendingCount]).toEqual([true, 1]);
+      let onForm: any;
+      form().addEventListener("lvt:error", (e: any) => (onForm = e.detail));
+      receive(failure(1));
+      expect(details).toEqual([{ code: "render", message: TEXT, answers: 1 }]);
+      expect(result()).toEqual([[1, "refused"]]);
+      expect([waits(), note().value, client.loadingIndicator.pendingCount]).toEqual([false, "typed", 0]);
+      expect(events).toEqual(["lvt:error", "lvt:done save", "lvt:error save", "lvt:updated save"]);
+      expect(onForm).toEqual({ success: false, errors: { _general: TEXT }, action: "save" });
+      expect(find("p").outerHTML).toBe(html);
+      receive({ tree: { 1: "two" } });
+      expect(find("p").textContent).toBe("two");
+    });
+
+    it("ends an action without a form, such as load_more", () => {
+      client.send({ action: "load_more" });
+      receive(failure(1));
+      expect([result(), events]).toEqual([[[1, "refused"]], ["lvt:error", "lvt:updated load_more"]]);
+    });
+
+    it.each([
+      ["a push", undefined],
+      ["the later result of an action that ended", 1],
+    ])("of %s ends nothing", (_, answers) => {
+      find("#more").click();
+      receive({ tree: {}, meta: ok("more"), answers: 1 });
+      submit();
+      events.length = ends.length = 0;
+      receive(failure(answers));
+      expect(details).toEqual([{ code: "render", message: TEXT, answers }]);
+      expect([ends, events, waits(), client.loadingIndicator.pendingCount]).toEqual([[], ["lvt:error"], true, 1]);
+    });
+
+    it("does not replace the result of a reply that waits for the full page", () => {
+      submit();
+      receive({ tree: BROKEN, meta: ok("save"), answers: 1 });
+      receive(failure(1));
+      expect(ends).toEqual([]);
+      receive({ tree: full("two"), meta: ok(FULL_PAGE) });
+      expect(result()).toEqual([[1, "accepted"]]);
+    });
+  });
+
   describe("whose reply waits for the full page", () => {
     beforeEach(() => {
       submit();

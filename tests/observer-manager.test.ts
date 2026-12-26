@@ -279,6 +279,70 @@ describe("ObserverManager", () => {
       );
     });
 
+    describe("after a load_more that failed", () => {
+      let wrapper: HTMLElement;
+      const latest = () => MockIntersectionObserver.instances[MockIntersectionObserver.instances.length - 1];
+      const answer = (success: boolean) =>
+        wrapper.dispatchEvent(new CustomEvent("lvt:updated", { detail: { action: "load_more", success } }));
+      const newSentinel = () => {
+        const sentinel = document.createElement("div");
+        sentinel.setAttribute("lvt-scroll-sentinel", "");
+        wrapper.replaceChildren(sentinel);
+        manager.setupInfiniteScrollObserver();
+      };
+
+      beforeEach(() => {
+        wrapper = document.createElement("div");
+        document.body.replaceChildren(wrapper);
+        manager = new ObserverManager({ getWrapperElement: () => wrapper, send: mockSend }, mockLogger);
+        newSentinel();
+        latest().triggerIntersection(true);
+      });
+
+      it("sends the next one when the end of the list comes into view again", () => {
+        answer(false);
+        expect(MockIntersectionObserver.instances.length).toBe(1);
+        jest.advanceTimersByTime(60000);
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        latest().triggerIntersection(false);
+        latest().triggerIntersection(true);
+        expect(mockSend).toHaveBeenCalledTimes(2);
+      });
+
+      it("sends none if the update made the end of the list new", () => {
+        answer(false);
+        newSentinel();
+        latest().triggerIntersection(true); // a new observer reports at once
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        latest().triggerIntersection(false);
+        latest().triggerIntersection(true);
+        expect(mockSend).toHaveBeenCalledTimes(2);
+      });
+
+      it("sends the next one if the end of the list was not in view any more", () => {
+        latest().triggerIntersection(false);
+        answer(false);
+        latest().triggerIntersection(true);
+        expect(mockSend).toHaveBeenCalledTimes(2);
+      });
+
+      it("sends the next one at once after a good answer to the button", () => {
+        answer(false);
+        answer(true);
+        latest().triggerIntersection(true);
+        expect(mockSend).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("sees that the end of the list left the view and came back, in one report", () => {
+      document.body.innerHTML = `<div id="wrapper"><div lvt-scroll-sentinel></div></div>`;
+      manager = new ObserverManager({ getWrapperElement: () => document.getElementById("wrapper"), send: mockSend }, mockLogger);
+      manager.setupInfiniteScrollObserver();
+      const observer = MockIntersectionObserver.instances[0];
+      observer.callback([{ isIntersecting: false }, { isIntersecting: true }] as any, observer as any);
+      expect(mockSend).toHaveBeenCalledTimes(1);
+    });
+
     it("rebuilds the observer when the sentinel node identity changes", () => {
       // Build fresh wrapper + sentinel via DOM APIs to avoid the XSS-reminder
       // hook in tests that scans innerHTML assignments.

@@ -108,6 +108,32 @@ describe("answers to upload_start", () => {
     expect(chosen(inputs[0])).toBe("");
   });
 
+  /** Core refuses the start with one entry, for example at the limit of messages. */
+  it.each(["a.txt", ""])("refuse all files with one entry, which has the name %j", async (name) => {
+    const refusal = { valid: false, error: "Not now", auto_upload: false, mode: "" };
+    const { handler, inputs, answer, submit, arrived, errors } = open(many);
+    choose(inputs[0], "a.txt", "b.txt");
+    await answer(entry("1", name, refusal));
+    expect([chosen(inputs[0]), errors]).toEqual(["", ["a.txt: Not now"]]);
+    handler.connectionLost(); // no file waits any more
+    await submit();
+    expect([arrived(), errors.length]).toEqual([{}, 1]);
+    choose(inputs[0], "a.txt", "b.txt");
+    await answer(entry("2", "a.txt"), entry("3", "b.txt"));
+    expect(arrived()).toEqual({ 2: "a.txt", 3: "b.txt" });
+  });
+
+  it("over HTTP refuse all files with one entry", async () => {
+    const entries = [entry("1", "a.txt", { valid: false, error: "Not now", auto_upload: false, mode: "" })];
+    const { inputs, errors } = open(many, {
+      isConnected: () => false,
+      postUploadStart: async () => ({ upload_name: "doc", entries }) as any,
+    });
+    choose(inputs[0], "a.txt", "b.txt");
+    await settle();
+    expect([chosen(inputs[0]), errors]).toEqual(["", ["a.txt: Not now"]]);
+  });
+
   it("that did not come give an error for their files only", async () => {
     const { inputs, answer, arrived, errors } = open(one + one);
     choose(inputs[0], "a.txt");
