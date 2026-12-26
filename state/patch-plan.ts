@@ -35,7 +35,12 @@ import { Pairing, type Wanted } from "./pairing";
 import type { PatchHooks } from "./patch";
 import type { Rendered, RowPlan } from "./render";
 import type { RowForm } from "./row-element";
-import { inFullOf, rowElements, textsBefore } from "./row-nodes";
+import { rowElements, textsBefore } from "./row-nodes";
+
+function holdsList(part: unknown): boolean {
+  if (typeof part !== "object" || part === null) return false;
+  return Object.entries(part).some(([key, value]) => key === "d" || (key !== "s" && holdsList(value)));
+}
 
 /** The page does not fit the marks. Thrown before the first hook and the first change. */
 export class NeedsAllRows extends Error {}
@@ -56,6 +61,8 @@ export class PageBefore {
   readonly refused: Set<Element>;
   /** The elements with one of them in it. */
   readonly stale: Set<Node>;
+  /** The elements in which a script changed the children of an element since the last patch. */
+  readonly changed: Set<Node>;
   /** The elements with something in them that the client owns. */
   readonly owned: Set<Node>;
   /** The element with the focus, and those around it. */
@@ -69,6 +76,7 @@ export class PageBefore {
   ) {
     this.refused = new Set(memory.staleIn(root, (el) => hooks.skip(el)));
     this.stale = pathsTo(this.refused, root);
+    this.changed = pathsTo([...memory.changed].filter((n): n is Element => contains(root, n)), root);
     this.owned = pathsTo(hooks.owned(root), root);
     const { activeElement } = documentOf(root);
     this.focused = pathsTo(activeElement && contains(root, activeElement) ? [activeElement] : [], root);
@@ -282,8 +290,12 @@ export class Plan {
     // Most elements are equal, so the questions come after this.
     if (same && !look) return undefined;
     const plan: ElementPlan = { live, to, differs: true, field: false };
-    const { lists, marks, open } = this;
-    const inFull = (): Element => (marks ? inFullOf(to, lists, marks.rows, open) : to);
+    // A listener reads it and can write in it, and the page then gets what it wrote.
+    const inFull = (): Element => {
+      this.fillRows(to);
+      this.look(findFrom(to, LOOK_INSIDE));
+      return to;
+    };
     if (!hooks.guard(live, inFull)) return { ...plan, refused: inFull };
     let written = hooks.own(live, to);
     if (hooks.skip(live)) {
@@ -649,7 +661,8 @@ export class Plan {
 
   /** Divides a run into the runs that follow each other in the page. One without elements has rows that are not known. */
   private cut({ el, list, first, count }: RowsPart, plan: RowPlan, rows: PageRows, live: Element): Place[] {
-    const { from } = plan;
+    const { from, now } = plan;
+    const { changed } = this.page;
     const pieces: Place[] = [];
     const stale = rows.isKnown && this.page.staleIn(live);
     // If a script changed the children, the texts between the rows can be others too.
@@ -657,7 +670,9 @@ export class Plan {
     const parent = parentOf(el) as Element;
     const stays = (i: number): boolean => {
       const row = rows.els[from[i]];
-      return rows.isKnown && !!row && !(stale && stale.has(row));
+      if (!rows.isKnown || !row || (stale && stale.has(row))) return false;
+      // A script can have changed the list in it, for example with a card that the user drags.
+      return !changed.has(row) || !holdsList(now.d[i]);
     };
     const end = first + count;
     for (let i = first; i < end; ) {
@@ -719,7 +734,7 @@ export class Plan {
     return written;
   }
 
-  /** An element without a partner needs all its rows. */
+  /** Writes all rows of an element, for example of one without a partner. */
   private fillRows(el: Element): void {
     if (!this.open.has(el)) return;
     const { parts } = this.marks!;

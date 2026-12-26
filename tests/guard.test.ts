@@ -97,6 +97,38 @@ describe("lvt-guard", () => {
     expect(wrapper.querySelector("b")!.textContent).toBe("three");
   });
 
+  describe("around a list", () => {
+    const tree = {
+      s: [`<section><div lvt-guard><b>`, `</b><ul>`, `</ul></div></section>`],
+      0: "1",
+      1: { s: [`<li data-key="`, `"><input></li>`], d: [{ 0: "a" }, { 0: "b" }], m: { idKey: "0" } },
+    };
+
+    it.each([
+      ["that does not change", {}],
+      ["that gets a row", { 1: [["a", [{ 0: "c" }]]] }],
+    ])("a listener gets all of the new HTML at its place, and the page gets what it writes: a list %s", (_, change) => {
+      client.updateDOM(wrapper, tree);
+      const li = wrapper.querySelector("li");
+      wrapper.querySelector("input")!.value = "typed";
+      let seen: unknown[] = [];
+      wrapper.addEventListener("lvt:before-update", (e) => {
+        const { to } = (e as CustomEvent).detail;
+        seen = [to.parentElement.localName, to.querySelectorAll("li").length];
+        to.setAttribute("style", "width: 9px");
+        to.querySelector("b").textContent = "by the listener";
+      });
+      client.updateDOM(wrapper, { 0: "2", ...change });
+      const rows = "1" in change ? 3 : 2;
+      expect(seen).toEqual(["section", rows]);
+      expect(wrapper.querySelector("div")!.getAttribute("style")).toBe("width: 9px");
+      expect(wrapper.querySelector("b")!.textContent).toBe("by the listener");
+      expect(wrapper.querySelectorAll("li")).toHaveLength(rows);
+      expect(wrapper.querySelector("li")).toBe(li);
+      expect(wrapper.querySelector("input")!.value).toBe("typed");
+    });
+  });
+
   describe("on a keyed row", () => {
     const rows = {
       s: [`<div class="rows">`, `</div>`],

@@ -18,6 +18,8 @@ export class PageMemory {
   private forgot = false;
   /** The elements whose children a script changed since an update looked at all of them. */
   private touched = new WeakSet<Node>();
+  /** The same, but only since the last patch. */
+  readonly changed = new Set<Node>();
   /** If nobody saw what the scripts did: the elements that an update looked at after that. */
   private seen: WeakSet<Node> | undefined = new WeakSet();
   /** How often this update itself changed the children of an element. */
@@ -64,7 +66,12 @@ export class PageMemory {
   /** Scripts changed the children of these elements. Without a list, they can have changed any. */
   touch(parents: Iterable<Node> | undefined): void {
     if (!parents) this.seen = new WeakSet();
-    else for (const parent of parents) this.touched.add(parent);
+    else {
+      for (const parent of parents) {
+        this.touched.add(parent);
+        this.changed.add(parent);
+      }
+    }
   }
 
   /** The update adds, moves or removes a child of an element. */

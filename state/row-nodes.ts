@@ -1,8 +1,6 @@
-import { chooseAsNew } from "../dom/controls";
 import type { TreeNode } from "../types";
-import { cloneOf, documentOf, elementsIn, insertBefore, isElement, nodesIn, parseIn } from "../utils/read-node";
-import type { RowsPart } from "./marks";
-import { fullHTML, textsAround, type RowPlan } from "./render";
+import { documentOf, elementsIn, isElement, nodesIn, parseIn } from "../utils/read-node";
+import { fullHTML, textsAround } from "./render";
 import type { RowForm } from "./row-element";
 
 /**
@@ -23,26 +21,4 @@ export function textsBefore({ s, d }: TreeNode, i: number, form: RowForm, parent
   if (/^\s*$/.test(html) && !html.includes("\r")) return [documentOf(parent).createTextNode(html)];
   const row = `<${form.tag}></${form.tag}>`;
   return nodesIn(parseIn(parent, row + html + row)).filter((n) => !isElement(n));
-}
-
-/** A copy of an element of the new HTML, with the rows for which an empty one stands. `open`: the elements that have one. */
-export function inFullOf(to: Element, lists: RowPlan[], rows: Map<Element, RowsPart>, open: Set<Node>): Element {
-  if (!open.has(to)) return to;
-  const copy = cloneOf(to, false) as Element;
-  for (const n of nodesIn(to)) {
-    const row = rows.get(n as Element);
-    if (row?.kept) {
-      const { now, form } = lists[row.list];
-      const each = rowElements(now, form, to, Array.from({ length: row.count }, (_, i) => row.first + i));
-      each.forEach((el, i) => {
-        if (i > 0) for (const text of textsBefore(now, row.first + i, form, to)) insertBefore(copy, text, null);
-        insertBefore(copy, el, null);
-      });
-    } else {
-      const inside = isElement(n) && open.has(n) ? inFullOf(n, lists, rows, open) : cloneOf(n, true);
-      insertBefore(copy, inside, null);
-    }
-  }
-  chooseAsNew(copy);
-  return copy;
 }

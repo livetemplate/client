@@ -85,6 +85,7 @@ export function patch(
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
+    memory.changed.clear();
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
   });
 }

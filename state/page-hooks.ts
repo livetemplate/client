@@ -48,7 +48,8 @@ export class PageHooks implements PatchHooks {
    *
    * Two rules for a listener. The event bubbles, so a listener on a container sees each
    * guarded element in it: check e.target before cancelling, or one row's reason keeps
-   * another row. It must not change the page or `detail.to`.
+   * another row. It must not change the page. What it writes in `detail.to` comes in the
+   * page if the update does.
    */
   private allows(live: Element, to: () => Element): boolean {
     if (!hasAttribute(live, "lvt-guard")) return true;

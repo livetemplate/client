@@ -218,3 +218,47 @@ describe("a field in a row that Render leaves out", () => {
     isRight();
   });
 });
+
+describe("a list in a row, after a script changed it", () => {
+  const COLUMN = ['<ul data-key="', '">', "</ul>"];
+  const board = () => ({ s: ["<p>", "</p><div>", "</div>"], 0: "1", 1: { s: COLUMN, d: [{ 0: "l", 1: list(["a", "b", "c"]) }, { 0: "r", 1: list(["x", "y"]) }], m: { idKey: "0" } } });
+  const $column = (key: string) => $(`[data-key=${key}]`);
+  /** The number of the message changes, and no row. */
+  let n = 1;
+  const changeElsewhere = () => send({ 0: String(++n) });
+
+  it.each<[string, () => void]>([
+    ["moved a row to a different list", () => $column("r").append($column("a"))],
+    ["changed the sequence", () => $column("l").append($column("a"))],
+    ["took a row out", () => $column("b").remove()],
+    ["added a row", () => $column("l").append(document.createElement("li"))],
+  ])("is the list of the server again: the script %s", (_, change) => {
+    send(board());
+    const el = $column("a");
+    change();
+    changeElsewhere();
+    isRight();
+    expect($column("a")).toBe(el);
+    send({ 1: [["u", "r", { 1: [["a", [row("z")]]] }]] }); // now the rows are known
+    change();
+    changeElsewhere();
+    isRight();
+  });
+
+  it("stays right when the script changes it during an update", () => {
+    send(board());
+    $("p").setAttribute("lvt-guard", "");
+    wrapper.addEventListener("lvt:before-update", () => $column("l").append($column("b")), { once: true });
+    changeElsewhere();
+    expect(keys("li")).toBe("acbxy");
+    changeElsewhere();
+    isRight();
+  });
+
+  it("other changes of a script stay in a row without a list", () => {
+    send({ s: ["<p>", "</p><ul>", "</ul>"], 0: "1", 1: list(["a", "b"]) });
+    $column("a").append(document.createElement("b"));
+    changeElsewhere();
+    expect($column("a").querySelector("b")).not.toBeNull();
+  });
+});
