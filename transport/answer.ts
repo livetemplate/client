@@ -11,12 +11,12 @@ export interface ActionRequest {
 }
 
 export type RequestEnd =
+  /** The page did not send it, or the browser could not read a file of it. The server ran nothing. */
+  | { how: "unsent"; unreadable?: File }
   /**
-   * The full body did not go out, so the server ran nothing. With one exception: if a used
-   * connection breaks, Chrome sends the request again itself, and this second one can break too.
+   * It went out, and no answer came. The server possibly ran the action. The browser cannot
+   * say if the full body went out: with HTTP/2, a fast action runs before Chrome knows it.
    */
-  | { how: "unsent"; /** The browser cannot read this file any more. */ unreadable?: File }
-  /** The full body went out, or perhaps did, and no answer came. The server possibly ran the action. */
   | { how: "unanswered" }
   /** Without a message, the status is 204 or an error, or the text is no message. `text` is its start. */
   | { how: "answered"; status: number; message?: Message; text?: string }
@@ -101,9 +101,16 @@ export class AnswerReader {
 
   /** A different address can also answer the action, or have this page. */
   private isHere(message?: Message): boolean {
-    if (!this.isGood || new URL(this.request.url, location.href).href === this.movedTo) return true;
+    if (!this.isGood || addressOf(this.request.url) === this.movedTo) return true;
     return message?.kind === "page" && message.update.meta?.action === this.request.action;
   }
+}
+
+/** The full address of a request, in the form in which the browser gives the one of its answer. */
+export function addressOf(url: string): string {
+  const address = new URL(url, location.href);
+  address.hash = "";
+  return address.href;
 }
 
 function messageIn(line: string): Message | undefined {
@@ -118,12 +125,12 @@ function hasMore(message: Message): boolean {
   return message.kind === "page" && (message.update as { more?: boolean }).more === true;
 }
 
-/** Runs code of the page. An error in it goes to the log, and the next request still goes out. */
+/** Runs code of the page. An error in it goes to the log, and the connection and the next request go on. */
 export function attempt<T>(logger: Logger, work: () => T): T | undefined {
   try {
     return work();
   } catch (error) {
-    logger.error("The page failed to handle a request:", error);
+    logger.error("An error in the code of the page:", error);
     return undefined;
   }
 }

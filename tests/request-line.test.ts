@@ -34,7 +34,7 @@ const bodies = () => got.map(({ body }) => body);
 
 const send = (name: string, more: Partial<LineRequest> = {}) =>
   line.send(
-    { url: `${base}/list`, action: name, content: () => ({ headers: { "X-Test": "1" }, body: name }), ...more },
+    { url: `${base}/list#row-7`, action: name, content: () => ({ headers: { "X-Test": "1" }, body: name }), ...more },
     {
       ended: (end) => {
         const what = "status" in end ? [end.status, end.message ? "message" : (end.text ?? "nothing")] : "url" in end ? [end.url] : [];
@@ -280,6 +280,25 @@ it("sends what waits when the page goes away, and tells nobody", async () => {
   expect(log.slice(2)).toEqual(["busy", "four answered 200 message", "idle"]);
 });
 
+it("lets a request go on after the page only if the browser has room for it", async () => {
+  const original = globalThis.fetch;
+  const calls: unknown[] = [];
+  globalThis.fetch = (url, how) => {
+    calls.push([(how!.body as string).length, how!.keepalive]);
+    return original(url, how);
+  };
+  try {
+    const long = (length: number) => send("long", { content: () => ({ body: "x".repeat(length) }) });
+    send("open");
+    for (const length of [70_000, 40_000, 40_000]) long(length);
+    send("short");
+    line.leave();
+  } finally {
+    globalThis.fetch = original;
+  }
+  expect(calls).toEqual([[4, undefined], [70_000, false], [40_000, true], [40_000, false], [5, true]]);
+});
+
 it("ends an open result when the page goes away", async () => {
   send("report");
   await until(() => got.length === 1);
@@ -305,4 +324,20 @@ it("goes on after an error in the code of the page", async () => {
   await until(() => log.includes("good answered 200 message"));
   expect(log).toContain("unsent");
   expect(errors).toHaveLength(2);
+});
+
+it("goes on after an error in the hooks of the connection", async () => {
+  const bad = () => {
+    throw new Error("broken");
+  };
+  line = new RequestLine({ busy: bad, noNetwork: bad, logger: { error: (...words: unknown[]) => errors.push(words) } as any });
+  send("one");
+  await until(() => got.length === 1);
+  got[0].request.socket.destroy();
+  await until(() => log.includes("one unanswered"));
+  got = [];
+  send("two");
+  await until(() => got.length === 1);
+  json(got[0], reply("two"));
+  await until(() => log.includes("two answered 200 message"));
 });

@@ -1,4 +1,4 @@
-import { AnswerReader, attempt, type ActionRequest, type RequestHooks } from "../transport/answer";
+import { addressOf, AnswerReader, attempt, type ActionRequest, type RequestHooks } from "../transport/answer";
 import type { Logger } from "../utils/logger";
 
 export interface FileRequest extends ActionRequest {
@@ -63,8 +63,8 @@ export class FileRequests {
   private start(job: Job, xhr: XMLHttpRequest): void {
     const { request, on } = job;
     const reader = new AnswerReader(request, on);
-    /** The full body went out, or an answer is here. */
-    let canHaveRun = false;
+    /** The full body went out, or an answer is here. Without it, both are still possible. */
+    let isOut = false;
     let seen = 0;
     const take = () => {
       const text = xhr.responseText.slice(seen);
@@ -76,11 +76,11 @@ export class FileRequests {
       if (this.jobs.delete(job)) this.next();
     };
 
-    xhr.upload.onprogress = ({ loaded, total }) => on.progress(loaded, total);
-    xhr.upload.onload = () => (canHaveRun = true);
+    xhr.upload.onprogress = ({ loaded, total }) => attempt(this.logger, () => on.progress(loaded, total));
+    xhr.upload.onload = () => (isOut = true);
     xhr.onreadystatechange = () => {
       if (xhr.readyState !== XMLHttpRequest.HEADERS_RECEIVED) return;
-      canHaveRun = true;
+      isOut = true;
       const type = xhr.getResponseHeader("Content-Type");
       attempt(this.logger, () => reader.starts(xhr.status, type, movedTo(xhr, request.url)));
     };
@@ -90,9 +90,9 @@ export class FileRequests {
       over(() => reader.stops(true));
     };
     xhr.onerror = async () => {
-      if (canHaveRun) return over(() => reader.stops(false));
-      const unreadable = await firstUnreadable(request.files);
-      if (this.jobs.has(job)) over(() => on.ended({ how: "unsent", unreadable }));
+      const unreadable = isOut ? undefined : await firstUnreadable(request.files);
+      if (!this.jobs.has(job)) return;
+      over(() => (unreadable ? on.ended({ how: "unsent", unreadable }) : reader.stops(false)));
     };
 
     const content = attempt(this.logger, () => request.content());
@@ -118,5 +118,5 @@ async function firstUnreadable(files: File[]): Promise<File | undefined> {
 }
 
 function movedTo(xhr: XMLHttpRequest, asked: string): string {
-  return xhr.responseURL === new URL(asked, location.href).href ? "" : xhr.responseURL;
+  return xhr.responseURL === addressOf(asked) ? "" : xhr.responseURL;
 }

@@ -2,6 +2,8 @@ import type { Logger } from "../utils/logger";
 import { AnswerReader, attempt, type ActionRequest, type RequestEnd, type RequestHooks } from "./answer";
 
 export interface LineRequest extends ActionRequest {
+  /** Only a text, because a request with a file goes beside the line. */
+  content(): { headers?: Record<string, string>; body: string };
   /** For the saved text of a field: the field. */
   field?: unknown;
 }
@@ -69,8 +71,10 @@ export class RequestLine {
     for (const { request } of waiting) {
       this.tell(() => {
         const content = request.content();
-        room -= new Blob([content.body as BlobPart]).size;
-        post(request.url, content, { keepalive: room >= 0 }).catch(() => {});
+        const { size } = new Blob([content.body]);
+        const keepalive = size <= room; // the browser refuses more
+        if (keepalive) room -= size;
+        post(request.url, content, { keepalive }).catch(() => {});
       });
     }
     this.next();
@@ -78,7 +82,10 @@ export class RequestLine {
 
   private next(): void {
     const isBusy = this.isOut || this.waiting.length > 0 || this.results.size > 0;
-    if (isBusy !== this.isBusy) this.world.busy((this.isBusy = isBusy));
+    if (isBusy !== this.isBusy) {
+      this.isBusy = isBusy;
+      this.tell(() => this.world.busy(isBusy));
+    }
     if (this.isOut || this.results.size >= MOST_RESULTS) return;
     const entry = this.waiting.shift();
     if (!entry) return;
@@ -120,7 +127,7 @@ export class RequestLine {
 
   private networkIsGone(): void {
     for (const { on } of this.waiting.splice(0)) this.tell(() => on.ended({ how: "unsent" }));
-    this.world.noNetwork();
+    this.tell(() => this.world.noNetwork());
   }
 
   private tell<T>(work: () => T): T | undefined {

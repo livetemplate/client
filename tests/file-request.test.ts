@@ -148,20 +148,30 @@ describe("a request with files", () => {
   });
 
   describe("without an answer", () => {
-    it("ran nothing if the full body did not go out", async () => {
+    // With HTTP/2, the action can run before Chrome tells that the full body went out.
+    it.each([40, 100])("possibly ran, with %i percent of the body in the report of the browser", async (sent) => {
       send("save");
-      xhr(0).sends(40);
+      xhr(0).sends(sent);
       xhr(0).onerror!();
       await tick();
-      expect(log).toEqual(["save 40/100", "save unsent"]);
+      expect(log).toEqual([`save ${sent}/100`, "save unanswered"]);
     });
 
-    it("possibly ran if the full body went out", async () => {
-      send("save");
+    it("possibly ran if the full body went out, also if the file changed after it", async () => {
+      send("save", [file("changed.jpg", false)]);
       xhr(0).sends(100);
       xhr(0).onerror!();
       await tick();
       expect(log).toEqual(["save 100/100", "save unanswered"]);
+    });
+
+    it("ran nothing if the page could not make the request", () => {
+      const ended = jest.fn();
+      const content = () => {
+        throw new Error("broken");
+      };
+      requests.send({ url: "/", action: "a", files: [], content }, { progress: () => {}, ended, result: () => {} });
+      expect(ended).toHaveBeenCalledWith({ how: "unsent" });
     });
 
     it("possibly ran if the answer broke in its first line", () => {
@@ -217,6 +227,15 @@ describe("a request with files", () => {
     expect(log).toEqual(["html moved http://localhost/login", "json moved http://localhost/other", "same answered 200 message"]);
   });
 
+  it("an address with a part behind # is this page", () => {
+    requests.send(
+      { url: "/list#row-7", action: "save", files: [], content: () => ({ body: "" }) },
+      { progress: () => {}, ended: (end) => log.push(end.how), result: () => {} }
+    );
+    xhr(0).answers("<p>Saved</p>", 200, "http://localhost/list");
+    expect(log).toEqual(["answered"]);
+  });
+
   it("reads an answer in two pieces", () => {
     send("save");
     xhr(0).heads();
@@ -235,12 +254,13 @@ describe("a request with files", () => {
     const bad = () => {
       throw new Error("broken");
     };
-    const hooks = { progress: () => {}, ended: bad, result: () => {} };
+    const hooks = { progress: bad, ended: bad, result: () => {} };
     requests.send({ url: "/", action: "a", files: [], content: bad }, hooks);
     for (const action of ["b", "c"]) requests.send({ url: "/", action, files: [], content: () => ({ body: action }) }, hooks);
+    xhr(1).sends(40);
     for (const i of [1, 2]) xhr(i).answers(reply("b"));
     send("good");
     expect(xhr(3).body).toBe("good");
-    expect(errors).toHaveLength(4);
+    expect(errors).toHaveLength(5);
   });
 });
