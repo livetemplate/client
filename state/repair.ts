@@ -16,7 +16,7 @@ export interface Reply {
   submission: number;
   /** Set for an answer over HTTP: a full page from the socket does not have its change. */
   message?: PageMessage;
-  /** The answer to a later request arrived before it. */
+  /** The page has an answer that core made after this one. */
   late?: boolean;
   /** Its action ended, and the page showed it. */
   used?: boolean;
@@ -55,10 +55,9 @@ export class Repair {
   }
 
   /**
-   * Says if the page can take the message. If not, the reply in it waits. Core made a
-   * late answer before or after the one that the page shows, and the client cannot know
-   * which, so only the full page is right. before are the answers that the page shows
-   * and that the full page can lack.
+   * Says if the page can take the message. If not, the reply in it waits. The changes of
+   * a late answer are for an older page, so only the full page is right. before are the
+   * answers that the page shows and that the full page can lack.
    */
   takes({ update: { tree, meta } }: PageMessage, reply: Reply, before: Reply[] = []): boolean {
     if (!reply.late && (this.state === "right" || tree.s)) return true;

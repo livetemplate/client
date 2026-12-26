@@ -150,3 +150,35 @@ it.each<[string, object, string]>([
   expect(complete).not.toHaveBeenCalled();
   expect(end.mock.calls.map(([, result]) => result)).toEqual(["refused"]);
 });
+
+it.each([
+  ["at the input", `<input type="file" lvt-upload="doc" aria-invalid="`, `">`, "true"],
+  ["in front of the input", "", `<input type="file" lvt-upload="doc">`, { s: ["<p>no</p>"] }],
+])("a good file after a refused one goes with the submit, with the error %s", async (_, before, after, error) => {
+  const statics = [`<form name="save">${before}`, `${after}<button name="save">Save</button></form>`];
+  receive({ tree: { s: statics, 0: "" }, meta: { success: true, errors: {} } });
+  await settle();
+  choose(input(), "c.png");
+  await answer({ client_name: "c.png", valid: false, error: "no" });
+  receive({ tree: { 0: error }, uploads: true });
+  await settle();
+  choose(input(), "a.txt");
+  await answer({ entry_id: "2", auto_upload: false });
+  receive({ tree: { 0: "" }, uploads: true });
+  await settle();
+  expect(chosen(input())).toBe("a.txt");
+  submit();
+  await settle();
+  expect(posted.map((data) => (data.get("doc") as File).name)).toEqual(["a.txt"]);
+});
+
+it.each([
+  ["start", () => client.postUploadStartHTTP({ action: "upload_start", upload_name: "doc", files: [] })],
+  ["bytes", () => client.postUploadMultipart(new FormData())],
+  ["end", () => client.postUploadCompleteHTTP({})],
+])("goes to the page to which the server sends the %s of an upload", async (_, post) => {
+  const go = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+  (globalThis.fetch as jest.Mock).mockResolvedValue({ ok: true, redirected: true, url: "http://localhost/login", headers: new Map(), text: async () => "<h1>Log in</h1>" });
+  await expect(post()).rejects.toThrow("different page");
+  expect(go).toHaveBeenCalledWith("http://localhost/login");
+});

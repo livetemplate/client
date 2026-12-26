@@ -10,6 +10,14 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+/** Chrome gives a form a property for each named control. jsdom does not. */
+const addControl = (form: string, name: string) => {
+  const control = document.createElement("input");
+  control.name = name;
+  byId(form).append(control);
+  Object.defineProperty(byId(form), name, { value: control });
+};
+
 describe("pushEvents", () => {
   const heard: string[] = [];
   const hear = (...names: string[]) => {
@@ -38,6 +46,14 @@ describe("pushEvents", () => {
     pushEvents([{ to: "gone", event: "points" }, { to: "sales", event: "points" }]);
     expect(heard).toEqual(["points sales null"]);
     expect(warnings).toHaveBeenCalledTimes(1);
+  });
+
+  it("reaches a form with a control named dispatchEvent, and the element after it", () => {
+    document.body.innerHTML = `<form id="form"></form><div id="sales"></div>`;
+    addControl("form", "dispatchEvent");
+    hear("points", "paid");
+    pushEvents([{ to: "form", event: "points" }, { to: "sales", event: "paid" }]);
+    expect(heard).toEqual(["points form null", "paid sales null"]);
   });
 
   it.each([
@@ -89,6 +105,13 @@ describe("scrollToAdded", () => {
       `<form lvt-fx:scroll:on:add:success="added"><input name="attributes"><input name="getAttribute"><p id="a"></p></form>`;
     scrollToAdded(rows("a"), "add");
     expect(scrolled).toHaveLength(1);
+  });
+
+  it("scrolls to a form with a control named scrollIntoView", () => {
+    document.body.innerHTML = `<div lvt-fx:scroll:on:add:success="added"><form id="row"></form></div>`;
+    addControl("row", "scrollIntoView");
+    scrollToAdded(rows("row"), "add");
+    expect(scrolled.map(({ id }) => id)).toEqual(["row"]);
   });
 
   it("does nothing without a new row", () => {
@@ -149,6 +172,12 @@ describe("focusFirstError", () => {
   it("goes to the chosen button of a group", () => {
     page(`<input type="radio" name="plan" id="s"><input type="radio" name="plan" id="m" checked>`);
     expect(move(["plan"])).toBe("m");
+  });
+
+  it("goes to the first button of a group that can get the cursor, if the chosen one cannot", () => {
+    page(`<input type="radio" name="plan" id="s" disabled><input type="radio" name="plan" id="m">` +
+      `<input type="radio" name="plan" id="l" checked disabled><input id="zip" name="zip">`);
+    expect(move(["plan", "zip"])).toBe("m");
   });
 
   it("moves if nothing has the focus, for example because the button went away", () => {

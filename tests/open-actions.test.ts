@@ -162,11 +162,37 @@ describe("OpenActions", () => {
   it("an answer is late after the answer to a request that went out later", () => {
     const [slow, onSocket, quick, later] = [send("request"), send("socket"), send("request"), send("request")];
     expect(actions.answer(quick, undefined)!.late).toBe(false);
-    expect(actions.hasLate).toBe(true);
+    expect(actions.hasOvertaken).toBe(true);
     actions.answer(onSocket, undefined);
     expect(actions.answer(later, undefined)!.late).toBe(false);
-    expect(actions.answer(slow, undefined)!.late).toBe(true);
-    expect(actions.hasLate).toBe(false);
+    expect(actions.answer(slow, undefined, 7)!.late).toBe(true);
+    expect(actions.hasOvertaken).toBe(false);
+  });
+
+  it("with the end of an upload, an answer is late after one that core made later", () => {
+    const upload = () => {
+      const n = actions.next();
+      actions.sent({ n, over: "request", upload: true, data: {} });
+      return n;
+    };
+    const [slow, quick] = [upload(), send("request")];
+    expect(actions.answer(quick, undefined, 5)!.late).toBe(false);
+    expect(actions.hasOvertaken).toBe(true);
+    expect(actions.answer(slow, undefined, 6)!.late).toBe(false);
+
+    const [first, second, next] = [send("request"), upload(), send("request")];
+    expect(actions.answer(first, undefined, 9)!.late).toBe(false);
+    expect(actions.answer(second, undefined, 8)!.late).toBe(true);
+    expect(actions.answer(next, undefined, 10)!.late).toBe(false);
+
+    const [file, form] = [upload(), send("request")];
+    actions.answer(form, undefined);
+    expect(actions.answer(file, undefined)!.late).toBe(false);
+  });
+
+  it("the clock of a different server makes no answer late", () => {
+    expect(actions.answer(send("request"), undefined, 9)!.late).toBe(false);
+    expect(actions.answer(send("request"), undefined, 2)!.late).toBe(false);
   });
 
   it("forgets an action of the queue, and only of the queue", () => {

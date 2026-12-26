@@ -41,7 +41,7 @@ export type Message =
   | ({ kind: "upload" } & UploadMessage)
   | PageMessage;
 
-const IS_PAGE: RuleDecision = {
+export const IS_PAGE: RuleDecision = {
   rule: "o5",
   at: "Page",
   applied: true,

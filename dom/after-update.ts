@@ -24,6 +24,10 @@ function canPush(name: string): boolean {
   );
 }
 
+// These go through the prototype, because a form can have a control named "dispatchEvent".
+const dispatch = (el: Element, event: Event) => EventTarget.prototype.dispatchEvent.call(el, event);
+const scrollIntoView = (el: Element, how: ScrollIntoViewOptions) => Element.prototype.scrollIntoView.call(el, how);
+
 /** Sends each event one time, in their sequence. */
 export function pushEvents(events: readonly PushedEvent[]): void {
   for (const { to, event, data } of events) {
@@ -36,7 +40,7 @@ export function pushEvents(events: readonly PushedEvent[]): void {
     } else if (!el) {
       console.warn(`The server sent the event "${event}" to #${to}, and the page has no such element.`);
     } else {
-      el.dispatchEvent(new CustomEvent(event, { detail: data, bubbles: true }));
+      dispatch(el, new CustomEvent(event, { detail: data, bubbles: true }));
     }
   }
 }
@@ -53,7 +57,7 @@ export function scrollToAdded(rows: Iterable<Element>, action: string): void {
       seen.add(el);
       if (!scrollsAfter(el, action)) continue;
       const behavior = getComputedStyle(el).getPropertyValue("--lvt-scroll-behavior").trim();
-      row.scrollIntoView({
+      scrollIntoView(row, {
         block: "nearest",
         inline: "nearest",
         behavior: behavior === "smooth" || behavior === "instant" ? behavior : "auto",
@@ -94,8 +98,9 @@ export function focusFirstError({ form, focus, edited }: SentForm, errors: Reado
   for (const field of fields) {
     if (!wrong.has(field.name)) continue;
     const chosen = field.type === "radio" && fields.find((f) => f.type === "radio" && f.name === field.name && f.checked);
-    const target = chosen || field;
-    target.focus();
-    if (document.activeElement === target) return;
+    for (const target of chosen ? [chosen, field] : [field]) {
+      target.focus();
+      if (document.activeElement === target) return;
+    }
   }
 }

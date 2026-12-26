@@ -542,6 +542,77 @@ describe("the end of an action", () => {
         expect([waits(), note().value, result()]).toEqual([false, "typed", [[2, "accepted"], [1, "refused"]]]);
       });
 
+      it("waits for the full page also if core made it last, because its data are older", async () => {
+        submit();
+        find("#more").click();
+        await posts[1]({ tree: { 1: "new" }, meta: ok("more"), order: 1 });
+        await posts[0]({ tree: { 1: "old" }, meta: ok("save"), order: 2 });
+        expect([text()[1], gets.length, waits()]).toEqual(["new", 1, true]);
+        await gets[0]({ tree: full("newest") });
+        expect([text()[1], waits()]).toEqual(["newest", false]);
+      });
+
+      describe("of a form and its file", () => {
+        const upload = () => void client.postUploadMultipart(new FormData());
+
+        it("comes on the page if core made it last", async () => {
+          upload();
+          submit();
+          await posts[1]({ tree: { 1: "form" }, meta: ok("save"), order: 1 });
+          await posts[0]({ tree: { 0: "file", 1: "" }, meta: ok("upload_doc_complete"), order: 2 });
+          expect([text(), gets.length, waits()]).toEqual([["file", ""], 0, false]);
+        });
+
+        it("comes on the page also with an older core, which gives no order", async () => {
+          upload();
+          submit();
+          await posts[1]({ tree: { 1: "form" }, meta: ok("save") });
+          await posts[0]({ tree: { 0: "file", 1: "" }, meta: ok("upload_doc_complete") });
+          expect([text(), gets.length, waits()]).toEqual([["file", ""], 0, false]);
+        });
+
+        it.each([
+          ["changes", { 0: "file" }],
+          ["a full tree", full("file", "file")],
+        ])("with %s, the page shows both in the order of core, without the full page", async (_, tree) => {
+          upload();
+          submit();
+          await posts[1]({ tree: { 1: "form" }, meta: ok("save"), order: 2, title: "form" });
+          await posts[0]({ tree, meta: ok("upload_doc_complete"), order: 1, title: "file" });
+          expect([text(), document.title, gets.length, waits()]).toEqual([["file", "form"], "form", 0, false]);
+          expect(result()).toEqual([[2, "accepted"], [1, "accepted"]]);
+        });
+
+        it("and a second file, also with the errors of the form", async () => {
+          submit();
+          upload();
+          upload();
+          await posts[2]({ tree: { 1: "c" }, meta: ok("c"), order: 3 });
+          await posts[1]({ tree: { 0: "", 1: "b" }, meta: ok("b"), order: 2 });
+          expect(text()).toEqual(["", "c"]);
+          await posts[0]({ tree: { 0: error("too short") }, meta: refused("save", { note: "too short" }), order: 1 });
+          expect([text(), gets.length, waits()]).toEqual([["too short", "c"], 0, false]);
+        });
+
+        it("asks for the full page if the changes do not fit together, or a later action is on the page", async () => {
+          submit();
+          upload();
+          await posts[1]({ tree: { 1: "file" }, meta: ok("file"), order: 2 });
+          await posts[0]({ tree: { 7: "?" }, meta: ok("save"), order: 1 });
+          expect([text(), gets.length, waits()]).toEqual([["", "file"], 1, true]);
+          await gets[0]({ tree: full("newest") });
+          expect([text(), waits()]).toEqual([["", "newest"], false]);
+
+          submit();
+          upload();
+          find("#more").click();
+          await posts[3]({ tree: { 1: "file" }, meta: ok("file"), order: 4 });
+          await posts[4]({ tree: { 1: "more" }, meta: ok("more"), order: 5 });
+          await posts[2]({ tree: { 1: "old" }, meta: ok("save"), order: 3 });
+          expect([text()[1], gets.length, waits()]).toEqual(["more", 2, true]);
+        });
+      });
+
       it("shows its errors from a full tree too", async () => {
         submit();
         find("#more").click();
