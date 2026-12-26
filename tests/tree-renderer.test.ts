@@ -20,31 +20,12 @@
 import "./helpers/frozen-merge";
 import { TreeRenderer } from "../state/tree-renderer";
 import { KeptRenderer } from "./helpers/kept-renderer";
-import { createLogger } from "../utils/logger";
 
 describe("TreeRenderer", () => {
   let renderer: KeptRenderer;
-  let mockConsole: {
-    error: jest.Mock;
-    warn: jest.Mock;
-    info: jest.Mock;
-    debug: jest.Mock;
-    log: jest.Mock;
-  };
 
   beforeEach(() => {
-    mockConsole = {
-      error: jest.fn(),
-      warn: jest.fn(),
-      info: jest.fn(),
-      debug: jest.fn(),
-      log: jest.fn(),
-    };
-    const logger = createLogger({
-      level: "debug",
-      sink: mockConsole as unknown as Console,
-    });
-    renderer = new KeptRenderer(logger);
+    renderer = new KeptRenderer();
   });
 
   describe("applyUpdate - range to non-range transition", () => {
@@ -442,74 +423,13 @@ describe("TreeRenderer", () => {
     });
   });
 
-  describe("applyUpdate - targeted-apply opt-in", () => {
-    const ROW_STATICS = ['<tr data-key="', '"><td>', "</td></tr>"];
-
-    function seedRange(items: any[]) {
-      renderer.applyUpdate({
-        s: ["<table><tbody>", "</tbody></table>"],
-        0: { d: items, s: ROW_STATICS, m: { idKey: "0" } },
-      });
-    }
-
-    it("returns targetedOps and emits placeholder when canApplyTargeted true", () => {
-      seedRange([
-        { _k: "row-0", "0": "row-0", "1": "v0" },
-        { _k: "row-1", "0": "row-1", "1": "v1" },
-      ]);
-      const result = renderer.applyUpdate(
-        { 0: [["r", "row-1"]] as any },
-        { canApplyTargeted: () => ({ ok: true, rule: "y8" }) }
-      );
-      expect(result.targetedOps.length).toBe(1);
-      const op = result.targetedOps[0];
-      expect(op.rangePath).toBe("0");
-      expect(op.ops).toEqual([["r", "row-1"]]);
-      expect(op.statics).toEqual(ROW_STATICS);
-      expect(op.idKey).toBe("0");
-      expect(result.html).toContain(
-        '<tbody><tr data-lvt-targeted-skip="0"></tr></tbody>'
-      );
-      expect(result.html).not.toContain("row-0");
-      expect(result.html).not.toContain("row-1");
-    });
-
-    it("writes the rows when canApplyTargeted says no", () => {
-      seedRange([
-        { _k: "row-0", "0": "row-0", "1": "v0" },
-        { _k: "row-1", "0": "row-1", "1": "v1" },
-      ]);
-      const result = renderer.applyUpdate(
-        { 0: [["r", "row-1"]] as any },
-        { canApplyTargeted: () => ({ ok: false, rule: "y6" }) }
-      );
-      expect(result.targetedOps).toEqual([]);
-      expect(result.html).toContain("row-0");
-      expect(result.html).not.toContain("row-1");
-      expect(result.html).not.toContain("lvt-targeted-skip");
-    });
-
-    it("keeps the tree of the page until keep", () => {
-      seedRange([
-        { _k: "row-0", "0": "row-0", "1": "v0" },
-        { _k: "row-1", "0": "row-1", "1": "v1" },
-      ]);
-      const page = new TreeRenderer(createLogger({ level: "silent" }));
-      page.keep(renderer.getTreeState());
-      const { tree } = page.applyUpdate({ 0: [["r", "row-0"]] as any });
-      expect(page.getTreeState()).toEqual(renderer.getTreeState());
-      page.keep(tree);
-      expect(page.getTreeState()[0].d.map((row: any) => row._k)).toEqual(["row-1"]);
-    });
-
-    it("does not emit targetedOps when no diff-op keys are present", () => {
-      seedRange([{ _k: "row-0", "0": "row-0", "1": "v0" }]);
-      const result = renderer.applyUpdate(
-        { 0: { s: ["", ""], 0: "text" } },
-        { canApplyTargeted: () => ({ ok: true, rule: "y8" }) }
-      );
-      expect(result.targetedOps).toEqual([]);
-      expect(result.html).not.toContain("lvt-targeted-skip");
-    });
+  it("keeps the tree of the page until keep", () => {
+    const page = new TreeRenderer();
+    page.keep({ s: ["<ul>", "</ul>"], 0: { d: [{ 0: "a" }, { 0: "b" }], s: ['<li data-key="', '"></li>'], m: { idKey: "0" } } });
+    const before = page.getTreeState();
+    const { tree } = page.applyUpdate({ 0: [["r", "a"]] as any });
+    expect(page.getTreeState()).toEqual(before);
+    page.keep(tree);
+    expect(page.getTreeState()[0].d).toEqual([{ 0: "b" }]);
   });
 });

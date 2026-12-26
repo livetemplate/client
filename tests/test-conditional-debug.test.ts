@@ -6,13 +6,12 @@
  */
 
 import { KeptRenderer } from './helpers/kept-renderer';
-import { createLogger } from '../utils/logger';
 
 describe('Conditional Rendering Debug Tests', () => {
   let renderer: KeptRenderer;
 
   beforeEach(() => {
-    renderer = new KeptRenderer(createLogger({ level: 'silent' }));
+    renderer = new KeptRenderer();
   });
 
   test('Simple conditional: false -> true transition', () => {
@@ -228,7 +227,7 @@ describe('Conditional Rendering Debug Tests', () => {
       console.log('Contains expected:', result.html.includes(testCase.expectedHTML.replace(/<[^>]*>/g, m => m)));
 
       // A new renderer for next test
-      renderer = new KeptRenderer(createLogger({ level: 'silent' }));
+      renderer = new KeptRenderer();
     });
   });
 });

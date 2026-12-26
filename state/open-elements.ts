@@ -40,7 +40,10 @@ const ENDS_AT = new Map<string, Set<string>>([
   ["tbody", words(TABLE_PARTS)],
   ["thead", words(TABLE_PARTS)],
   ["tfoot", words(TABLE_PARTS)],
-  ["option", words("option optgroup")],
+  ["option", words("option optgroup hr")],
+  ["optgroup", words("optgroup hr")],
+  // Newer parsers end it only at the first two.
+  ["select", words("input select textarea keygen")],
   ["button", words("button")],
   ...HEADINGS.split(" ").map((tag): [string, Set<string>] => [tag, words(HEADINGS)]),
 ]);
@@ -55,11 +58,6 @@ export const OPTIONAL_END = new Map<string, Set<string>>([
   ...["li", "dt", "dd", "td", "th"].map((tag): [string, Set<string>] => [tag, words("p")]),
   ...["tr", "tbody", "thead", "tfoot"].map((tag): [string, Set<string>] => [tag, CELLS]),
 ]);
-
-/** Whether no <p> can be open around this element. A </p> in it then only adds an empty <p>. */
-export function hasNoParagraphAround(tag: string): boolean {
-  return ENDS_P.has(tag) || /^t[rdh]$/.test(tag);
-}
 
 /** These end only the innermost element. */
 const END_INNERMOST = words(`option optgroup ${HEADINGS}`);
@@ -126,13 +124,27 @@ export class OpenElements {
       if (!ENDS_FOREIGN.has(tag)) return selfClosing ? open.length + 1 : open.push(tag);
       open.splice(root);
     }
-    if (tag === "form" && open.includes("form")) return open.length + 1; // the parser leaves it out
-    if (tag === "a" || tag === "nobr") this.endFormatting(tag);
-    for (let i = open.length - 1; i >= 0; i--) {
-      if (ENDS_AT.get(open[i])?.has(tag)) this.endFrom(i);
-      else if (stopsStart(open[i], tag)) break;
-    }
+    // The parser leaves these two out.
+    if (tag === "form" && open.includes("form")) return open.length + 1;
+    if (this.endAt(tag) === "select" && tag === "select") return open.length;
     return isVoidTag(tag) ? open.length + 1 : open.push(tag);
+  }
+
+  /** Ends the elements that this tag ends. Gives the last one of them. */
+  endAt(tag: string): string | undefined {
+    const { open } = this;
+    if (tag === "a" || tag === "nobr") this.endFormatting(tag);
+    let ended: string | undefined;
+    for (let i = open.length - 1; i >= 0; i--) {
+      const el = open[i];
+      if (ENDS_AT.get(el)?.has(tag)) {
+        this.endFrom(i);
+        ended = el;
+      } else if (stopsStart(el, tag)) {
+        break;
+      }
+    }
+    return ended;
   }
 
   /** False if no element here has this end tag. */

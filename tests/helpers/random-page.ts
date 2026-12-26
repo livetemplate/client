@@ -17,7 +17,7 @@ export function random(seed: number): Pick {
 type Site =
   | { kind: "text" }
   | { kind: "if"; id: number; yes: Template; no: Template | null }
-  | { kind: "list"; id: number; tag: string; cls: string; keyed: boolean; space: string; row: Template };
+  | { kind: "list"; id: number; tag: string; cls: string; keyed: boolean; space: string; own: boolean; row: Template };
 
 export interface Template {
   s: string[];
@@ -73,10 +73,17 @@ export class RandomPage {
           yes: this.make(depth - 1, guards, inItem),
           no: pick(3) === 0 ? this.make(depth - 1, guards, inItem) : null,
         });
+      } else if (what === 6 && pick(4) === 0) {
+        add(`<select class="${cls()}">`);
+        const id = this.classes++;
+        if (pick(2)) slot({ kind: "if", id, yes: { s: [`<option class="${cls()}">all</option>`], sites: [] }, no: null });
+        const row: Template = pick(2) ? { s: ["", ""], sites: [{ kind: "text" }] } : { s: ["r"], sites: [] };
+        slot({ kind: "list", id: this.classes++, tag: "option", cls: cls(), keyed: pick(3) > 0, space: pick(2) ? "\n" : "", own: pick(4) === 0, row });
+        add("</select>");
       } else if (what === 6) {
         const tag = ["div", "p", inItem && !this.split ? "section" : "li"][pick(3)];
         slot({
-          kind: "list", id: this.classes++, tag, cls: cls(), keyed: pick(3) > 0, space: pick(2) ? "\n" : "",
+          kind: "list", id: this.classes++, tag, cls: cls(), keyed: pick(3) > 0, space: pick(2) ? "\n" : "", own: pick(4) === 0,
           row: tag === "p" ? { s: ["r"], sites: [] } : this.make(Math.min(depth - 1, 1), guards, inItem || tag === "li"),
         });
       } else {
@@ -122,12 +129,14 @@ export class RandomPage {
     let known = this.statics.get(site.id);
     if (!known) {
       const { tag, cls, keyed, row } = site;
+      const field = tag === "option" ? "" : `<input class="${cls}i">`;
       const head = keyed
-        ? [`${site.space}<${tag} class="${cls}" data-key="`, `" data-r="`, `"><input class="${cls}i">`]
-        : [`${site.space}<${tag} class="${cls}" data-r="`, `"><input class="${cls}i">`];
+        ? [`${site.space}<${tag} class="${cls}" data-key="`, `" data-r="`, `">${field}`]
+        : [`${site.space}<${tag} class="${cls}" data-r="`, `">${field}`];
       const before = head.length - 1;
       const s = [...head.slice(0, before), head[before] + row.s[0], ...row.s.slice(1)];
       s[s.length - 1] += `</${tag}>`;
+      if (site.own) s.push("");
       this.statics.set(site.id, (known = { s, before }));
     }
     const { s, before } = known;
@@ -139,9 +148,17 @@ export class RandomPage {
         const item: any = { _k: key };
         for (let j = 0; j < before; j++) item[j] = key;
         for (const x of Object.keys(row)) if (x !== "s") item[Number(x) + before] = row[x];
+        if (site.own) item[s.length - 2] = this.textAfter(`${at}:${key}/own`);
         return item;
       }),
     };
+  }
+
+  /** Each row can have its own text after its element. */
+  private textAfter(k: string): string {
+    const { data, pick } = this;
+    if (!data.has(k)) data.set(k, ["", ", ", " ", `t${this.values++}`][pick(4)]);
+    return data.get(k);
   }
 
   /** Changes some of the data. */

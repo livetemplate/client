@@ -18,7 +18,7 @@ const MAX_KEPT = 5000;
 const MAX_NODE = 1000;
 const REDACTED = "[data-lvt-redact]";
 
-export type KeptBecause = "focus" | "guard" | "popover" | "datalist" | "page" | "redact";
+export type KeptBecause = "focus" | "guard" | "datalist" | "page" | "redact";
 
 interface Kept {
   path: string;

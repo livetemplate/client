@@ -191,10 +191,10 @@ it("wires a row whose operation stopped after the row was in the page", async ()
   const { client, wrapper, update } = await connected();
   update(list(ROW, { 0: "a", 1: "a" }));
   added();
-  jest.spyOn(client.rangeDomApplier, "setRows").mockImplementationOnce(() => {
+  jest.spyOn(client.memory, "noteRows").mockImplementationOnce(() => {
     throw new Error("boom");
   });
-  expect(update({ 0: [["a", [{ 0: "b", 1: "b" }]]] }).z.map(({ rule }: any) => rule)).toEqual(["z5"]);
+  expect(update({ 0: [["a", [{ 0: "b", 1: "b" }]]] }).z.map(({ rule }: any) => rule)).toEqual(["z7", "z8"]);
   expect(added()).toBe("b");
   expect(wired(wrapper.querySelector("[data-key=b]"))).toBe(true);
 });

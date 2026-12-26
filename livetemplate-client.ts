@@ -40,20 +40,16 @@ import {
 } from "./attribute-registry";
 import { registerBuiltinHandlers } from "./dom/builtin-handlers";
 import { reportUnclaimedAttributes } from "./attribute-census";
+import type { Merged } from "./state/merge";
 import { TreeRenderer } from "./state/tree-renderer";
-import {
-  RangeDomApplier,
-  RANGE_PLACEHOLDER_ATTR,
-} from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
-import { UserFields } from "./dom/field-rule";
 import { PageHooks } from "./state/page-hooks";
-import { NeedsAllRows, PageBefore, PageMemory, patch } from "./state/patch";
-import { render, rowIdsOf, type Rendered } from "./state/render";
+import { NeedsAllRows, PageMemory, patch } from "./state/patch";
+import { render, rowIdsOf } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
@@ -67,7 +63,6 @@ import type {
   LiveTemplateClientOptions,
   ResponseMetadata,
   TreeNode,
-  UpdateResult,
   UpdateRules,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
@@ -175,7 +170,6 @@ interface Passed {
 
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
-  private readonly rangeDomApplier: RangeDomApplier;
   private readonly nodeKeys = new NodeKeys();
   private readonly turns: Turns;
   /** The page does not show the tree: an update waits or failed. */
@@ -191,6 +185,8 @@ export class LiveTemplateClient {
   private stage: "merge" | "render" | "patch" = "merge";
   /** Without it, the next look for lvt-* attributes reads the full page. */
   private changes: Changes | undefined;
+  /** The changes of the update that runs now, for the look after it. */
+  private lookAt: Changes | undefined;
   private readonly focusManager: FocusManager;
   private readonly logger: Logger;
 
@@ -417,14 +413,7 @@ export class LiveTemplateClient {
       },
     ];
 
-    this.treeRenderer = new TreeRenderer(this.logger.child("TreeRenderer"));
-    this.rangeDomApplier = new RangeDomApplier({
-      logger: this.logger.child("RangeDomApplier"),
-      nodeKeys: this.nodeKeys,
-      renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
-      renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      onNodeAdded: (row) => this.changes?.add(row),
-    });
+    this.treeRenderer = new TreeRenderer();
     this.turns = new Turns(this.logger);
     this.focusManager = new FocusManager(this.logger.child("FocusManager"));
 
@@ -952,7 +941,7 @@ export class LiveTemplateClient {
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
     this.forgetChanges();
-    this.changes = new Changes(this.wrapperElement);
+    this.changes = new Changes(this.wrapperElement).watch();
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
@@ -1115,7 +1104,6 @@ export class LiveTemplateClient {
   private resetSessionState(): void {
     this.treeRenderer.reset();
     this.shownAnswers = [];
-    this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
     this.forgetChanges();
     this.observerManager.teardown();
@@ -2186,28 +2174,18 @@ export class LiveTemplateClient {
   /** Merge, Render and Patch. Returns false when the page stays as it is. */
   private changePage(element: Element, update: TreeNode, rules: UpdateRules): boolean {
     this.stage = "merge";
-    this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
     if (this.changes?.element !== element) this.forgetChanges();
     const { record, domBehindState } = this;
-    const result = this.treeRenderer.applyUpdate(update, {
-      rules: record?.merge,
-      onMerged: (tree) => {
-        this.stage = "render";
-        record?.merged(tree);
-      },
-      // An in-place update touches only the rows it names, so it can't show
-      // what an earlier, deferred update changed.
-      canApplyTargeted: (range, path, alone, listsWith) =>
-        domBehindState
-          ? { ok: false, rule: "y2" }
-          : this.rangeDomApplier.canApplyTargeted(element, range, path, alone, listsWith),
-    });
-    rules.y = result.lists;
+    const merged = this.treeRenderer.applyUpdate(update, record?.merge);
+    this.stage = "render";
+    record?.merged(merged.tree);
 
     // The action still completed, so updateDOM uses its reply. Without it, an action
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
-    if (!result.changed && !hasStatics(update) && !domBehindState && !this.isPageBehind()) {
+    const watch = this.changes ?? new Changes(element);
+    const hooks = new PageHooks(this.focusManager, this.changes, watch);
+    if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
       decide(rules, "z1");
       return false;
     }
@@ -2215,135 +2193,61 @@ export class LiveTemplateClient {
     // can ask if the list is open. So the update waits until the next one after the
     // user left the field.
     if (showsSuggestions()) {
-      this.treeRenderer.keep(result.tree);
+      this.treeRenderer.keep(merged.tree);
       this.domBehindState = true;
       this.focusManager.restoreFocusedElement();
       decide(rules, "z2");
       return false;
     }
-
-    try {
-      this.show(element, result, rules);
-    } finally {
-      // Also after an error: the next update must not see these rows.
-      this.rangeDomApplier.endUpdate();
-    }
-    this.rangeDomApplier.pruneEmptied();
-    this.treeRenderer.keep(result.tree);
-    this.shown = { element, tree: result.tree };
+    this.show(element, merged, hooks, watch, rules);
+    this.treeRenderer.keep(merged.tree);
+    this.shown = { element, tree: merged.tree };
     this.domBehindState = false;
     return true;
   }
 
-  private isPageBehind(): boolean {
-    const fields = new UserFields(this.focusManager);
-    return this.memory.isBehind((el) => fields.waits(el));
-  }
-
   /** Render and Patch. */
-  private show(element: Element, result: UpdateResult, rules: UpdateRules): void {
-    const { tree, targetedOps, placeholders } = result;
+  private show(
+    element: Element,
+    { tree, lists }: Merged,
+    hooks: PageHooks,
+    watch: Changes,
+    rules: UpdateRules
+  ): void {
+    const { changes, memory } = this;
     const shown = this.shown?.element === element ? this.shown.tree : undefined;
-    const onlyRows = targetedOps.length > 0;
-    const rendered = onlyRows
-      ? render({ ...tree, ...placeholders }, shown && { ...shown, ...placeholders })
-      : render(tree, shown);
+    const rendered = render(tree, shown, lists);
     const wanted = parsePage(element, rendered.html);
+    rules.y = rendered.rules;
 
     this.stage = "patch";
-    this.changes?.patch();
-    this.nodeKeys.update(rowIdsOf(tree));
+    memory.touch(changes?.takeParents()?.keys());
+    watch.patch();
+    this.nodeKeys.update(rowIdsOf(tree, lists));
     // Before any change, so that a field that moves keeps its caret.
     this.focusManager.rememberFocus();
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
-    const hooks = new PageHooks(this.focusManager, this.changes);
+    this.lookAt = changes;
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
-    try {
-      if (!onlyRows) {
-        decide(rules, "z3");
-        return this.compare(element, rendered, wanted, hooks, tree, rules);
-      }
-      // What is beside the rows is paired by its order, so it must have the same elements as before.
-      const canPair = shown !== undefined && rendered.marks + rendered.lists.length === 0;
-      const { done, now } = this.changeRows(element, wanted, canPair, result, shown, hooks, rules);
-      if (done) return;
-      const again = render(tree, now);
-      this.compare(element, again, parsePage(element, again.html), hooks, tree, rules);
-    } finally {
-      emptyMovedFiles(); // also after an error, because the page can have a part of the update
-    }
-  }
-
-  /** Patch for the full page. */
-  private compare(
-    element: Element,
-    rendered: Rendered,
-    wanted: Element,
-    hooks: PageHooks,
-    tree: TreeNode,
-    rules: UpdateRules
-  ): void {
-    const { memory } = this;
+    decide(rules, shown ? "z7" : "z3");
     try {
       patch(element, wanted, hooks, memory, rendered);
     } catch (err) {
       // Patch throws NeedsAllRows before the first change.
       if (!(err instanceof NeedsAllRows)) {
         this.logger.error("A change of the page failed; comparing the full page:", err);
-        this.forgetChanges(); // it can stop before it notes an element
+        this.lookAt = undefined; // it can stop before it notes an element
       }
       decideAgain(rules, String(err));
       const full = render(tree);
       patch(element, parsePage(element, full.html), hooks, memory, full);
+    } finally {
+      memory.touchedInUpdate(watch.patched());
+      if (this.lookAt !== watch) watch.stop();
+      // A script can change the page from here on, for example when a field gets the focus back.
+      this.changes = new Changes(element).watch();
+      emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
-  }
-
-  /**
-   * Changes only the rows that the message names, and what is beside the lists. When
-   * that is not possible, the page has to be compared with the new tree, which has the
-   * final state. `now` is then the tree that the page shows.
-   */
-  private changeRows(
-    element: Element,
-    wanted: Element,
-    canPair: boolean,
-    { tree, targetedOps }: UpdateResult,
-    shown: TreeNode | undefined,
-    hooks: PageHooks,
-    rules: UpdateRules
-  ): { done: boolean; now?: TreeNode } {
-    const { rangeDomApplier, memory } = this;
-    const page = new PageBefore(element, hooks, memory);
-    const placeholders = new Map<string, Element>();
-    wanted
-      .querySelectorAll(`[${RANGE_PLACEHOLDER_ATTR}]`)
-      .forEach((el) => placeholders.set(el.getAttribute(RANGE_PLACEHOLDER_ATTR)!, el));
-    if (!targetedOps.every(({ rangePath }) => placeholders.has(rangePath))) {
-      this.forgetChanges();
-      decide(rules, "z4");
-      return { done: false, now: shown };
-    }
-    if (!targetedOps.every((op) => rangeDomApplier.apply(op, placeholders.get(op.rangePath), page))) {
-      this.forgetChanges(); // an operation can stop before it notes its row
-      this.logger.warn("[updateDOM] a change of a row is not possible; comparing the full page");
-      decide(rules, "z5");
-      return { done: false, now: shown };
-    }
-    const now = shown && { ...shown };
-    if (now) for (const { rangePath } of targetedOps) now[rangePath] = tree[rangePath];
-    const changeBeside = canPair ? rangeDomApplier.planMorph(element, wanted, placeholders, page) : undefined;
-    decide(rules, changeBeside ? "z7" : "z6");
-    if (!changeBeside) return { done: false, now };
-    try {
-      changeBeside();
-    } catch (err) {
-      this.logger.warn("[updateDOM] a change beside the rows failed; comparing the full page", err);
-      this.forgetChanges(); // it can stop before it notes an element
-      memory.broke(element);
-      decideAgain(rules, String(err));
-      return { done: false, now };
-    }
-    return { done: true };
   }
 
   /** What the page needs after its elements changed. */
@@ -2378,11 +2282,10 @@ export class LiveTemplateClient {
     // handlers only attach listeners, and find nothing new on a page with the
     // same elements, so they are skipped unless an element was added or got a
     // new lvt-* attribute.
-    const { changes } = this;
-    // Both note what a handler adds: this look for the handlers after it, and the
-    // next look for all.
+    const changes = this.lookAt;
+    // It notes what a handler adds for the handlers after it, and `this.changes` for the
+    // next look.
     changes?.watch();
-    this.changes = new Changes(element);
     const domChanged = changes?.any ?? true;
     const roots = {
       scanRoot: element,
@@ -2413,7 +2316,8 @@ export class LiveTemplateClient {
   /** The next look for lvt-* attributes reads the full page. */
   private forgetChanges(): void {
     this.changes?.stop();
-    this.changes = undefined;
+    this.lookAt?.stop();
+    this.changes = this.lookAt = undefined;
   }
 
   /**

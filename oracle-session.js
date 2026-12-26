@@ -8,9 +8,9 @@
  * `page` is what the page holds after the message, and `html` is what the
  * client rebuilds from its tree. `want` comes back from the same parser, so
  * that the three can be compared as text, each with sorted attributes and with
- * what each field shows. `inPlace` is the number of lists that changed only
- * their rows, or -1 when the client began with the rows and then compared the
- * whole page.
+ * what each field shows. `inPlace` is the number of lists of which Render wrote
+ * only the rows that changed, or -1 when the client then compared the page with
+ * all rows.
  *
  * The HTML can be a full page. Then the three begin with the title and the tags
  * <html> and <body>. All sessions have one document, so only one full page can be
@@ -156,7 +156,7 @@ function apply({ client, wrapper }, message, want) {
   let rules = { y: [], z: [] };
   wrapper.addEventListener("lvt:updated", (e) => (rules = e.detail.rules), { once: true });
   client.receive(JSON.stringify(message));
-  const lists = rules.y.filter(({ rule }) => rule === "y8").length;
+  const lists = rules.y.filter(({ rule }) => rule === "y3").length;
   const onlyRows = rules.z.length === 1 && rules.z[0].rule === "z7";
   const doc = fullPage(want);
   const head = doc ? outside(doc) : "";

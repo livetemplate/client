@@ -15,7 +15,7 @@ const random = (n: number): number => {
   return seed % n;
 };
 
-const CLOSED = "select, text, template, noscript";
+const CLOSED = "text, template, noscript";
 
 /** What the parser makes of a comment that comes after the HTML. */
 const takesComment = (html: string): boolean => {
@@ -33,13 +33,13 @@ describe("a place in HTML", () => {
     "<a title=a\"b>", '<a b"c>', '<a ="x">', "<a b = 'x>y' >", "<!-- x -->", "<!-->", "<!--->", "<!--x--!>",
     "<!--a--b-->", "<!doctype html>", "<?xml ?>", "</ x>", "</>", "<textarea><b></textarea>", "<TITLE><b></title >",
     "<script>if (a</script/2) '<b>'</script>", "<script><!-- <script> </script> --></script>",
-    "<script><!-- </script>", "<script><!--><script></script>", "<select><option>a</select>", "<svg><path/>",
+    "<script><!-- </script>", "<script><!--><script></script>", "<select><option>a</select>", "<select>", "<select><option>", "<svg><path/>",
     "<svg><text>a</text>", "<template><p></template>", "<style>a>b{}</style>", "<pre>",
   ];
   const notContent = [
     "<", "<p", "<p ", "</p", "<!", "<!-", "<!--", "<!---", "<!--!>", "<a title", "<a title=", '<a title="', '<a title=">', "<a title=x",
     '<a title="x"', "<br/", "<!-- x", "<!-- x -", "<!-- x --", "<!doctype", "<?xml", "<textarea>", "<title>a", "<style>", "<script>",
-    "<script></scr", "<script></script", "<script></scripts>", "<script><!--<script></script>", "<select>", "<select><option>",
+    "<script></scr", "<script></script", "<script></scripts>", "<script><!--<script></script>", 
     "<svg><text>", "<template>", "<template><template></template>", "<noscript>", "<noscript><p>", "<plaintext></plaintext>",
   ];
   it.each(content)("is content after %s", (html) => {
@@ -121,7 +121,8 @@ describe("the elements around a place", () => {
     ["<b><p></b>", "p"], ["<span><div></span>", "span,div"], ["<button><p></button>", ""], ["<svg><path/>", "svg"], ["<svg><g>", "svg,g"], ["<svg><p>", "p"], ["<div><svg></div>", ""],
     ["<svg><input>", "svg,input"], ["<svg><g><a></g>", "svg"], ["<svg><desc><p>a<p>", "svg,desc,p"], ["<svg></svg><p>", "p"],
     ["<svg><style><g>", "svg,style,g"], ["<svg><title><b>", "svg,title,b"], ["<svg><title>x</title>", "svg"], ["<svg><textarea><li>", "li"],
-    ["<div/>", "div"], ["<div></ul>", "div"], ["<ul></li>", "ul"], ["<li><ul></li>", "li,ul"], ["<h1><h2>", "h2"],
+    ["<select><option>a<option>", "select,option"], ["<select><option><input>", ""], ["<select><optgroup><option><optgroup>", "select,optgroup"], ["<select><option><select>", ""],
+    ["<p>a<xmp></xmp>", ""], ["<div/>", "div"], ["<div></ul>", "div"], ["<ul></li>", "ul"], ["<li><ul></li>", "li,ul"], ["<h1><h2>", "h2"],
   ])("after %s", (html, names) => {
     expect(around(html).join()).toBe(names);
     expect(after(html).open.join()).toBe(names);

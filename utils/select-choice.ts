@@ -1,3 +1,5 @@
+import { nameOf } from "./read-node";
+
 /**
  * Run `update` on a select and keep its choice.
  *
@@ -20,14 +22,14 @@ export function keepChoice<T>(
   const byServer = chosen !== undefined && isMarked(chosen);
   const result = update();
   if (select.multiple) {
-    for (const option of optionsOf(select)) option.selected = isMarked(option);
+    chooseAsNew(select);
     return result;
   }
 
   const options = optionsOf(select);
   const added = options.filter((option) => isMarked(option) && !marked.has(option.value));
   const same = byServer ? [] : options.filter((option) => option.value === value);
-  const pick = added.pop() ?? (same.includes(chosen) ? chosen : same[0]) ?? firstChoice(options);
+  const pick = added.pop() ?? (same.includes(chosen) ? chosen : same[0]) ?? firstChoice(select);
   if (pick) pick.selected = true;
   return result;
 }
@@ -36,16 +38,27 @@ const optionsOf = (select: HTMLSelectElement): HTMLOptionElement[] => Array.from
 const isMarked = (option: HTMLOptionElement): boolean => option.hasAttribute("selected");
 
 /** The option that the browser chooses in a new select. */
-const firstChoice = (options: HTMLOptionElement[]): HTMLOptionElement | undefined =>
-  options.filter(isMarked).pop() ?? options.find((option) => !option.disabled);
+function firstChoice(select: HTMLSelectElement): HTMLOptionElement | undefined {
+  const options = optionsOf(select);
+  // A list of more than one line shows no choice at first.
+  return options.filter(isMarked).pop() ?? (select.size > 1 ? undefined : options.find((option) => !option.disabled));
+}
+
+/** A select whose options came one after the other chooses as if it came from the parser. */
+export function chooseAsNew(el: Element): void {
+  if (nameOf(el) !== "SELECT") return;
+  const select = el as HTMLSelectElement;
+  const first = firstChoice(select);
+  if (first && !select.multiple) first.selected = true;
+  else for (const option of optionsOf(select)) option.selected = isMarked(option);
+}
 
 /** With more than one choice, an option that the update changed shows what the server says. */
 function keepChoices<T>(select: HTMLSelectElement, update: () => T): T {
   const before = new Map(Array.from(select.options, (option) => [option, option.outerHTML]));
   const result = update();
   if (!select.multiple) {
-    const pick = firstChoice(optionsOf(select));
-    if (pick) pick.selected = true;
+    chooseAsNew(select);
     return result;
   }
   for (const option of optionsOf(select)) {

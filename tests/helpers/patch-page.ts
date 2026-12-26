@@ -1,3 +1,4 @@
+import { Changes } from "../../state/changes";
 import { merge, type Merged } from "../../state/merge";
 import { NeedsAllRows, PageMemory, patch, type PatchHooks } from "../../state/patch";
 import { fullHTML, render, rowIdsOf, type Rendered } from "../../state/render";
@@ -27,6 +28,7 @@ export function plainHooks(): PatchHooks {
     owned: () => [],
     before: () => {},
     added: () => {},
+    many: () => {},
     fields: {
       update: (_live, _to, write) => {
         write();
@@ -46,6 +48,8 @@ export class PatchPage {
   /** Of the last update. */
   rendered!: Rendered;
   lists: Merged["lists"] = new Map();
+  /** Sees what a test changes between two updates, and during one. */
+  private changes: Changes | undefined;
   /** How many updates needed all rows. */
   again = 0;
 
@@ -83,7 +87,17 @@ export class PatchPage {
   private patch(rendered: Rendered): void {
     this.rendered = rendered;
     this.keys.update(rowIdsOf(this.tree));
-    patch(this.root, parse(rendered.html, this.root.localName), this.hooks, this.memory, rendered);
+    const changes = this.changes ?? new Changes(this.root);
+    this.memory.touch(this.changes?.takeParents()?.keys());
+    changes.patch();
+    this.hooks.many = () => changes.many();
+    try {
+      patch(this.root, parse(rendered.html, this.root.localName), this.hooks, this.memory, rendered);
+    } finally {
+      this.memory.touchedInUpdate(changes.patched());
+      changes.stop();
+      this.changes = new Changes(this.root).watch();
+    }
   }
 
   /** The page that the tree says. */

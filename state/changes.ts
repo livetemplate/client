@@ -11,29 +11,53 @@ export class Changes {
   readonly named = new Set<Element>();
   /** The new elements, without those inside another new one. */
   private readonly roots = new Set<Element>();
+  /** How often the children of each element changed. Undefined if it did not watch all the time. */
+  private parents: Map<Node, number> | undefined;
+  private isPatch = false;
   private readonly observer = new MutationObserver((records) => this.note(records));
 
-  constructor(readonly element: Element) {
-    this.watch();
-  }
+  constructor(readonly element: Element) {}
 
   /** Notes each element that comes into the page. */
-  watch(): void {
+  watch(): this {
+    this.parents ??= new Map();
     this.observer.observe(this.element, { childList: true, subtree: true });
+    return this;
+  }
+
+  /** How often the children of each element changed since the last call. Undefined if any can have changed. */
+  takeParents(): Map<Node, number> | undefined {
+    this.note(this.observer.takeRecords());
+    const { parents } = this;
+    this.parents = undefined;
+    return parents;
   }
 
   /**
-   * A patch comes, and it calls add itself: with the observer, a sort of 10,000 rows
-   * takes 100 ms longer. The observer stays if a script added an element, because the
-   * patch can move a field out of it.
+   * A patch comes, and it calls add itself. If a script added an element, all changes
+   * are noted, because the patch can move a field out of it.
    */
   patch(): void {
-    this.note(this.observer.takeRecords());
-    if (this.roots.size === 0) this.stop();
+    this.isPatch = this.roots.size === 0;
+    this.parents = new Map();
+    this.watch();
+  }
+
+  /** A patch makes many changes: with the observer, a sort of 10,000 rows takes 100 ms longer. */
+  many(): void {
+    if (this.isPatch) this.stop();
+  }
+
+  /** The same for the time of the patch: its own changes, and those of scripts during it. */
+  patched(): Map<Node, number> | undefined {
+    const parents = this.takeParents();
+    this.isPatch = false;
+    return parents;
   }
 
   stop(): void {
     this.observer.disconnect();
+    this.parents = undefined;
   }
 
   /** Looks at an element and those inside it, as if it is new. */
@@ -81,7 +105,9 @@ export class Changes {
   }
 
   private note(records: MutationRecord[]): void {
-    for (const { addedNodes, removedNodes } of records) {
+    for (const { target, addedNodes, removedNodes } of records) {
+      this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
+      if (this.isPatch) continue;
       removedNodes.forEach((n) => this.roots.delete(n as Element));
       addedNodes.forEach((n) => {
         if (isElement(n)) this.add(n);

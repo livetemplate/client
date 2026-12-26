@@ -1,12 +1,12 @@
-import type { TreeNode } from "../types";
+import type { RuleDecision, TreeNode } from "../types";
 import { decodeKey } from "../utils/decode-key";
 import { keyAttribute, type KeyAttribute } from "../utils/node-key";
 import {
-  afterElement, CONTENT, dropsLineBreak, forgetPieces, isOnlyText, pieceOf, scan, scanStatic, type Context,
+  afterElement, CONTENT, dropsLineBreak, forgetPieces, isOnlyText, pieceOf, scan, scanStatic, TEXT, type Context,
 } from "./html-scanner";
 import { emptyList, emptyRow, mark, numberRow } from "./marks";
 import { isList, rowKey, type Merged } from "./merge";
-import { rowForm, rowsAreElements } from "./row-element";
+import { rowForm, rowsAreElements, type RowForm } from "./row-element";
 
 /** A list of which Patch must know the rows, old and new. */
 export interface RowPlan {
@@ -17,16 +17,25 @@ export interface RowPlan {
   from: number[];
   /** The attribute with the key. Undefined if the key is made from the content. */
   key: KeyAttribute | undefined;
+  form: RowForm;
+}
+
+export interface SlotBefore {
+  readonly html: string;
+  /** How many elements are at the top of it, if the HTML shows that. */
+  elements: number | undefined;
 }
 
 export interface Rendered {
   html: string;
   /** The old HTML of each marked slot, by the number in its mark. */
-  slots: string[];
+  slots: SlotBefore[];
   /** By the number in the rows and in the empty rows. */
   lists: RowPlan[];
   /** The number of marks and empty rows in `html`. */
   marks: number;
+  /** For each list that operations changed: which of its rows are in `html`. */
+  rules: RuleDecision[];
 }
 
 /**
@@ -44,7 +53,7 @@ export function render(tree: TreeNode, old?: TreeNode, changes?: Merged["lists"]
   const html = old ? writer.part(tree, old, false) : fullHTML(tree);
   // It looks at the rows of each list, so the first update of the page does not have to.
   if (!old) placeAfter(CONTENT, tree);
-  return { html, slots, lists, marks: writer.marks };
+  return { html, slots, lists, marks: writer.marks, rules: old ? writer.rules() : [] };
 }
 
 /** The HTML without marks, for a record or a listener. */
@@ -67,6 +76,14 @@ export function rowHTML(row: any, statics: string[], start = statics[0] ?? ""): 
   return html;
 }
 
+/** The HTML before and after the element of a row. */
+export function textsAround(row: any, statics: string[], form: RowForm): { lead: string; end: string } {
+  if (!form.varies) return form;
+  const html = rowHTML(row, statics);
+  const last = scan(form.around, html).tokens.filter(({ tag }) => tag !== TEXT).pop();
+  return { lead: html.slice(0, html.indexOf("<")), end: html.slice(html.length - (last?.left ?? 0)) };
+}
+
 function isPart(value: any): value is TreeNode {
   return value !== null && typeof value === "object" && Array.isArray(value.s);
 }
@@ -76,7 +93,7 @@ function sameTexts(a: string[], b: string[]): boolean {
 }
 
 class Writer {
-  readonly slots: string[] = [];
+  readonly slots: SlotBefore[] = [];
   readonly lists: RowPlan[] = [];
   marks = 0;
 
@@ -84,7 +101,21 @@ class Writer {
   private now = CONTENT;
   private then = CONTENT;
 
+  /** The lists of which only the rows that changed are written. */
+  private readonly short = new Set<TreeNode>();
+
   constructor(private readonly changes?: Merged["lists"]) {}
+
+  /** By the list y of core's inspect/stages.json. */
+  rules(): RuleDecision[] {
+    const planned = new Set(this.lists.map(({ now }) => now));
+    return Array.from(this.changes ?? [], ([list, { at }]) => ({
+      rule: !planned.has(list) ? "y1" : this.short.has(list) ? "y3" : "y2",
+      at,
+      applied: true,
+      because: "",
+    }));
+  }
 
   /** `inText`: the template has a text beside the slot. */
   part(value: any, old: any, inText: boolean): string {
@@ -104,8 +135,12 @@ class Writer {
     this.then = value === old && start === then ? this.now : placeAfter(then, old);
     if (value === old || !isContent || !this.now.inContent || !this.then.inContent) return html;
     if (dropsLineBreak(start) && (html === "" || html.startsWith("\n"))) return html;
+    // A mark is quicker than a look at all the rows of two lists.
+    if (isList(value) && isList(old)) return this.mark(html, { get html() { return fullHTML(old); }, elements: undefined });
     const before = fullHTML(old);
-    return html === before || sameElements(start, html, then, before, inText) ? html : this.mark(html, before);
+    if (html === before || sameElements(start, html, then, before, inText)) return html;
+    const elements = before.includes("<") ? pieceOf(then, before).elements : 0;
+    return this.mark(html, { html: before, elements });
   }
 
   private slotsOf(node: any, old: any, statics: string[], start = statics[0] ?? ""): string {
@@ -127,7 +162,7 @@ class Writer {
     this.then = now === then ? this.now : scan(then, statics[i]).end;
   }
 
-  private mark(html: string, before: string): string {
+  private mark(html: string, before: SlotBefore): string {
     this.marks++;
     return mark(this.slots.push(before) - 1, html);
   }
@@ -147,9 +182,10 @@ class Writer {
     const from = this.placesOf(list, before, form.tag === oldForm.tag ? old : undefined);
     if (!rowsAreElements(list, form, old, from)) return undefined;
 
-    const number = this.lists.push({ old, now: list, from, key: keyAttribute(statics) }) - 1;
+    const number = this.lists.push({ old, now: list, from, key: keyAttribute(statics), form }) - 1;
     if (rows.length === 0) {
       this.marks++;
+      this.short.add(list);
       return emptyList(number);
     }
     const sameStatics = before.length > 0 && sameTexts(list.s!, old!.s!);
@@ -157,6 +193,7 @@ class Writer {
     const then = afterElement(this.then);
     // In other elements than before, the parser can make something else of the same row.
     const leavesOut = this.changes && sameStatics && now === then;
+    if (leavesOut) this.short.add(list);
     // The text after the list is in a last row without an end tag.
     const [last, lastBefore] = form.open ? [rows.length - 1, before.length - 1] : [-1, -1];
     const stays = (i: number): boolean =>
@@ -168,7 +205,9 @@ class Writer {
       if (leavesOut) while (i < rows.length && stays(i)) i++;
       if (i > kept) {
         this.marks++;
-        html += form.lead + emptyRow(`<${form.tag}`, number, kept, i - kept) + form.end;
+        const { lead } = textsAround(rows[kept], statics, form);
+        const { end } = textsAround(rows[i - 1], statics, form);
+        html += lead + emptyRow(`<${form.tag}`, number, kept, i - kept) + end;
       }
       // What comes before this row is in the row before it, if that one is open.
       let start = form.open && i > kept ? statics[0].slice(form.lead.length) : statics[0];
@@ -176,12 +215,13 @@ class Writer {
       let end = i;
       while (end < rows.length && !(leavesOut && stays(end))) end++;
       for (; i < end; i++) {
-        if (i === first) start = numberRow(start, number, i, end - i);
-        else start = i === end - 1 ? numberRow(statics[0], number, i, 0) : statics[0];
         const row = rows[i];
         const was = sameStatics && from[i] >= 0 ? before[from[i]] : undefined;
-        html += was ? this.slotsOf(row, was, statics, start) : rowHTML(row, statics, start);
+        const text = was ? this.slotsOf(row, was, statics, start) : rowHTML(row, statics, start);
+        if (i === first) html += numberRow(text, number, i, end - i);
+        else html += i === end - 1 ? numberRow(text, number, i, 0) : text;
         [this.now, this.then] = [now, then];
+        start = statics[0];
       }
     }
     [this.now, this.then] = [now, then];
@@ -268,33 +308,50 @@ function placeAfterParts(place: Context, values: any, statics: string[]): Contex
   return place;
 }
 
-/** The ids of the rows of each list whose key is `id`. */
-export function rowIdsOf(tree: TreeNode): Set<string> {
+/** The nodes that have no list with keys in `id`. */
+const withoutIds = new WeakSet<object>();
+
+/** The ids of the rows of each list whose key is `id`. `lists` is what Merge changed. */
+export function rowIdsOf(tree: TreeNode, lists?: Merged["lists"]): Set<string> {
   const ids = new Set<string>();
-  noteRowIds(tree, ids);
+  noteRowIds(tree, ids, lists);
   return ids;
 }
 
-function noteRowIds(node: any, ids: Set<string>): void {
-  if (!isPart(node)) return;
+/** True if there is a list with keys in `id`. */
+function noteRowIds(node: any, ids: Set<string>, lists: Merged["lists"] | undefined): boolean {
+  if (!isPart(node) || withoutIds.has(node)) return false;
+  const found = Array.isArray(node.d) ? noteRows(node, ids, lists) : noteSlots(node, node.s!.length, ids, lists);
+  if (!found) withoutIds.add(node);
+  return found;
+}
+
+function noteRows(node: TreeNode, ids: Set<string>, lists: Merged["lists"] | undefined): boolean {
   const statics = node.s!;
-  if (!Array.isArray(node.d)) return noteSlots(node, statics.length, ids);
+  const change = lists?.get(node);
+  const seen = change && withoutIds.has(change.old) && change.old.s === statics ? change : undefined;
   const idKey = node.m?.idKey;
   const attribute = keyAttribute(statics);
   const maybe = attribute ? attribute === "id" : idKey === "_k";
-  for (const row of node.d) {
+  let found = false;
+  node.d.forEach((row: any, i: number) => {
+    if (seen && row === seen.old.d[seen.from[i]]) return;
     if (maybe && (attribute || keyAttributeInside(row, statics) === "id")) {
       const key = rowKey(row, idKey);
       if (key) ids.add(decodeKey(key));
+      found = true;
     }
-    noteSlots(row, statics.length, ids);
-  }
+    if (noteSlots(row, statics.length, ids, lists)) found = true;
+  });
+  return found;
 }
 
-function noteSlots(values: any, count: number, ids: Set<string>): void {
+function noteSlots(values: any, count: number, ids: Set<string>, lists: Merged["lists"] | undefined): boolean {
+  let found = false;
   for (let i = 0; i < count - 1; i++) {
-    if (typeof values[i] === "object") noteRowIds(values[i], ids);
+    if (typeof values[i] === "object" && noteRowIds(values[i], ids, lists)) found = true;
   }
+  return found;
 }
 
 /**

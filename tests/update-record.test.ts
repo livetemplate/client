@@ -33,68 +33,51 @@ const said = ({ y, z }: UpdateRules) =>
 
 describe("updateDOM returns the rules that decided", () => {
   const cases: Record<string, { first: any; page?: (w: HTMLElement) => void; update: any; want: string }> = {
-    "the first tree": { first: { s: ["<p>", "</p>"], 0: "a" }, update: { 0: "b" }, want: "z3@Page" },
+    "another value": { first: { s: ["<p>", "</p>"], 0: "a" }, update: { 0: "b" }, want: "z7@Page" },
     "nothing changed": { first: { s: ["<p>", "</p>"], 0: "a" }, update: { 0: "a" }, want: "z1@Page" },
-    "only a row": { first: ul(listOf("a", "b")), update: change("a"), want: "y8@0 z7@Page" },
+    "only a row": { first: ul(listOf("a", "b")), update: change("a"), want: "y3@0 z7@Page" },
     "a list in a part of the page": {
       first: { s: ["<div>", "</div>"], 0: ul(listOf("a", "b")) },
       update: { 0: change("a") },
-      want: "y1@0.0 z3@Page",
+      want: "y3@0.0 z7@Page",
     },
-    "a row that starts with text": {
-      first: ul({ s: ['x<li data-key="', '">', "</li>"], d: rowsOf("a"), m: { idKey: "0" } }),
+    "rows of two elements": {
+      first: ul({ s: ['<li data-key="', '">', "</li><hr>"], d: rowsOf("a"), m: { idKey: "0" } }),
       update: change("a"),
-      want: "y3@0 z3@Page",
+      want: "y1@0 z7@Page",
     },
     "a row without a key": {
       first: ul({ s: ["<li>", "", "</li>"], d: rowsOf("a").map((r) => ({ ...r, _k: "a" })), m: { idKey: "_k" } }),
       update: change("a"),
-      want: "y4@0 z3@Page",
+      want: "y3@0 z7@Page",
     },
-    "two keys that are one on the page": { first: ul(listOf("a&amp;b", "a&b")), update: change("a&b"), want: "y9@0 z3@Page" },
+    "two keys that are one on the page": { first: ul(listOf("a&amp;b", "a&b")), update: change("a&b"), want: "y3@0 z7@Page" },
     "a row with a list": {
       first: ul({ s: LI, d: [{ 0: "a", 1: { s: ["<b>", "</b>"], d: [{ 0: "x" }] } }], m: { idKey: "0" } }),
       update: { 0: [["u", "a", { 1: { s: ["<b>", "</b>"], d: [{ 0: "y" }] } }]] },
-      want: "y5@0 z3@Page",
+      want: "y3@0 z7@Page",
     },
     "rows that are not on the page for certain": {
       first: ul(listOf("a", "b")),
       page: (w) => w.querySelector("ul")!.append("text"),
       update: change("a"),
-      want: "y6@0 z3@Page",
+      want: "y3@0 z7@Page",
     },
     "a part that the app protects": {
       first: ul(listOf("a", "b")),
       page: (w) => w.querySelector("ul")!.setAttribute("lvt-ignore", ""),
       update: change("a"),
-      want: "y7@0 z3@Page",
+      want: "y3@0 z7@Page",
     },
-    "a placeholder that the browser drops": {
-      first: { s: ["<select>", "</select>"], 0: { ...listOf("a", "b"), s: ['<div data-key="', '">', "</div>"] } },
-      page: (w) => {
-        w.innerHTML = `<select></select>`;
-        w.firstElementChild!.innerHTML = "";
-        for (const key of ["a", "b"]) {
-          const div = document.createElement("div");
-          div.setAttribute("data-key", key);
-          div.append(`text ${key}`);
-          w.firstElementChild!.append(div);
-        }
-      },
-      update: change("a"),
-      want: "y8@0 z4@Page",
+    "rows in another element than before": {
+      first: { s: ["<main><", "><p>x</p>", "</main>"], 0: "div", 1: listOf("a", "b") },
+      update: { 0: "table", 1: [["u", "a", { 1: "new" }]] },
+      want: "y1@1 z7@Page",
     },
-    "an operation that the page cannot do": {
-      first: ul(listOf("a", "b")),
-      page: () => jest.spyOn((client as any).rangeDomApplier, "apply").mockReturnValueOnce(false),
-      update: change("a"),
-      want: "y8@0 z5@Page",
-    },
-    "an element around the rows that is another one": {
-      first: { s: ["<", "><ul>", "</ul></div>"], 0: "div", 1: listOf("a", "b") },
-      page: (w) => (w.innerHTML = `<section><ul>${w.querySelector("ul")!.innerHTML}</ul></section>`),
-      update: { 1: [["u", "a", { 1: "new" }]] },
-      want: "y8@1 z6@Page",
+    "rows with other HTML": {
+      first: ul(listOf("a")),
+      update: { 0: [["r", "a"], ["a", rowsOf("b"), ['<li class="n" data-key="', '">', "</li>"]]] },
+      want: "y2@0 z7@Page",
     },
   };
   it.each(Object.entries(cases))("%s", (_name, { first, page, update, want }) => {
@@ -104,6 +87,10 @@ describe("updateDOM returns the rules that decided", () => {
     expect(said(rules)).toBe(want);
   });
 
+  it("the first tree", () => {
+    expect(said(client.updateDOM(wrapper, ul(listOf("a"))))).toBe("z3@Page");
+  });
+
   it("the page is behind, because the focus is in a field with suggestions", () => {
     const first = { s: [`<input list="l"><datalist id="l"><option>x</option></datalist><ul>`, "</ul>"], 0: listOf("a", "b") };
     client.updateDOM(wrapper, first);
@@ -111,11 +98,11 @@ describe("updateDOM returns the rules that decided", () => {
     Object.defineProperty(input, "list", { value: wrapper.querySelector("datalist") }); // jsdom has no list
     (globalThis as any).HTMLDataListElement ??= input.list!.constructor;
     input.focus();
-    expect(said(client.updateDOM(wrapper, change("a")))).toBe("y8@0 z2@Page");
+    expect(said(client.updateDOM(wrapper, change("a")))).toBe("z2@Page");
     expect(said(client.updateDOM(wrapper, {}))).toBe("z2@Page"); // it still waits
-    expect(said(client.updateDOM(wrapper, change("b")))).toBe("y2@0 z2@Page");
+    expect(said(client.updateDOM(wrapper, change("b")))).toBe("z2@Page");
     input.blur();
-    expect(said(client.updateDOM(wrapper, {}))).toBe("z3@Page");
+    expect(said(client.updateDOM(wrapper, {}))).toBe("z7@Page");
     expect(wrapper.querySelectorAll("li")[1].textContent).toBe("new");
   });
 
@@ -126,14 +113,11 @@ describe("updateDOM returns the rules that decided", () => {
       1: { s: ["<i data-key=\"k\">", "</i>"], 0: "1" },
     };
     client.updateDOM(wrapper, first);
-    const { rangeDomApplier } = client;
-    const planMorph = rangeDomApplier.planMorph;
-    rangeDomApplier.planMorph = () => () => {
-      throw new Error("morphdom lost its place");
-    };
+    jest.spyOn(client.memory, "noteRows").mockImplementationOnce(() => {
+      throw new Error("lost its place");
+    });
     const rules = client.updateDOM(wrapper, change("a"));
-    rangeDomApplier.planMorph = planMorph;
-    expect(said(rules)).toBe("y8@0 z7@Page no z8@Page");
+    expect(said(rules)).toBe("y3@0 z7@Page no z8@Page");
     expect(rules.z[0].because).not.toBe("");
     expect(wrapper.textContent).toContain("new");
   });
@@ -147,10 +131,21 @@ const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
   const lists = stages.find((s: any) => s.ID === "patch").Lists;
   const ids = lists.filter((l: any) => "yz".includes(l.ID)).flatMap((l: any) => l.Rules.map((r: any) => r.ID));
   // Each file that decides names its rules as "y1" or "z1".
-  const source = ["livetemplate-client.ts", "state/tree-renderer.ts", "state/range-dom-applier.ts"]
+  const source = ["livetemplate-client.ts", "state/render.ts"]
     .map((f) => readFileSync(join(__dirname, "..", f), "utf8"))
     .join();
   expect([...new Set(source.match(/(?<=")[yz]\d+(?=")/g))].sort()).toEqual(ids.sort());
+});
+
+(fixtures ? it : it.skip)("the code of each rule of the client is there", () => {
+  const code: { File: string; Func: string }[] = [];
+  const read = (file: string) => readFileSync(join(__dirname, "..", file), "utf8");
+  JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"), (_key, value) => {
+    if (value?.File?.endsWith(".ts")) code.push(value);
+    return value;
+  });
+  expect(code.length).toBeGreaterThan(20);
+  expect(code.filter(({ File, Func }) => !new RegExp(`\\b${Func}\\b`).test(read(File)))).toEqual([]);
 });
 
 describe("with a number, the client sends back what it did", () => {
@@ -185,10 +180,10 @@ describe("with a number, the client sends back what it did", () => {
     expect(html).toBe(wrapper.innerHTML);
     expect(html).toBe(`<ul><li data-key="2">new</li></ul>`);
     expect(patch).toEqual([
-      { type: "childList", target: "ul", added: [], removed: [`<li data-key="1">text 1</li>`] },
       { type: "characterData", target: "li[data-key=2]", added: [], removed: [] },
+      { type: "childList", target: "ul", added: [], removed: [`<li data-key="1">text 1</li>`] },
     ]);
-    expect(said(rules)).toBe("y8@0 z7@Page");
+    expect(said(rules)).toBe("y3@0 z7@Page");
     expect(kept).toEqual([]);
   });
 

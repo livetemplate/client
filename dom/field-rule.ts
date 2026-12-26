@@ -3,7 +3,6 @@ import { keepElement, type KeptBecause } from "../state/update-record";
 import { getAttribute, hasAttribute, isEqual, nameOf, removeAttribute, setAttribute, textOf } from "../utils/read-node";
 import { keepChoice } from "../utils/select-choice";
 import type { FocusManager } from "./focus-manager";
-import { safeMatchesPopoverOpen } from "./hash-link";
 
 /** Input types whose value the user does not type. A hidden input has the value of the server. */
 const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
@@ -38,16 +37,14 @@ export class UserFields implements FieldRule {
   constructor(private readonly focus: FocusManager) {}
 
   /**
-   * Why an update leaves this element and all that is in it alone, if it does. An open
-   * popover has its state only in the browser. A list of suggestions closes when its
-   * <datalist> changes.
+   * Why an update leaves this element and all that is in it alone, if it does. A list of
+   * suggestions closes when its <datalist> changes. An open popover stays open when its
+   * content changes, because its state is only in the browser.
    */
   keeps(live: Element): KeptBecause | undefined {
-    if (nameOf(live) === "DATALIST") {
-      const active = document.activeElement;
-      return active instanceof HTMLInputElement && active.list === live ? "datalist" : undefined;
-    }
-    return hasAttribute(live, "popover") && safeMatchesPopoverOpen(live as HTMLElement) ? "popover" : undefined;
+    if (nameOf(live) !== "DATALIST") return undefined;
+    const active = document.activeElement;
+    return active instanceof HTMLInputElement && active.list === live ? "datalist" : undefined;
   }
 
   /** Whether an update leaves this element alone now, also if it did not take its last one. */
