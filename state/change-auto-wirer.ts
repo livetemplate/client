@@ -19,8 +19,8 @@ export interface ChangeAutoWirerContext {
 }
 
 /**
- * A form whose fields the client does not watch. With a selector, a script does not
- * hold each form: see utils/lvt-el-elements.ts.
+ * A form whose fields the client does not watch. With a selector, a script reads no
+ * property of the form: see utils/read-node.ts.
  */
 export const OWN_FORM = "form[lvt-change], form[lvt-form\\:no-intercept]";
 
@@ -69,7 +69,7 @@ export class ChangeAutoWirer {
     const wrapper = this.context.getWrapperElement();
     if (!wrapper) return;
 
-    // Evict stale entries for elements removed by morphdom so they can be re-wired
+    // Evict stale entries for elements that an update removed so they can be re-wired
     for (const [el, cleanup] of this.elementCleanups) {
       if (!el.isConnected) {
         cleanup();

@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An element that a script added gets its handlers at the next update.** Before, some of its `lvt-*` attributes stayed without a handler until an update that added an element too. An example is `lvt-el:` with an event such as `mouseenter`.
 - **An update does not fail at an element with `lvt-ignore-attrs`.** When the server removed an attribute with a colon in its name from such an element, for example `lvt-on:click`, the update failed and the page stayed old.
 - **A message of an unknown kind changes nothing.** The client took it for an update, and stopped in the middle of it.
+- **An element stays when something comes or goes beside it.** A banner that appeared above a form could make the form new, and the user lost the typed text, the focus and the selection. The client now knows from the template which part of the page changed, so all other elements stay. This is also so when rows of a list change in the same update.
+- **An element that was left alone gets its new content later.** The client does not change a field with the focus, or an element whose `lvt:before-update` a listener cancels. The content came only when the server changed it again. Now it comes with the next update after the reason ends.
+- **An update that starts in the middle of another one waits.** A handler for `blur`, or a custom element, can start an update while the client changes the page. The page could then be wrong. The second update now runs after the first one and its `lvt:updated`.
+- **An update after which the client stopped is not lost.** After an error while it changes the page, the client compares the full page at once. If this fails too, it keeps its last good state, and the next update compares the full page.
+- **A page with a `<script>` in it is read as the browser reads it.** After an update, a `<table>` after an open `<p>` was in that `<p>`, and a `<noscript>` with `&amp;` had the wrong text.
+- **A row that moves keeps its scroll position and the page in its `<iframe>`.** This needs a browser with `moveBefore`, such as Chrome 133.
+- **A large list becomes empty quickly.** With 10,000 rows, this took 12 seconds in Chrome. It now takes 0.2 seconds.
 
 ### Changed
 
@@ -44,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The client warns when the server writes another message format.** Messages have a format number, which is 4 now. With another version of core, the console has one warning. The server writes one warning too.
 - **A row key has one form in messages: the text as the HTML source has it.** A key `a&b` comes as `a&amp;b`, in the rows and in the operations. The client compares keys in its tree as text, and decodes a key only when it looks for the row on the page, as the browser decodes an attribute. Before, a list with keys such as `data-key="row-{{.ID}}"` lost each row whose key holds `&`, `"`, `'`, `<` or `>` when the list was sorted. This client needs the core version that names it. With an older core, a list with such keys can lose rows.
 - **An update does not connect an attribute that a script set on an element of the page.** Before, the next update that added an element also connected it. This is about `lvt-el:` with an event of the browser, such as `mouseenter`, and about an attribute that you registered with `attribute`. Put the attribute in the template, or add the listener in your script.
+- **The client compares the page with its own code, and no longer with morphdom.** So the npm package has no dependencies. An element with a `data-key` or an `id` stays the same one if the key is the same. Any other element stays if it comes from the same place in the template. A new row with a `data-key` is always a new element. Before, it could get the element and the typed text of a row that went.
+- **A custom element that changes the HTML inside itself needs `lvt-ignore`.** An example is one that puts a new `<div>` around its children. An update can write the HTML of the template there again. With `lvt-ignore`, the client leaves the element alone. If the server must also change what is inside, make the change again in a handler for `lvt:updated`.
 - **The handlers of an update run in a different sequence.** `onElementAdded` runs first for the elements that got a new attribute, and then for the new elements. `onElement` runs after that, for the elements in the sequence in which they came. Before, both followed the places of the elements in the page.
 
 ### Removed

@@ -3,16 +3,19 @@ import { join } from "path";
 import { decode } from "../state/decode";
 import { mark } from "../state/marks";
 import { merge, type Merged } from "../state/merge";
-import { fullHTML, render, rowHTML, type Rendered, type RowPlan } from "../state/render";
+import { fullHTML, render, rowHTML, rowIdsOf, type Rendered, type RowPlan } from "../state/render";
 import { CONTENT, IN_SVG } from "../state/html-scanner";
 import { rowForm } from "../state/row-element";
 import { TreeRenderer } from "../state/tree-renderer";
 import type { TreeNode } from "../types";
 
 const TOKEN = /\[(\w+):/.exec(mark(0, ""))![1];
-const NUMBER = new RegExp(` data-lvt-row="${TOKEN}:(\\d+):(\\d+)"`, "g");
+const NUMBER = new RegExp(` data-lvt-row="${TOKEN}:(\\d+):(\\d+):(\\d+)"`, "g");
 const EMPTY = new RegExp(`<([^\\s<>]+) data-lvt-keep="${TOKEN}:(\\d+):(\\d+):(\\d+)">(?:</\\1>)?`, "g");
 const COMMENTS = new RegExp(`<!--lvt[[\\]-]${TOKEN}:(\\d+)-->`, "g");
+
+/** How many rows of the lists have their HTML here. The first one of a run has the count. */
+const rowsIn = (html: string): number => [...html.matchAll(NUMBER)].reduce((n, m) => n + +m[3], 0);
 
 /** Merge and Render change no tree. */
 const freeze = <T>(value: T): T => {
@@ -94,10 +97,16 @@ function oldPage(old: TreeNode | undefined, lists: RowPlan[]): HTMLElement {
 function parsedProblem({ html, lists }: Rendered, old: TreeNode | undefined, full: string): string {
   const page = parsed(html);
   const rows: Element[][] = lists.map(() => []);
-  page.querySelectorAll("[data-lvt-row], [data-lvt-keep]").forEach((el) => {
-    const [, list] = (el.getAttribute("data-lvt-row") ?? el.getAttribute("data-lvt-keep"))!.split(":");
-    rows[+list].push(el);
-  });
+  for (const el of Array.from(page.querySelectorAll("[data-lvt-row], [data-lvt-keep]"))) {
+    const number = el.getAttribute("data-lvt-row");
+    const [list, first, count] = (number ?? el.getAttribute("data-lvt-keep"))!.split(":").slice(1).map(Number);
+    if (number && count === 0) continue;
+    rows[list].push(el);
+    if (!number || count === 1) continue;
+    for (let i = 1; i < count; i++) rows[list].push(rows[list].at(-1)!.nextElementSibling!);
+    const last = rows[list].at(-1)!.getAttribute("data-lvt-row");
+    if (last !== `${TOKEN}:${list}:${first + count - 1}:0`) return `the last row of a run has the number ${last}: ${page.innerHTML}`;
+  }
   for (const els of rows) {
     if (els.some((el, i) => i > 0 && els[i - 1].nextElementSibling !== el)) return `rows that are not side by side: ${page.innerHTML}`;
   }
@@ -133,13 +142,13 @@ function check(tree: TreeNode, old: TreeNode | undefined, changes?: Merged["list
   };
   const want = today(tree);
   same("the full HTML", fullHTML(tree), want.html);
+  same("the ids", [...rowIdsOf(tree)].sort(), [...want.rowIds].sort());
   for (const [name, rendered] of Object.entries({
     "without the old tree": render(tree),
     "all rows": render(tree, old),
     "short": render(tree, old, changes),
   })) {
     same(`${name}, filled in`, filledIn(rendered), want.html);
-    same(`${name}, the ids`, [...rendered.rowIds].sort(), [...want.rowIds].sort());
     same(`${name}, the marks`, strayMarks(rendered), "");
     same(`${name}, the slots`, rendered.slots.every((html) => fullHTML(old).includes(html)), true);
     rendered.lists.forEach((plan, n) => {
@@ -147,7 +156,7 @@ function check(tree: TreeNode, old: TreeNode | undefined, changes?: Merged["list
       same(`${name}, one place for one row`, new Set(places).size, places.length);
       same(`${name}, a place for each row`, plan.from.length, plan.now.d.length);
       const written = [
-        ...[...rendered.html.matchAll(NUMBER)].map((m) => ({ at: m.index!, list: +m[1], first: +m[2], count: 1 })),
+        ...[...rendered.html.matchAll(NUMBER)].map((m) => ({ at: m.index!, list: +m[1], first: +m[2], count: +m[3] })),
         ...[...rendered.html.matchAll(EMPTY)].map((m) => ({ at: m.index!, list: +m[2], first: +m[3], count: +m[4] })),
       ]
         .filter(({ list }) => list === n)
@@ -299,33 +308,33 @@ describe("a list", () => {
 
   it("writes one row of 1,000 when one changed", () => {
     const { all, short, tree } = step(page(1000), { 0: [["u", "k500", { 1: "new" }]] });
-    expect([count(short.html, NUMBER), count(short.html, EMPTY)]).toEqual([1, 2]);
+    expect([rowsIn(short.html), count(short.html, EMPTY)]).toEqual([1, 2]);
     expect(short.html.length).toBeLessThan(300);
     expect(short.marks).toBe(2);
-    expect([count(all.html, NUMBER), all.marks]).toEqual([1000, 0]);
+    expect([rowsIn(all.html), all.marks]).toEqual([1000, 0]);
 
     const removed = step(tree, { 0: [["r", "k3"]] }).short;
-    expect([count(removed.html, NUMBER), count(removed.html, EMPTY)]).toEqual([0, 1]);
+    expect([rowsIn(removed.html), count(removed.html, EMPTY)]).toEqual([0, 1]);
     const added = step(tree, { 0: [["i", "k3", row("new")]] }).short;
-    expect([count(added.html, NUMBER), count(added.html, EMPTY)]).toEqual([1, 2]);
+    expect([rowsIn(added.html), count(added.html, EMPTY)]).toEqual([1, 2]);
     const beside = step(tree, { 1: "y" });
-    expect([count(beside.short.html, NUMBER), count(beside.short.html, EMPTY)]).toEqual([0, 1]);
+    expect([rowsIn(beside.short.html), count(beside.short.html, EMPTY)]).toEqual([0, 1]);
     expect(beside.all.lists).toEqual([]);
   });
 
   it("writes no row when only the order changed", () => {
     const keys = rows(1000).map((r) => r[0]).reverse();
     const { short } = step(page(1000), { 0: [["o", keys]] });
-    expect([count(short.html, NUMBER), count(short.html, EMPTY)]).toEqual([0, 1]);
+    expect([rowsIn(short.html), count(short.html, EMPTY)]).toEqual([0, 1]);
     expect(short.lists[0].from.slice(0, 2)).toEqual([999, 998]);
   });
 
   it("writes the last row of open rows, old and new", () => {
     const s = ['\n<li data-key="', '">', "\n"];
     const { tree, short } = step(page(9, s), { 1: "y" });
-    expect([count(short.html, NUMBER), count(short.html, EMPTY)]).toEqual([1, 1]);
+    expect([rowsIn(short.html), count(short.html, EMPTY)]).toEqual([1, 1]);
     const moved = step(tree, { 0: [["o", ["k8", "k7", "k6", "k5", "k4", "k3", "k2", "k1", "k0"]]] }).short;
-    expect([count(moved.html, NUMBER), count(moved.html, EMPTY)]).toEqual([2, 1]);
+    expect([rowsIn(moved.html), count(moved.html, EMPTY)]).toEqual([2, 1]);
   });
 
   it("is a place without rows when it became empty, and has no old HTML", () => {
@@ -338,19 +347,19 @@ describe("a list", () => {
 
   it("has numbers and a mark where the page had no list", () => {
     const { short } = step({ s: ["<ul>", "</ul>"], 0: el("<li>none</li>") }, { 0: list(rows(2)) });
-    expect([short.slots, short.marks, count(short.html, NUMBER)]).toEqual([["<li>none</li>"], 1, 2]);
+    expect([short.slots, short.marks, rowsIn(short.html)]).toEqual([["<li>none</li>"], 1, 2]);
     expect(short.lists).toMatchObject([{ old: undefined, from: [-1, -1] }]);
     const back = step({ s: ["<ul>", "</ul>"], 0: list(rows(2)) }, { 0: el("<li>none</li>") }).short;
     expect([back.slots, back.lists]).toEqual([[fullHTML(list(rows(2)))], []]);
     const filled = step({ s: ["<ul>", "</ul>"], 0: { d: [], s: [""] } }, { 0: list(rows(2)) }).short;
-    expect([filled.slots, count(filled.html, NUMBER), filled.lists[0].old!.d]).toEqual([[], 2, []]);
+    expect([filled.slots, rowsIn(filled.html), filled.lists[0].old!.d]).toEqual([[], 2, []]);
   });
 
   it("writes only the changed row of a list in a row", () => {
     const group = (key: string, n: number) => ({ 0: key, 1: list(rows(n)) });
     const groups = list([group("a", 50), group("b", 60)], ['<section data-key="', '"><ul>', "</ul></section>"]);
     const { short } = step({ s: ["", ""], 0: groups }, { 0: [["u", "b", { 1: [["u", "k9", { 1: "new" }]] }]] });
-    expect([count(short.html, NUMBER), count(short.html, EMPTY)]).toEqual([2, 3]);
+    expect([rowsIn(short.html), count(short.html, EMPTY)]).toEqual([2, 3]);
     expect(short.lists.map(({ now }) => now.d.length)).toEqual([2, 60]);
   });
 
@@ -374,7 +383,7 @@ describe("a list", () => {
   it("writes all rows when the HTML of a row changed", () => {
     const message = { 0: [["a", [row("k9")], ['<li class="n" data-key="', '">', "</li>"], { idKey: "0" }]] };
     const { short } = step(page(2), message);
-    expect([count(short.html, NUMBER), count(short.html, EMPTY), short.lists[0].from]).toEqual([3, 0, [0, 1, -1]]);
+    expect([rowsIn(short.html), count(short.html, EMPTY), short.lists[0].from]).toEqual([3, 0, [0, 1, -1]]);
     const other = step(page(2), { 0: list(rows(2), ['<p data-key="', '">', "</p>"]) }).short;
     expect(other.lists[0].from).toEqual([-1, -1]);
   });
@@ -385,17 +394,17 @@ describe("a list", () => {
     ["content", ["<li>", "", "</li>"], undefined],
   ])("says which attribute has the key: %s", (_name, s, key) => {
     const rows = [{ 0: "a", 1: "b", 2: "c", _k: "a" }];
-    const { short } = step({ s: ["", ""], 0: list(rows, s, { idKey: "_k" }) }, { 0: [["a", [{ 0: "n", 1: "n", 2: "n", _k: "n" }]]] });
+    const { short, tree } = step({ s: ["", ""], 0: list(rows, s, { idKey: "_k" }) }, { 0: [["a", [{ 0: "n", 1: "n", 2: "n", _k: "n" }]]] });
     expect(short.lists[0].key).toBe(key);
-    expect([...short.rowIds]).toEqual(key === "id" ? ["a", "n"] : []);
+    expect([...rowIdsOf(tree)]).toEqual(key === "id" ? ["a", "n"] : []);
   });
 
   it("notes the ids in the rows that it does not write", () => {
     const inner = (...keys: string[]) => list(keys.map((k) => row(k)), ['<i id="', '">', "</i>"]);
     const outer = list([{ 0: "a", 1: inner("x&amp;y") }, { 0: "b", 1: inner("z") }], ['<li id="', '">', "</li>"]);
-    const { short } = step({ s: ["", "<p>", "</p>"], 0: outer, 1: "" }, { 1: "new" });
-    expect(count(short.html, NUMBER)).toBe(0);
-    expect([...short.rowIds].sort()).toEqual(["a", "b", "x&y", "z"]);
+    const { short, tree } = step({ s: ["", "<p>", "</p>"], 0: outer, 1: "" }, { 1: "new" });
+    expect(rowsIn(short.html)).toBe(0);
+    expect([...rowIdsOf(tree)].sort()).toEqual(["a", "b", "x&y", "z"]);
   });
 
   describe("without numbers", () => {
@@ -413,7 +422,7 @@ describe("a list", () => {
       ["a div without an end tag", ['<div data-key="', '">', ""]],
     ])("for rows with %s", (_name, s) => {
       const { all, short } = step(page(3, s), { 0: [["u", "k1", { 1: "new" }]] });
-      for (const { html, lists } of [all, short]) expect([count(html, NUMBER), count(html, EMPTY), lists]).toEqual([0, 0, []]);
+      for (const { html, lists } of [all, short]) expect([rowsIn(html), count(html, EMPTY), lists]).toEqual([0, 0, []]);
       expect(step(page(3, s), { 1: "y" }).short.html).not.toContain(TOKEN);
     });
 
@@ -491,14 +500,14 @@ describe("a list", () => {
     const tag = s[0].startsWith("<tr") ? "table" : _name.includes("svg") ? "svg" : "main";
     const around = [`<${tag}>`, `</${tag}>`];
     const { short } = step({ s: around, 0: list(rows(5), s) }, { 0: [["u", "k1", { 1: "new" }]] });
-    expect(count(short.html, NUMBER)).toBe(_name === "no end tag" ? 2 : 1);
+    expect(rowsIn(short.html)).toBe(_name === "no end tag" ? 2 : 1);
   });
 
   it("writes all rows when a slot before it opened another element", () => {
     const tree = { s: ["", "<ul>", "</ul>"], 0: "", 1: list(rows(9)) };
-    expect(count(step(tree, { 0: "<i></i>" }).short.html, NUMBER)).toBe(0);
+    expect(rowsIn(step(tree, { 0: "<i></i>" }).short.html)).toBe(0);
     const { short } = step(tree, { 0: "<section>" });
-    expect([count(short.html, NUMBER), count(short.html, EMPTY)]).toEqual([9, 0]);
+    expect([rowsIn(short.html), count(short.html, EMPTY)]).toEqual([9, 0]);
   });
 
   it("in a <pre>: a line break after rows that are left out stays, so the slot gets its mark", () => {
@@ -516,7 +525,7 @@ describe("a list", () => {
     const link = { 0: "a", 1: el(' class="b"'), 2: el('<a href="/">'), 3: el("</a>") };
     const plain = { 0: "b", 1: "", 2: "", 3: "" };
     const { short } = step({ s: ["<ul>", "</ul>"], 0: list([link, plain], s) }, { 0: [["u", "b", { 2: el("<a>"), 3: el("</a>") }]] });
-    expect([count(short.html, NUMBER), count(short.html, EMPTY), short.slots]).toEqual([1, 1, ["", ""]]);
+    expect([rowsIn(short.html), count(short.html, EMPTY), short.slots]).toEqual([1, 1, ["", ""]]);
   });
 });
 
@@ -706,7 +715,7 @@ describe("random trees", () => {
         seen.marks += short.slots.length;
         seen.plans += short.lists.length;
         seen.empty += count(short.html, EMPTY);
-        seen.numbers += count(short.html, NUMBER);
+        seen.numbers += rowsIn(short.html);
         tree = next;
       }
     }

@@ -19,9 +19,12 @@ export class PageMemory {
 
   constructor(readonly keys: NodeKeys) {}
 
-  /** True if an element did not take its last update, so an equal tree must run Patch too. */
-  get behind(): boolean {
-    return [...this.refused, ...this.broken].some(isInPage);
+  /**
+   * True if an element did not take its last update, so an equal tree must run Patch too.
+   * `waits`: the reason still holds, so Patch would leave the element as it is again.
+   */
+  isBehind(waits: (el: Element) => boolean = () => false): boolean {
+    return [...this.broken].some(isInPage) || [...this.refused].some((el) => isInPage(el) && !waits(el));
   }
 
   /**
@@ -35,14 +38,19 @@ export class PageMemory {
       work();
       this.broken.delete(root);
     } catch (err) {
-      this.broken.add(root);
-      this.rows = new WeakMap();
-      this.lists = new WeakMap();
-      this.forgot = true;
+      this.broke(root);
       throw err;
     } finally {
       this.changing = false;
     }
+  }
+
+  /** An error stopped the change of what is in `root`. */
+  broke(root: Element): void {
+    this.broken.add(root);
+    this.rows = new WeakMap();
+    this.lists = new WeakMap();
+    this.forgot = true;
   }
 
   /** The elements in `root` that can have old content. Those that are not in the page any more go. */
@@ -62,9 +70,10 @@ export class PageMemory {
     this.broken.delete(el);
   }
 
-  leave(el: Element): void {
+  /** `isStale`: something in it did not take its last update. That is not the client's concern any more. */
+  leave(el: Element, isStale: boolean): void {
     this.left.add(el);
-    for (const inside of this.refusedIn(el)) this.took(inside);
+    if (isStale) for (const inside of this.refusedIn(el)) this.took(inside);
   }
 
   /** Whether the client left this element alone the last time. */

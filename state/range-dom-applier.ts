@@ -2,7 +2,7 @@ import type { Logger } from "../utils/logger";
 import type { TargetedRangeOp } from "../types";
 import { cssEscape } from "../utils/css-escape";
 import { keyAttribute, type KeyAttribute, type NodeKeys } from "../utils/node-key";
-import { LOST_PLACE, morphByKey } from "../utils/repeated-keys";
+import { childAround, closest, moveNode } from "../utils/read-node";
 import { keepChoice } from "../utils/select-choice";
 import { leadingTag } from "../utils/html-tags";
 import { decodeHtml } from "../utils/decode-html";
@@ -10,6 +10,8 @@ import { decodeKey } from "../utils/decode-key";
 import { rowEnd, rowLead } from "./row-space";
 import { planFrames, type Frames } from "./frame-morph";
 import { finder, isList, rowKey } from "./merge";
+import { patchElement } from "./patch";
+import type { PageBefore } from "./patch-plan";
 import { rowKeys, type ListsWith } from "./tree-renderer";
 
 /** Marks the empty row that stands for a range in the rebuilt HTML. */
@@ -71,7 +73,7 @@ interface LiveRange {
 
 /**
  * Applies range diff ops directly to the live DOM, so that a one-row change in
- * a 10k-row range costs one row, not a morphdom walk over all of them.
+ * a 10k-row range costs one row, not a walk over all of them.
  *
  * One update runs through these steps:
  *   1. `canApplyTargeted` finds the range's live rows. When it can't tell them
@@ -160,7 +162,7 @@ export class RangeDomApplier {
 
     // Walk up from container through wrapper (inclusive) — if any element
     // on the path is lvt-ignore'd, the targeted-apply path would mutate
-    // DOM inside an ignored subtree while morphdom would have skipped it,
+    // DOM inside an ignored subtree while Patch would have skipped it,
     // violating the lvt-ignore contract. The same goes for lvt-guard: the page
     // has to be asked before anything inside it changes.
     let cur: Element | null = container;
@@ -340,7 +342,7 @@ export class RangeDomApplier {
   apply(
     targetedOp: TargetedRangeOp,
     placeholder?: Element,
-    morphdomOptions?: any
+    page?: PageBefore
   ): Element | null {
     const { rangePath, ops, statics } = targetedOp;
     const range = this.live.get(rangePath);
@@ -365,17 +367,20 @@ export class RangeDomApplier {
     for (const [i, op] of ops.entries()) {
       const opType = op[0];
       const place = (items: any, after: Element | "first" | "last") =>
-        this.placeItems(range, items, after, targetedOp, placeholder, morphdomOptions);
+        this.placeItems(range, items, after, targetedOp, placeholder, page);
       let ok: boolean;
       try {
         switch (opType) {
           case "r":
-            ok = this.applyRemove(range, op[1]);
+            // All that stand together go together, because each time reads all rows.
+            if (ops[i - 1]?.[0] === "r") continue;
+            this.applyRemove(range, ops.slice(i));
+            ok = true;
             break;
           case "u":
             // The tree has no item for a row that a later op removes.
             ok =
-              this.applyUpdateRow(range, op[1], items[find(op[1])], statics, morphdomOptions) ||
+              this.updateRow(range, this.rowByKey(range, decodeKey(op[1])), items[find(op[1])], statics, page) ||
               ops.slice(i + 1).some((o) => o?.[0] === "r" && o[1] === op[1]);
             break;
           case "i": {
@@ -400,13 +405,11 @@ export class RangeDomApplier {
             ok = false;
         }
       } catch (err) {
-        // A row can lose its place too. The whole page is compared then.
-        if (err !== LOST_PLACE) {
-          this.ctx.logger.error(
-            `[RangeDomApplier] op ${opType} failed for range ${rangePath}`,
-            err
-          );
-        }
+        // The whole page is compared then.
+        this.ctx.logger.error(
+          `[RangeDomApplier] op ${opType} failed for range ${rangePath}`,
+          err
+        );
         return null;
       }
       if (!ok) {
@@ -417,6 +420,7 @@ export class RangeDomApplier {
       }
     }
 
+    if (page && !this.catchUp(range, targetedOp, page)) return null;
     if (range.gapBefore.size > 0) this.spaceRows(range, targetedOp);
     return range.container;
   }
@@ -429,7 +433,7 @@ export class RangeDomApplier {
     wrapper: Element,
     newWrapper: Element,
     placeholders: Map<string, Element>,
-    morphdomOptions: any
+    page: PageBefore
   ): (() => void) | undefined {
     const { nodeKeys } = this.ctx;
     const frames: Frames = new Map();
@@ -458,11 +462,14 @@ export class RangeDomApplier {
       if (rows.length > 0) {
         frame.rows.set(placeholder, { first: rows[0], last: rows[rows.length - 1] });
       } else {
+        const parent = placeholder.parentElement!;
         placeholder.remove();
+        // The parser can have made this <tbody> only for the placeholder.
+        if (parent.nodeName === "TBODY" && !parent.firstElementChild) return undefined;
         if (alone) this.emptied.set(rangePath, container);
       }
     }
-    return planFrames(newWrapper, frames, morphdomOptions);
+    return planFrames(wrapper, newWrapper, frames, page);
   }
 
   // --- per-op implementations -----------------------------------------------
@@ -470,11 +477,35 @@ export class RangeDomApplier {
   // Each returns whether the live DOM now matches the new tree. On false the
   // caller falls back to a full rebuild.
 
-  private applyRemove(range: LiveRange, key: string): boolean {
-    const row = this.rowByKey(range, decodeKey(key));
-    // Idempotent: without the row, the DOM already matches the new tree.
-    if (row) this.removeRows(range, new Set([row]));
-    return true;
+  /** Removes the rows of the first operations, up to one of another kind. */
+  private applyRemove(range: LiveRange, ops: any[]): void {
+    const gone = new Set<Element>();
+    for (const [kind, key] of ops) {
+      if (kind !== "r") break;
+      // Without the row, the DOM already matches the new tree.
+      const row = this.rowByKey(range, decodeKey(key));
+      if (row) gone.add(row);
+    }
+    if (gone.size > 0) this.removeRows(range, gone);
+  }
+
+  /** A row with an element that did not take its last update gets it now, also if no operation names the row. */
+  private catchUp(range: LiveRange, { ops, statics, range: list }: TargetedRangeOp, page: PageBefore): boolean {
+    const { container, attr, rows } = range;
+    const behind = new Set(Array.from(page.refused, (el) => childAround(container, el)));
+    behind.delete(null);
+    if (behind.size === 0) return true;
+    const items = this.itemsByKey(list);
+    for (const [kind, key] of ops) if (kind === "u") items.delete(decodeKey(key));
+    return rows.every((row) => {
+      const item = behind.has(row) && items.get(row.getAttribute(attr));
+      return !item || this.updateRow(range, row, item, statics, page);
+    });
+  }
+
+  /** The rows in the tree, by their key on the page. */
+  private itemsByKey(list: any): Map<string | null, any> {
+    return new Map(list.d.map((item: any) => [decodeKey(rowKey(item, list.m?.idKey) ?? ""), item]));
   }
 
   private removeRows(range: LiveRange, gone: Set<Element>): void {
@@ -488,20 +519,19 @@ export class RangeDomApplier {
     this.setRows(range, range.rows.filter((row) => !gone.has(row)));
   }
 
-  private applyUpdateRow(
+  private updateRow(
     range: LiveRange,
-    key: string,
+    row: Element | undefined,
     item: any,
     statics: string[],
-    morphdomOptions?: any
+    page?: PageBefore
   ): boolean {
-    const row = this.rowByKey(range, decodeKey(key));
     if (!row || !item) return false;
     const i = range.rows.indexOf(row);
     const newRow = this.renderAndParse(range, item, statics);
     if (!newRow) return false;
     range.gapBefore.add(row.nextElementSibling); // the slot at its end can change
-    const morphed = this.morphRow(row, newRow, morphdomOptions);
+    const morphed = this.morphRow(row, newRow, page);
     if (morphed !== row) {
       range.rows[i] = morphed;
       range.byKey = undefined;
@@ -513,19 +543,11 @@ export class RangeDomApplier {
    * Bring a live row to the state of a freshly rendered one, in place. Returns
    * the row that is in the DOM now: a new one if the tag changed.
    */
-  private morphRow(row: Element, newRow: Element, morphdomOptions?: any): Element {
-    if (morphdomOptions) {
-      // Override childrenOnly: the main morphdom call uses childrenOnly:true
-      // because it's diffing the wrapper's children. For a single-row morph
-      // we MUST diff the row element itself too (its attributes — class,
-      // style, aria, etc. — are produced by statics+dynamics and may have
-      // changed). Reuse the same callbacks for behavioral consistency.
-      return keepChoice(
-        row.closest("select"),
-        () => morphByKey(row, newRow, { ...morphdomOptions, childrenOnly: false }) as Element
-      );
+  private morphRow(row: Element, newRow: Element, page?: PageBefore): Element {
+    if (page) {
+      return keepChoice(closest(row, "select") as HTMLSelectElement | null, () => patchElement(row, newRow, page));
     } else {
-      // No morphdom options provided — fall back to wholesale replacement.
+      // Without Patch, the new row takes the place of the old one.
       // Notify the host, so that handlers see the new elements.
       row.replaceWith(newRow);
       this.ctx.onNodeAdded?.(newRow);
@@ -551,7 +573,7 @@ export class RangeDomApplier {
     after: Element | "first" | "last",
     { statics }: TargetedRangeOp,
     placeholder: Element | undefined,
-    morphdomOptions?: any
+    page?: PageBefore
   ): boolean {
     const { rows } = range;
     const list = Array.isArray(items) ? items : [items];
@@ -588,7 +610,7 @@ export class RangeDomApplier {
     for (let i = 0; i < rendered.length; i++) {
       const live = existing[i];
       if (live) {
-        const morphed = this.morphRow(live, rendered[i], morphdomOptions);
+        const morphed = this.morphRow(live, rendered[i], page);
         if (morphed !== live) {
           range.rows[range.rows.indexOf(live)] = morphed;
           range.byKey = undefined;
@@ -703,7 +725,7 @@ export class RangeDomApplier {
   /** Insert or move a row, and note the gaps that changes. */
   private insertRow(range: LiveRange, row: Element, before: ChildNode | null): void {
     range.gapBefore.add(row.nextElementSibling);
-    range.container.insertBefore(row, before);
+    moveNode(range.container, row, before);
     range.gapBefore.add(row).add(row.nextElementSibling);
   }
 
@@ -730,7 +752,7 @@ export class RangeDomApplier {
       // The item is at the row's place, but not beside rows that the page made.
       const item = gapBefore.size < 20 ? items[rows.indexOf(row)] : undefined;
       if (item && pageKey(item) === key) return item;
-      byKey ??= new Map(items.map((it) => [pageKey(it), it]));
+      byKey ??= this.itemsByKey(range);
       return byKey.get(key) ?? {};
     };
     for (const row of gapBefore) {

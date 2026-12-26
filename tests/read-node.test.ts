@@ -74,6 +74,18 @@ describe("read-node", () => {
     expect(el.innerHTML).toBe("<li></li><li>x</li>");
   });
 
+  it("keeps the first element when a policy for Trusted Types takes the comments out", () => {
+    const inner = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
+    const set = jest.spyOn(Element.prototype, "innerHTML", "set").mockImplementation(function (this: Element, html: string) {
+      inner.set!.call(this, html.replace(/<!--.*?-->/g, ""));
+    });
+    const el = document.createElement("ul");
+    read.fill(el, "<li>a</li><li>b</li>");
+    read.fill(document.createElement("ul"), "");
+    set.mockRestore();
+    expect(el.innerHTML).toBe("<li>a</li><li>b</li>");
+  });
+
   it("moves an element also if a blur handler takes it, and the one after it, out of the page", () => {
     const main = document.createElement("main");
     main.innerHTML = "<a></a><b></b><i></i>";

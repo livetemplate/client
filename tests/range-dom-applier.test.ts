@@ -5,7 +5,7 @@
  *   r (remove), u (update), i (insert after), a (append),
  *   p (prepend), o (reorder)
  *
- * The applier bypasses full HTML reconstruction + morphdom diff for
+ * The applier bypasses Render and the full comparison for
  * the common case of single-row mutation on a large keyed range.
  */
 import "./helpers/frozen-merge";
@@ -13,7 +13,9 @@ import { NodeKeys } from "../utils/node-key";
 import { RangeDomApplier } from "../state/range-dom-applier";
 import { KeptRenderer } from "./helpers/kept-renderer";
 import { createLogger } from "../utils/logger";
+import { PageBefore, PageMemory, type PatchHooks } from "../state/patch";
 import type { TargetedRangeOp } from "../types";
+import { plainHooks } from "./helpers/patch-page";
 
 interface Fixture {
   wrapper: Element;
@@ -86,9 +88,13 @@ function makeTargetedOp(ops: any[]): Omit<TargetedRangeOp, "range"> {
   };
 }
 
-function applyOp(fx: Fixture, op: Omit<TargetedRangeOp, "range">, options?: any) {
+const pageWith = (root: Element, hooks: Partial<PatchHooks>) =>
+  new PageBefore(root, { ...plainHooks(), ...hooks }, new PageMemory(new NodeKeys()));
+
+/** Without hooks, a new row takes the place of the old one. */
+function applyOp(fx: Fixture, op: Omit<TargetedRangeOp, "range">, hooks?: Partial<PatchHooks>) {
   const range = { d: [...fx.itemState.values()], s: ROW_STATICS, m: { idKey: "0" } };
-  return fx.applier.apply({ ...op, range }, undefined, options && { nodeKeys: new NodeKeys(), ...options });
+  return fx.applier.apply({ ...op, range }, undefined, hooks && pageWith(fx.wrapper, hooks));
 }
 
 describe("RangeDomApplier - container & predicate", () => {
@@ -203,11 +209,7 @@ describe("RangeDomApplier - u (update)", () => {
     expect(fx.container.querySelectorAll("tr").length).toBe(3);
   });
 
-  it("morphs the row with childrenOnly:false so root-element attrs are diffed", async () => {
-    // Row attribute (class) changes between renders. With childrenOnly:true
-    // morphdom would skip attr diffing on the row root. Verify we override
-    // and the class makes it onto the live element.
-    const morphdom = (await import("morphdom")).default;
+  it("gives the row element itself its new attributes", () => {
     const fx = makeFixture(2);
     fx.itemState.set("row-0", {
       _k: "row-0",
@@ -219,26 +221,21 @@ describe("RangeDomApplier - u (update)", () => {
     ctx.renderItem = () =>
       '<tr data-key="row-0" class="highlighted"><td>v0</td></tr>';
 
-    const morphdomOpts = { childrenOnly: true }; // intentionally provoke the bug
     applyOp(
       fx,
       makeTargetedOp([["u", "row-0", { "1": "v0" }]]),
-      morphdomOpts
+      {}
     );
     ctx.renderItem = origRender;
 
-    // The row root's class attribute should now be "highlighted" — only
-    // possible if the applier overrode childrenOnly to false.
     const row = fx.container.querySelector('[data-key="row-0"]')!;
     expect(row.getAttribute("class")).toBe("highlighted");
-    // morphdom is referenced just to ensure the import path stays alive
-    void morphdom;
   });
 
   it("returns null from apply() when u op silently no-ops (item state missing)", () => {
     // Stale state: item is in DOM but lookup returns nothing. Previously,
     // applyUpdateRow would log + return silently and apply() would still
-    // mark the container as TARGETED_APPLIED → morphdom skips → live DOM
+    // mark the container as TARGETED_APPLIED → the comparison skips it → live DOM
     // stays out of sync forever. With the boolean-return fix, apply()
     // returns null and updateDOM falls back to a full rebuild.
     const fx = makeFixture(3);
@@ -358,7 +355,7 @@ describe("RangeDomApplier - u (update)", () => {
     expect(result.ok).toBe(true);
   });
 
-  it("preserves focus on an input inside the updated row when morphdomOptions provided", () => {
+  it("preserves focus on an input inside the updated row when it is patched", () => {
     const fx = makeFixture(3);
     const formStatics = [
       '<tr data-key="',
@@ -392,22 +389,6 @@ describe("RangeDomApplier - u (update)", () => {
     input.focus();
     expect(document.activeElement).toBe(input);
 
-    const morphdomOpts = {
-      childrenOnly: false,
-      onBeforeElUpdated: (fromEl: any, toEl: any) => {
-        if (fromEl === input) {
-          for (const a of Array.from(toEl.attributes)) {
-            const attr = a as Attr;
-            if (attr.name !== "value") {
-              fromEl.setAttribute(attr.name, attr.value);
-            }
-          }
-          return false;
-        }
-        return true;
-      },
-    };
-
     fx.applier.canApplyTargeted(
       wrapper,
       { d: items, s: formStatics, m: { idKey: "0" } },
@@ -423,7 +404,7 @@ describe("RangeDomApplier - u (update)", () => {
         range: { d: [...fx.itemState.values()], s: formStatics, m: { idKey: "0" } },
       },
       undefined,
-      morphdomOpts
+      pageWith(wrapper, { fields: { update: (live, _to, write) => (live === input ? false : (write(), true)) } })
     );
 
     expect(document.activeElement).toBe(input);
@@ -637,15 +618,14 @@ describe("RangeDomApplier - adopting a row the page already made", () => {
     expect(added.map((el) => el.getAttribute("data-key"))).toEqual(["c"]);
   });
 
-  it("morphs an adopted row through the caller's callbacks, so a guard can keep it", () => {
+  it("patches an adopted row through the caller's hooks, so a guard can keep it", () => {
     const fx = makeFixture(1);
     const local = localRow("row-new", "typed");
     fx.container.appendChild(local);
     const item = { _k: "row-new", "0": "row-new", "1": "from-server" };
     fx.itemState.set("row-new", item);
     // What the client's lvt-guard does: refuse the update of this element.
-    const options = { onBeforeElUpdated: (from: Element) => from !== local };
-    applyOp(fx, makeTargetedOp([["a", item]]), options);
+    applyOp(fx, makeTargetedOp([["a", item]]), { guard: (live) => live !== local });
     expect(fx.container.lastElementChild).toBe(local);
     expect(local.textContent).toBe("typed");
   });

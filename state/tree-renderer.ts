@@ -94,7 +94,7 @@ export class TreeRenderer {
 
     this.rowIds = new Set();
     const targetedOps: TargetedRangeOp[] = [];
-    const placeholders = new Map<string, string>();
+    const placeholders: UpdateResult["placeholders"] = {};
     for (const [slot, rowTag] of inPlace) {
       const range = tree[slot];
       targetedOps.push({
@@ -104,10 +104,25 @@ export class TreeRenderer {
         idKey: range.m?.idKey,
         range,
       });
-      placeholders.set(slot, this.rangePlaceholder(slot, rowTag, range));
+      placeholders[slot] = this.rangePlaceholder(slot, rowTag, range);
     }
-    const html = this.reconstructFromTree(tree, placeholders);
-    return { tree, html, changed, lists, targetedOps, rowIds: this.rowIds };
+    let html: string | undefined;
+    const { rowIds } = this;
+    const write = (): string => (html ??= this.reconstructFromTree({ ...tree, ...placeholders }));
+    return {
+      tree,
+      changed,
+      lists,
+      targetedOps,
+      placeholders,
+      get html() {
+        return write();
+      },
+      get rowIds() {
+        write();
+        return rowIds;
+      },
+    };
   }
 
   /** The page shows this tree now. */
@@ -197,13 +212,12 @@ export class TreeRenderer {
     return this.reconstructFromTree(tree);
   }
 
-  /** The HTML of a node. A slot with a placeholder gets this in place of its value. */
-  private reconstructFromTree(node: TreeNode, placeholders?: Map<string, string>): string {
+  private reconstructFromTree(node: TreeNode): string {
     const statics = node.s;
     if (!Array.isArray(statics)) return this.renderValue(node);
     let html = statics[0] ?? "";
     for (let i = 0; i < statics.length - 1; i++) {
-      html += placeholders?.get(String(i)) ?? this.renderValue(node[i]);
+      html += this.renderValue(node[i]);
       html += statics[i + 1];
     }
     return html;

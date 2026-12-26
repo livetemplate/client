@@ -131,7 +131,9 @@ export class Pairing {
     const m = liveEnd - start;
     const left = new Map<number, Element>();
     for (let j = start; j < liveEnd; j++) left.set(j, live[j]);
-    if (n > 0 && m > 0 && n * m <= MOST) {
+    const rest = wanted.slice(start, end).map(({ key }) => key);
+    const keysTell = !rest.includes(undefined) && new Set(rest).size === n;
+    if (!keysTell && n > 0 && m > 0 && n * m <= MOST) {
       const width = m + 1;
       const best = new Int32Array((n + 1) * width);
       const scores = new Int8Array(n * m);
@@ -157,7 +159,7 @@ export class Pairing {
       }
     }
 
-    // What a script moved, and what is too long for the table.
+    // What has its own key, what a script moved, and what is too long for the table.
     const places = new Map<string, number[]>();
     left.forEach((el, j) => {
       if (keys[j] === undefined && n * m <= MOST) return;

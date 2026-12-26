@@ -11,7 +11,7 @@
  * handler's `attribute`, a low-level handler's `claims`), so a handler that
  * moves to another bundle takes its claim with it and its absence becomes
  * visible. The mechanisms below are outside the registry — event delegation,
- * morphdom hooks, the change auto-wirer, observers — and never relocate, so
+ * the hooks of an update, the change auto-wirer, observers — and never relocate, so
  * they claim through this one static list.
  *
  * CASE. The server reports the AUTHORED spelling (`lvt-el:addClass`) so the
@@ -36,7 +36,7 @@ export const CORE_CLAIMS: readonly string[] = [
   "lvt-focus-trap",
   // Reactive attributes and their DOM-event triggers.
   "lvt-el:",
-  // Morphdom hooks.
+  // The hooks of an update.
   "lvt-ignore",
   "lvt-ignore-attrs",
   "lvt-guard",

@@ -2,7 +2,7 @@ import type { TreeNode } from "../types";
 import { decodeKey } from "../utils/decode-key";
 import { keyAttribute, type KeyAttribute } from "../utils/node-key";
 import {
-  afterElement, CONTENT, dropsLineBreak, isOnlyText, scan, scanStatic, TEXT, type Context,
+  afterElement, CONTENT, dropsLineBreak, forgetPieces, isOnlyText, pieceOf, scan, scanStatic, type Context,
 } from "./html-scanner";
 import { emptyList, emptyRow, mark, numberRow } from "./marks";
 import { isList, rowKey, type Merged } from "./merge";
@@ -27,8 +27,6 @@ export interface Rendered {
   lists: RowPlan[];
   /** The number of marks and empty rows in `html`. */
   marks: number;
-  /** The ids of all rows with the key `id`, also of rows that `html` leaves out. */
-  rowIds: Set<string>;
 }
 
 /**
@@ -40,14 +38,13 @@ export interface Rendered {
  * row stands for each run of them.
  */
 export function render(tree: TreeNode, old?: TreeNode, changes?: Merged["lists"]): Rendered {
+  forgetPieces();
   const writer = new Writer(changes);
   const { slots, lists } = writer;
   const html = old ? writer.part(tree, old, false) : fullHTML(tree);
   // It looks at the rows of each list, so the first update of the page does not have to.
   if (!old) placeAfter(CONTENT, tree);
-  const rowIds = new Set<string>();
-  noteRowIds(tree, rowIds);
-  return { html, slots, lists, marks: writer.marks, rowIds };
+  return { html, slots, lists, marks: writer.marks };
 }
 
 /** The HTML without marks, for a record or a listener. */
@@ -107,7 +104,8 @@ class Writer {
     this.then = value === old && start === then ? this.now : placeAfter(then, old);
     if (value === old || !isContent || !this.now.inContent || !this.then.inContent) return html;
     if (dropsLineBreak(start) && (html === "" || html.startsWith("\n"))) return html;
-    return this.mark(html, fullHTML(old), inText);
+    const before = fullHTML(old);
+    return html === before || sameElements(start, html, then, before, inText) ? html : this.mark(html, before);
   }
 
   private slotsOf(node: any, old: any, statics: string[], start = statics[0] ?? ""): string {
@@ -129,12 +127,7 @@ class Writer {
     this.then = now === then ? this.now : scan(then, statics[i]).end;
   }
 
-  /** A mark around the HTML, if its elements can be others than those of the old value. */
-  private mark(html: string, before: string, inText: boolean): string {
-    if (html === before) return html;
-    if ((inText || (html && before)) && !html.includes("<") && !before.includes("<")) return html;
-    const shape = html && before ? shapeOf(html) : undefined;
-    if (shape !== undefined && shape === shapeOf(before)) return html;
+  private mark(html: string, before: string): string {
     this.marks++;
     return mark(this.slots.push(before) - 1, html);
   }
@@ -169,28 +162,27 @@ class Writer {
     const stays = (i: number): boolean =>
       from[i] >= 0 && rows[i] === before[from[i]] && i !== last && from[i] !== lastBefore;
 
-    // `numberRow` searches in the HTML, so it writes only one row. The others differ in the number.
-    const numbered = numberRow(statics[0], number, 0);
-    const rest = statics[0].length - form.lead.length - form.tag.length - 1;
-    const zero = numbered.length - rest - '0"'.length;
-    const [beforeNumber, afterNumber] = [numbered.slice(0, zero), numbered.slice(zero + 1)];
-
     let html = "";
-    for (let i = 0; i < rows.length; i++) {
-      const start = i;
+    for (let i = 0; i < rows.length; ) {
+      const kept = i;
       if (leavesOut) while (i < rows.length && stays(i)) i++;
-      if (i > start) {
+      if (i > kept) {
         this.marks++;
-        html += form.lead + emptyRow(`<${form.tag}`, number, start, i - start) + form.end;
-        if (i === rows.length) break;
+        html += form.lead + emptyRow(`<${form.tag}`, number, kept, i - kept) + form.end;
       }
       // What comes before this row is in the row before it, if that one is open.
-      const lead = form.open && i > start ? form.lead.length : 0;
-      const first = beforeNumber.slice(lead) + i + afterNumber;
-      const row = rows[i];
-      const was = sameStatics && from[i] >= 0 ? before[from[i]] : undefined;
-      html += was ? this.slotsOf(row, was, statics, first) : rowHTML(row, statics, first);
-      [this.now, this.then] = [now, then];
+      let start = form.open && i > kept ? statics[0].slice(form.lead.length) : statics[0];
+      const first = i;
+      let end = i;
+      while (end < rows.length && !(leavesOut && stays(end))) end++;
+      for (; i < end; i++) {
+        if (i === first) start = numberRow(start, number, i, end - i);
+        else start = i === end - 1 ? numberRow(statics[0], number, i, 0) : statics[0];
+        const row = rows[i];
+        const was = sameStatics && from[i] >= 0 ? before[from[i]] : undefined;
+        html += was ? this.slotsOf(row, was, statics, start) : rowHTML(row, statics, start);
+        [this.now, this.then] = [now, then];
+      }
     }
     [this.now, this.then] = [now, then];
     return html;
@@ -244,12 +236,20 @@ class Writer {
   }
 }
 
+/** Whether a slot has elements with the same names as before, so that they pair without a mark. */
+function sameElements(now: Context, html: string, then: Context, before: string, inText: boolean): boolean {
+  if (!html.includes("<") && !before.includes("<")) return inText || (html !== "" && before !== "");
+  if (html === "" || before === "") return false;
+  const { shape } = pieceOf(now, html);
+  return shape !== undefined && shape === pieceOf(then, before).shape;
+}
+
 /** The place after the HTML of a value. */
 function placeAfter(place: Context, value: any): Context {
   if (value === null || value === undefined) return place;
   if (typeof value !== "object") {
     const html = String(value);
-    return isOnlyText(place, html) ? place : scan(place, html).end;
+    return isOnlyText(place, html) ? place : pieceOf(place, html).end;
   }
   if (!isPart(value)) return place;
   if (!isList(value)) return placeAfterParts(place, value, value.s!);
@@ -268,16 +268,13 @@ function placeAfterParts(place: Context, values: any, statics: string[]): Contex
   return place;
 }
 
-/** The elements, texts and comments at the top of the HTML, or undefined if it does not show them. */
-function shapeOf(html: string): string | undefined {
-  const { end, tokens } = scan(CONTENT, html);
-  if (end.open.length + end.loose.length > 0 || tokens.some(({ stray }) => stray)) return undefined;
-  const top = tokens.filter(({ tag, depth }) => (tag.startsWith("#") ? depth === 0 : depth === 1 && !tag.startsWith("/")));
-  // The texts of two tokens are one text.
-  return top.filter(({ tag }, i) => tag !== TEXT || top[i - 1]?.tag !== TEXT).map(({ tag }) => tag).join();
+/** The ids of the rows of each list whose key is `id`. */
+export function rowIdsOf(tree: TreeNode): Set<string> {
+  const ids = new Set<string>();
+  noteRowIds(tree, ids);
+  return ids;
 }
 
-/** Adds the ids of the rows of each list whose key is `id`. */
 function noteRowIds(node: any, ids: Set<string>): void {
   if (!isPart(node)) return;
   const statics = node.s!;

@@ -86,6 +86,8 @@ export class Context implements Place {
 }
 
 const contexts = new Map<string, Context>();
+/** Raw HTML with ever new open elements must not fill the memory. A template has far fewer places. */
+const MOST_CONTEXTS = 10_000;
 
 /** Equal places are one object, so `scanStatic` finds its results. A rest can be any text, so it is not kept. */
 function contextOf(place: Place): Context {
@@ -93,7 +95,10 @@ function contextOf(place: Place): Context {
   if (rest) return new Context(place);
   const key = [kind, quote, tag, open, loose, escaped].join("\0");
   let context = contexts.get(key);
-  if (!context) contexts.set(key, (context = new Context(place)));
+  if (!context) {
+    context = new Context(place);
+    if (contexts.size < MOST_CONTEXTS) contexts.set(key, context);
+  }
   return context;
 }
 
@@ -156,10 +161,9 @@ const endTags = new Map<string, RegExp>();
 export function scan(from: Context, html: string): Scanned {
   const text = from.rest + html;
   const tokens: Token[] = [];
-  const at: Place = {
-    kind: from.kind, rest: "", quote: from.quote, tag: from.tag,
-    open: from.open, loose: from.loose, escaped: from.escaped,
-  };
+  const elements = new OpenElements([...from.open], [...from.loose]);
+  const { open, loose } = elements;
+  const at: Place = { kind: from.kind, rest: "", quote: from.quote, tag: from.tag, open, loose, escaped: from.escaped };
   let i = 0;
 
   const find = (pattern: RegExp): RegExpExecArray | null => {
@@ -181,41 +185,39 @@ export function scan(from: Context, html: string): Scanned {
     }
   };
 
-  const add = (tag: string, depth = at.open.length, stray = false, empty = false): void => {
+  const add = (tag: string, depth = open.length, stray = false, empty = false): void => {
     tokens.push({ tag, depth, stray, empty, left: text.length - i });
   };
 
   const endOfTag = (selfClosing: boolean): void => {
     const { tag } = at;
     const name = tag.replace("/", "");
-    if (tag === name && RAW.has(name) && !isForeign(at.open)) {
-      add(tag, at.open.length + 1, leavesTable(at.open, tag));
+    if (tag === name && RAW.has(name) && !isForeign(open)) {
+      add(tag, open.length + 1, leavesTable(open, tag));
       at.kind = "raw";
       return;
     }
-    const elements = new OpenElements([...at.open], [...at.loose]);
     if (tag === name) {
-      const leaves = leavesTable(at.open, tag);
+      const leaves = leavesTable(open, tag);
       const depth = elements.start(tag, selfClosing);
-      add(tag, depth, leaves, depth > elements.open.length);
+      add(tag, depth, leaves, depth > open.length);
     } else {
       const ends = elements.end(name) || RAW.has(name);
-      add(tag, elements.open.length, !ends);
+      add(tag, open.length, !ends);
     }
-    ({ open: at.open, loose: at.loose } = elements);
     at.kind = "content";
     at.tag = tag === "pre" || tag === "listing" ? tag : "";
   };
 
   const inText = (): void => {
     at.tag = "";
-    const open = text.indexOf("<", i);
-    if (open !== i) {
-      const piece = text.slice(i, open < 0 ? undefined : open);
-      add(TEXT, at.open.length, isInTable(at.open) && NOT_SPACE.test(piece));
-      if (open < 0) return wait(text.length - (OPEN_CHARACTER.exec(piece)?.[0].length ?? 0));
+    const next = text.indexOf("<", i);
+    if (next !== i) {
+      const piece = text.slice(i, next < 0 ? undefined : next);
+      add(TEXT, open.length, isInTable(open) && NOT_SPACE.test(piece));
+      if (next < 0) return wait(text.length - (OPEN_CHARACTER.exec(piece)?.[0].length ?? 0));
     }
-    i = open;
+    i = next;
     if (UNFINISHED.test(text.slice(i, i + 200))) return wait(i);
     const tag = find(TAG);
     if (tag) {
@@ -330,4 +332,48 @@ export function scan(from: Context, html: string): Scanned {
     else inTag();
   }
   return { from, end: contextOf(at), tokens };
+}
+
+/** What is known of the HTML of one value. */
+export interface Piece {
+  from: Context;
+  end: Context;
+  /** The elements, texts and comments at the top of the HTML, or undefined if it does not show them. */
+  shape: string | undefined;
+}
+
+let pieces = new Map<string, Piece>();
+let piecesBefore = pieces;
+
+/** The next update needs the pieces of this one, because most values stay. */
+export function forgetPieces(): void {
+  piecesBefore = pieces;
+  pieces = new Map();
+}
+
+/** Scans the HTML of a value. */
+export function pieceOf(from: Context, html: string): Piece {
+  let piece = pieces.get(html) ?? piecesBefore.get(html);
+  if (piece?.from !== from) {
+    const { end, tokens } = scan(from, html);
+    piece = { from, end, shape: end === afterElement(from) ? shapeOf(tokens, from.open.length) : undefined };
+  }
+  pieces.set(html, piece);
+  return piece;
+}
+
+/** `outside` is the number of the elements around the tokens. */
+function shapeOf(tokens: Token[], outside: number): string | undefined {
+  const top: string[] = [];
+  for (const { tag, depth: all, stray } of tokens) {
+    const depth = all - outside;
+    if (stray || depth < 0) return undefined;
+    if (tag.startsWith("/")) continue;
+    if (!tag.startsWith("#")) {
+      if (depth < 1) return undefined; // it ended an element around it
+      if (depth === 1) top.push(tag);
+      // The texts of two tokens are one text.
+    } else if (depth === 0 && !(tag === TEXT && top[top.length - 1] === TEXT)) top.push(tag);
+  }
+  return top.join();
 }

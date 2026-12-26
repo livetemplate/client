@@ -102,13 +102,13 @@ for (const { name, steps } of cases) {
         const lists = listsWithOps(message.tree);
         const { y, z } = apply(client, wrapper, message);
         const inPlace =
-          lists > 0 && y.filter(({ rule }) => rule === "y8").length === lists && z.map(({ rule }) => rule).join() === "z7";
+          lists > 0 && y.filter(({ rule }) => rule === "y8").length === lists && ["z6", "z7"].includes(z.map(({ rule }) => rule).join());
         const check = (what: string, got: unknown, want: unknown) => {
           if (got !== want) failures.push(`step ${i + 1}, ${what}:\n  ${got}\nwant\n  ${want}`);
         };
         check("the page", wrapper.innerHTML, parsed(step.html).innerHTML);
         check("the rebuilt HTML", parsed(client.treeRenderer.render(client.getTreeState())).innerHTML, parsed(step.html).innerHTML);
-        if (step.inPlace) check("changed only rows", inPlace, true);
+        if (step.inPlace) check("changed row by row", inPlace, true);
         if (step.title !== undefined && entry === "a message") {
           check("the title", document.title, parsed(step.title).textContent);
         }

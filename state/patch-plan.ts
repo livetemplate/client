@@ -7,6 +7,7 @@ import {
   documentOf,
   elementsIn,
   findAll,
+  findFrom,
   firstElementOf,
   firstOf,
   htmlOf,
@@ -36,9 +37,48 @@ import { fullHTML, type Rendered, type RowPlan } from "./render";
 export class NeedsAllRows extends Error {}
 
 /** Elements that the rule for the user owns, so an equal one can still need a write. */
-const FIELDS = "input,textarea,select,details,dialog,[popover]";
-/** `isEqualNode` does not compare what is in a <template>. */
-const LOOK_INSIDE = `${FIELDS},template`;
+export const FIELDS = "input,textarea,select,details,dialog,[popover]";
+/** Elements that need a look although they are equal. `isEqualNode` does not compare what is in a <template>. */
+export const LOOK_INSIDE = `${FIELDS},template`;
+
+/**
+ * What one update asks the page before it changes. All Plans of the update share it, so
+ * a list in which each row changes does not ask for each row.
+ */
+export class PageBefore {
+  /** The elements that did not take their last update. */
+  readonly refused: Set<Element>;
+  /** The elements with one of them in it. */
+  readonly stale: Set<Node>;
+  /** The elements with something in them that the client owns. */
+  readonly owned: Set<Node>;
+  /** The element with the focus, and those around it. */
+  readonly focused: Set<Node>;
+
+  constructor(
+    root: Element,
+    readonly hooks: PatchHooks,
+    readonly memory: PageMemory
+  ) {
+    this.refused = new Set(memory.refusedIn(root));
+    this.stale = pathsTo(this.refused, root);
+    this.owned = pathsTo(hooks.owned(root), root);
+    const { activeElement } = documentOf(root);
+    this.focused = pathsTo(activeElement && contains(root, activeElement) ? [activeElement] : [], root);
+  }
+
+  /** Whether an equal element can still need a write. */
+  needsALook(live: Node): boolean {
+    return this.stale.has(live) || this.owned.has(live);
+  }
+
+  /** Whether the content of an element can be older than the old tree. */
+  isUnsure(el: Element): boolean {
+    if (this.refused.size === 0) return false;
+    for (let n: Node | null = el; n; n = parentOf(n)) if (this.refused.has(n as Element)) return true;
+    return false;
+  }
+}
 
 /** An element of the page and its new HTML. */
 export interface ElementPlan {
@@ -80,7 +120,7 @@ export interface ChildrenPlan {
 }
 
 /** An element that went and came at another place. */
-export interface Adoption {
+interface Adoption {
   live: Element;
   to: Element;
   plan?: ElementPlan;
@@ -124,6 +164,7 @@ export class Plan {
   readonly pairing: Pairing;
   readonly lists: RowPlan[];
   private readonly slots: string[];
+  private readonly memory: PageMemory;
   readonly marks: Marks | undefined;
   /** The elements of the new HTML with a part in them that has a mark. */
   private readonly marked = new Set<Node>();
@@ -131,13 +172,6 @@ export class Plan {
   private readonly open = new Set<Node>();
   /** Those with something in them that `isEqualNode` does not answer. */
   private readonly looks = new Set<Node>();
-  /** The elements of the page with something in them that refused. */
-  private readonly stale: Set<Node>;
-  private readonly refused: Set<Element>;
-  /** The elements of the page with something in them that the client owns. */
-  private readonly owned: Set<Node>;
-  /** The element with the focus, and those around it. */
-  readonly focused: Set<Node>;
   private readonly hasShadows: boolean;
   /** The open <details> of the new HTML that are in a group. */
   readonly opened: Element[] = [];
@@ -154,15 +188,18 @@ export class Plan {
 
   /** How often the page or the new HTML has the key of a field. */
   private fields: Map<string, number> | undefined;
-  private readonly spaces = new Map<RowPlan, ChildNode[]>();
+  private readonly parsed = new Map<string, Element[]>();
+  /** By the HTML of the rows. The parser can leave out a row, so by the name of the parent too. */
+  private readonly spaces = new Map<string[], Map<string, ChildNode[]>>();
 
   constructor(
     private readonly live: Element,
     private readonly to: Element,
-    private readonly hooks: PatchHooks,
-    private readonly memory: PageMemory,
+    private readonly page: PageBefore,
     rendered?: Rendered
   ) {
+    const { memory } = page;
+    this.memory = memory;
     this.pairing = new Pairing(memory.keys);
     this.lists = rendered?.lists ?? [];
     this.slots = rendered?.slots ?? [];
@@ -176,45 +213,46 @@ export class Plan {
     }
     this.look(to);
     this.hasShadows = findAll(to, "template[shadowrootmode]").length > 0;
-    this.refused = new Set(memory.refusedIn(live));
-    this.stale = pathsTo(this.refused, live);
-    this.owned = pathsTo(hooks.owned(live), live);
-    const { activeElement } = documentOf(live);
-    this.focused = pathsTo(activeElement && contains(live, activeElement) ? [activeElement] : [], live);
   }
 
   private look(root: Element): void {
-    for (const el of findAll(root, LOOK_INSIDE)) {
+    for (const el of findFrom(root, LOOK_INSIDE)) {
       addPath(this.looks, el, this.to);
       if (matches(el, "details[name][open]")) this.opened.push(el);
     }
   }
 
-  /** Whether the content of an element can be older than the old tree. */
-  isUnsure(el: Element): boolean {
-    if (this.refused.size === 0) return false;
-    for (let n: Node | null = el; n; n = parentOf(n)) if (this.refused.has(n as Element)) return true;
-    return false;
+  /** Whether an equal element can need a write, because of what is in it. */
+  private needsALook(live: Element, to: Element): boolean {
+    return this.looks.has(to) || this.marked.has(to) || this.page.needsALook(live);
   }
 
-  /** Undefined: nothing to do. `same`: the two are known to be equal. */
-  planElement(live: Element, to: Element, same: boolean, unsure: boolean): ElementPlan | undefined {
-    const { hooks, memory } = this;
+  private isSame(live: Element, to: Element): boolean {
+    return !this.open.has(to) && isEqual(live, to);
+  }
+
+  /** Undefined: nothing to do. `same`: whether the two are equal, if that is known. */
+  planElement(live: Element, to: Element, same: boolean | undefined, unsure: boolean): ElementPlan | undefined {
+    const { hooks, memory, stale, refused } = this.page;
+    const look = this.needsALook(live, to);
+    same ??= this.isSame(live, to);
+    // Most elements are equal, so the questions come after this.
+    if (same && !look) return undefined;
     const plan: ElementPlan = { live, to, refused: false, differs: true, field: false };
     if (!hooks.guard(live, () => this.inFull(to))) return { ...plan, refused: true };
-    hooks.own(live, to);
+    let written = hooks.own(live, to);
     if (hooks.skip(live, to)) {
-      memory.leave(live);
+      memory.leave(live, stale.has(live));
       return undefined;
     }
-    unsure = memory.wasLeft(live) || unsure || this.refused.has(live);
+    unsure = memory.wasLeft(live) || unsure || refused.has(live);
     memory.took(live);
     if (this.hasShadows && shadowOf(live)) {
       for (const el of elementsIn(to)) if (matches(el, "template[shadowrootmode]")) removeNode(el);
+      written = true;
     }
-    const touched = this.owned.has(live) || this.stale.has(live);
-    if (!same || touched) same = !this.open.has(to) && isEqual(live, to);
-    if (same && !touched && !this.looks.has(to) && !this.marked.has(to)) return undefined;
+    if (written) same = this.isSame(live, to);
+    if (same && !look) return undefined;
 
     plan.differs = !same;
     plan.field = matches(to, FIELDS);
@@ -250,7 +288,7 @@ export class Plan {
       texts = [];
       if (partner) {
         // Two equal parents have equal children only at the same place, and this pair can cross.
-        const inside = this.planElement(partner, n, false, unsure);
+        const inside = this.planElement(partner, n, undefined, unsure);
         if (inside) plan.plans.push(inside);
       } else if (!run && !this.adopted.has(n)) {
         this.fillRows(n);
@@ -274,24 +312,21 @@ export class Plan {
     unsure: boolean
   ): ChildrenPlan | undefined | null {
     const plan: ChildrenPlan = { live, to, fits: true, texts: [], end: [], gone: [], plans: [] };
-    const pairs: [Element, Element][] = [];
+    const pairs: [Element, Element, boolean][] = [];
     let a = firstOf(live);
     let b = firstOf(to);
     for (; a && b; a = nextOf(a), b = nextOf(b)) {
       if (isElement(a) && isElement(b)) {
         if (this.adoptedLive.has(a) || this.adopted.has(b)) return null;
-        if (!same) {
-          if (!this.pairing.alike(a, b)) return null;
-          pairs.push([a, b]);
-        } else if (this.looks.has(b) || this.marked.has(b) || this.stale.has(a) || this.owned.has(a)) {
-          pairs.push([a, b]);
-        }
+        const equal = same || this.isSame(a, b);
+        if (!equal && !this.pairing.alike(a, b)) return null;
+        if (!equal || this.needsALook(a, b)) pairs.push([a, b, equal]);
       } else if (typeOf(a) !== typeOf(b)) return null;
       else if (!same && a.nodeValue !== b.nodeValue) plan.texts.push([a, b.nodeValue]);
     }
     if (a || b) return null;
-    for (const [from, wanted] of pairs) {
-      const inside = this.planElement(from, wanted, same, unsure);
+    for (const [from, wanted, equal] of pairs) {
+      const inside = this.planElement(from, wanted, equal, unsure);
       if (inside) plan.plans.push(inside);
     }
     return plan.texts.length + plan.plans.length > 0 ? plan : undefined;
@@ -354,7 +389,7 @@ export class Plan {
         const els = [part.el];
         if (!this.adopted.has(part.el)) units.push({ kind: "static", to: els, els, count: 1 });
       } else if (part.kind === "slot") {
-        const els = elementsIn(parseIn(to, this.slots[part.slot]));
+        const els = this.elementsOf(this.slots[part.slot], to);
         units.push({ kind: "slot", to: part.els, els, count: els.length });
       } else if (part.kind === "empty") {
         units.push({ kind: "list", list: part.list, rows: [], count: this.lists[part.list].old!.d.length });
@@ -367,6 +402,15 @@ export class Plan {
       }
     }
     return units;
+  }
+
+  /** The elements of a slot of the old tree. Many slots have the same HTML. */
+  private elementsOf(html: string, parent: Element): Element[] {
+    if (!html.includes("<")) return [];
+    const key = `${nameOf(parent)} ${html}`;
+    let els = this.parsed.get(key);
+    if (!els) this.parsed.set(key, (els = elementsIn(parseIn(parent, html))));
+    return els;
   }
 
   /** The key that a row had, as `NodeKeys` gives it. */
@@ -464,7 +508,7 @@ export class Plan {
     const written: RowsPart[] = [];
     const isKnown = (at: number): boolean => {
       const el = had[plan.from[at]];
-      return known && !!el && !this.stale.has(el) && !this.owned.has(el) && !used.has(el);
+      return known && !!el && !this.page.needsALook(el) && !used.has(el);
     };
     for (const rows of part.rows) {
       if (!rows.kept) {
@@ -549,17 +593,19 @@ export class Plan {
   private rowNodes({ s, d, m }: TreeNode, parent: Element, first: number, count: number): ChildNode[] {
     const nodes = nodesIn(parseIn(parent, fullHTML({ s, m, d: d.slice(first, first + count + 1) })));
     const start = nodes.findIndex(isElement);
+    if (start < 0) return []; // such as a <tr> in a <div>
     let end = start;
     for (let left = count; left > 0 && end < nodes.length; end++) if (isElement(nodes[end])) left--;
     return nodes.slice(start, end);
   }
 
   /** What the template has between two rows of a list. */
-  spaceOf(plan: RowPlan, parent: Element): ChildNode[] {
-    let space = this.spaces.get(plan);
+  spaceOf({ now }: RowPlan, parent: Element): ChildNode[] {
+    const known = this.spaces.get(now.s!) ?? new Map<string, ChildNode[]>();
+    let space = known.get(nameOf(parent));
     if (!space) {
-      const nodes = this.rowNodes(plan.now, parent, 0, 2);
-      this.spaces.set(plan, (space = nodes.filter((n) => !isElement(n))));
+      space = this.rowNodes(now, parent, 0, 2).filter((n) => !isElement(n));
+      if (now.d.length > 1) this.spaces.set(now.s!, known.set(nameOf(parent), space));
     }
     return space;
   }
@@ -595,7 +641,7 @@ export class Plan {
       for (const top of tops) {
         if (seen.has(top)) continue;
         seen.add(top);
-        for (const el of [top, ...(firstElementOf(top) ? findAll(top, this.pairing.keyed) : [])]) {
+        for (const el of findFrom(top, this.pairing.keyed)) {
           const key = this.pairing.keyOf(el);
           if (key === undefined) continue;
           const k = `${namespaceOf(el)} ${nameOf(el)} ${key}`;
@@ -653,7 +699,7 @@ export class Plan {
     this.adopted.set(to, adoption);
     this.adoptedLive.add(live);
     if (top !== to) push(this.adoptedIn, top, adoption);
-    adoption.plan = this.planElement(live, to, false, this.isUnsure(live));
+    adoption.plan = this.planElement(live, to, undefined, this.page.isUnsure(live));
   }
 
   /** The new part that an element of the new HTML comes with. */

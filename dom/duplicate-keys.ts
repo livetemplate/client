@@ -6,7 +6,7 @@ import type { NodeKeys } from "../utils/node-key";
  * per key per call, so a duplicate that stays on the page warns on every patch.
  *
  * The page stays right, because a repeated key is scoped by its place (see
- * morphByKey), but an element that moves to another parent is then made anew,
+ * state/pairing.ts), but an element that moves to another parent is then made anew,
  * and focus and typed text in it are lost. The cost grows with the number of
  * keyed elements, so callers run this only in debug mode.
  */

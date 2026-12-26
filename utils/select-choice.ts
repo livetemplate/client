@@ -1,19 +1,19 @@
 /**
- * Run `update` on options of a select and keep its choice.
+ * Run `update` on a select and keep its choice.
  *
  * An option that the server newly marks as selected wins. Otherwise the choice
  * stays, whether the user or the server made it, unless the server takes its
  * own mark away. Choices are compared by value, because an update can give an
  * option element another value.
  *
- * morphdom clears the choice when it updates an option, and sets it again only
- * when it updates the whole select.
+ * The browser changes the choice itself when an option comes or goes.
  */
 export function keepChoice<T>(
   select: HTMLSelectElement | null,
   update: () => T
 ): T {
-  if (!select || select.multiple) return update();
+  if (!select) return update();
+  if (select.multiple) return keepChoices(select, update);
   const marked = (): string[] =>
     Array.from(
       select.querySelectorAll<HTMLOptionElement>("option[selected]"),
@@ -39,13 +39,13 @@ export function keepChoice<T>(
   return result;
 }
 
-/**
- * Make each option of a rebuilt select say only what its HTML says. A select
- * that shows one choice picks its first option when none is marked.
- */
-export function unpickDefault(select: HTMLSelectElement): void {
-  select.multiple = true;
+/** With more than one choice, an option that the update changed shows what the server says. */
+function keepChoices<T>(select: HTMLSelectElement, update: () => T): T {
+  const before = new Map(Array.from(select.options, (option) => [option, option.outerHTML]));
+  const result = update();
   for (const option of Array.from(select.options)) {
-    option.selected = option.hasAttribute("selected");
+    const html = before.get(option);
+    if (html !== undefined && html !== option.outerHTML) option.selected = option.hasAttribute("selected");
   }
+  return result;
 }

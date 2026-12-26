@@ -1,5 +1,9 @@
-import { morphByKey } from "../utils/repeated-keys";
-import { keepChoice, unpickDefault } from "../utils/select-choice";
+import { controlKey, countControlKeys } from "../utils/control-key";
+import type { NodeKeys } from "../utils/node-key";
+import { findFrom, isElement, matches, removeNode } from "../utils/read-node";
+import { Pairing } from "./pairing";
+import { patchElement, writeElement } from "./patch";
+import { FIELDS, LOOK_INSIDE, type PageBefore } from "./patch-plan";
 
 /**
  * An element that holds live rows, or holds an element that does: the live one
@@ -13,35 +17,32 @@ export interface Frame {
 
 export type Frames = Map<Node, Frame>;
 
-/** What can change or ask in an element that looks the same: see updateDOM. */
-const NEEDS_A_LOOK = "[lvt-guard],input,textarea,select";
-
-function needsALook(n: ChildNode): boolean {
-  if (n.nodeType !== Node.ELEMENT_NODE) return false;
-  const el = n as Element;
-  return el.matches(NEEDS_A_LOOK) || within(n, NEEDS_A_LOOK).length > 0;
-}
+/** What can change or ask in an element that looks the same: see PageHooks. */
+const NEEDS_A_LOOK = `[lvt-guard],${LOOK_INSIDE}`;
 
 /**
  * Plan how to bring the live page to the state of the rebuilt HTML without
  * touching the rows in `frames`. Returns the work to do, or undefined if the
  * page has to be compared in full. Planning changes nothing.
  *
- * morphdom can't do this alone: it has no way to leave a run of siblings as
- * they are, and it moves them when the number of elements before them changes.
- * So the children of each frame are paired here, in order, between the same
- * rows. morphdom then runs inside each pair and never sees the rows.
+ * The children of each frame are paired here, in order, between the same rows.
+ * Patch then runs inside each pair and never sees the rows.
  *
- * Because each morphdom run sees only its own pair, an element with a key that
- * moves from one to another would be made anew and lose what the user typed.
- * Such an update is compared in full, and so is one with the same key twice in
- * what changes: morphdom needs a key to name one element.
+ * Because each run sees only its own pair, an element with a key that moves from
+ * one to another would be made anew and lose what the user typed. Such an update
+ * is compared in full, and so is one with the same key twice in what changes.
  */
 export function planFrames(
+  wrapper: Element,
   newWrapper: Element,
   frames: Frames,
-  options: any
+  page: PageBefore
 ): (() => void) | undefined {
+  const { keys } = page.memory;
+  const pairing = new Pairing(keys);
+  // It reads all fields of the page, and most updates change no field beside the rows.
+  let controls: Map<string, number> | undefined;
+  const isOnlyOne = (key: string) => (controls ??= countControlKeys(keys, wrapper, newWrapper)).get(key) === 1;
   const pairs = new Map<Node, ChildNode>();
   const same = new Set<Node>();
   const unpaired = new Map<Frame, ChildNode[]>();
@@ -60,7 +61,8 @@ export function planFrames(
     wanted.gaps.forEach((gap, i) => {
       // Most children look the same as before: pair those from both ends first.
       const isSame = (a: ChildNode | undefined, b: ChildNode | undefined): boolean => {
-        if (!a || !b || !a.isEqualNode(b) || (!simple && needsALook(b))) return false;
+        if (!a || !b || !a.isEqualNode(b) || page.needsALook(a)) return false;
+        if (!simple && isElement(b) && findFrom(b, NEEDS_A_LOOK).length > 0) return false;
         pairs.set(b, a);
         same.add(b);
         return true;
@@ -73,7 +75,7 @@ export function planFrames(
       while (end < most && isSame(from[from.length - 1 - end], gap[gap.length - 1 - end])) end++;
       const liveRest = from.slice(start, from.length - end);
       const wantedRest = gap.slice(start, gap.length - end);
-      const used = pairInOrder(liveRest, wantedRest, pairs, options);
+      const used = pairInOrder(liveRest, wantedRest, pairs, pairing);
       for (const n of liveRest) {
         changed.push(n);
         if (!used.has(n)) gone.push(n);
@@ -82,7 +84,7 @@ export function planFrames(
     });
     unpaired.set(frame, gone);
     for (const n of changed) {
-      for (const key of keysIn(n, options)) {
+      for (const key of keysIn(n, keys, isOnlyOne)) {
         if (owners.has(key)) return undefined;
         owners.set(key, n);
       }
@@ -90,7 +92,7 @@ export function planFrames(
   }
   const wantedKeys = new Set<string>();
   for (const to of rebuilt) {
-    for (const key of keysIn(to, options)) {
+    for (const key of keysIn(to, keys, isOnlyOne)) {
       if (wantedKeys.has(key)) return undefined;
       wantedKeys.add(key);
       const owner = owners.get(key);
@@ -98,7 +100,7 @@ export function planFrames(
     }
   }
 
-  const plan = { frames, pairs, same, unpaired, options: { ...options, childrenOnly: false } };
+  const plan = { frames, pairs, same, unpaired, page };
   return () => updateChildren(frames.get(newWrapper)!, newWrapper, plan);
 }
 
@@ -110,7 +112,7 @@ interface Plan {
   same: Set<Node>;
   /** The live nodes that go. */
   unpaired: Map<Frame, ChildNode[]>;
-  options: any;
+  page: PageBefore;
 }
 
 /**
@@ -159,10 +161,10 @@ function pairInOrder(
   live: ChildNode[],
   wanted: ChildNode[],
   pairs: Map<Node, ChildNode>,
-  options: any
+  pairing: Pairing
 ): Set<ChildNode> {
   const used = new Set<ChildNode>();
-  const kind = (n: ChildNode) => `${n.nodeName} ${options.getNodeKey(n) ?? ""}`;
+  const kind = (n: ChildNode) => `${n.nodeName} ${n instanceof Element ? pairing.keyOf(n) ?? "" : ""}`;
   const places = new Map<string, number[]>();
   for (let i = live.length - 1; i >= 0; i--) {
     const k = kind(live[i]);
@@ -183,27 +185,21 @@ function pairInOrder(
   return used;
 }
 
-/** The descendants that match. Most rows are leaves, which need no query. */
-function within(node: ChildNode, selector: string): Element[] {
-  const el = node as Element;
-  return el.firstElementChild ? Array.from(el.querySelectorAll(selector)) : [];
-}
-
-function keysIn(node: ChildNode, options: any): string[] {
-  const keys: string[] = [];
-  const own = options.getNodeKey(node);
-  if (own) keys.push(own);
-  // Everything that can have a morph key: see getNodeKey in updateDOM.
-  for (const el of within(node, `${options.nodeKeys.selector},input,textarea`)) {
-    const key = options.getNodeKey(el);
-    if (key) keys.push(key);
-  }
-  return keys;
+/** The keys of a node and of what is in it. The name of a field is one if the page has it one time. */
+function keysIn(node: ChildNode, keys: NodeKeys, isOnlyOne: (control: string) => boolean): string[] {
+  const keyOf = (el: Element): string | undefined => {
+    const key = keys.of(el);
+    if (key) return key;
+    const control = controlKey(el, keys);
+    return control && isOnlyOne(control) ? control : undefined;
+  };
+  const els = isElement(node) ? findFrom(node, `${keys.selector},input,textarea`) : [];
+  return els.map(keyOf).filter((key): key is string => key !== undefined);
 }
 
 function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
-  const { frames, pairs, same, unpaired, options } = plan;
-  for (const n of unpaired.get(frame) ?? []) n.remove();
+  const { frames, pairs, same, unpaired, page } = plan;
+  unpaired.get(frame)?.forEach(removeNode);
   let before: ChildNode | null = null;
   for (const to of Array.from(toParent.childNodes)) {
     const rows = frame.rows.get(to);
@@ -217,35 +213,26 @@ function updateChildren(frame: Frame, toParent: Node, plan: Plan): void {
     } else if (from && same.has(to)) {
       before = from;
     } else if (from) {
-      if (from.nodeType === Node.ELEMENT_NODE) {
-        morphByKey(from as Element, to as Element, options);
-      } else if (from.nodeValue !== to.nodeValue) {
-        from.nodeValue = to.nodeValue;
-      }
       before = from;
+      if (from instanceof Element) before = patchElement(from, to as Element, page);
+      else if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
     } else {
       frame.live.insertBefore(to, before ? before.nextSibling : frame.live.firstChild);
-      options.onNodeAdded(to);
-      for (const el of within(to, "*")) options.onNodeAdded(el);
+      if (to instanceof Element) page.hooks.added(to);
       before = to;
     }
   }
 }
 
-/** What morphdom does for an element, without a walk over the rows in it. */
+/** What Patch does for one element, without a walk over the rows in it. */
 function updateFrame(frame: Frame, to: Element, plan: Plan): void {
   const { live } = frame;
-  const { options } = plan;
-  if (options.onBeforeElUpdated(live, to) === false) return;
-  for (const { namespaceURI: ns, localName, name, value } of Array.from(to.attributes)) {
-    if (live.getAttributeNS(ns, localName) === value) continue;
-    if (ns) live.setAttributeNS(ns, name, value);
-    else live.setAttribute(name, value);
+  const { hooks, memory } = plan.page;
+  const refused = !hooks.guard(live, () => to);
+  if (!refused) {
+    hooks.own(live, to);
+    memory.took(live);
   }
-  for (const { namespaceURI: ns, localName } of Array.from(live.attributes)) {
-    if (!to.hasAttributeNS(ns, localName)) live.removeAttributeNS(ns, localName);
-  }
-  const select = live.closest("select");
-  if (to instanceof HTMLSelectElement && !to.multiple) unpickDefault(to);
-  keepChoice(select, () => updateChildren(frame, to, plan));
+  const change = { live, to, refused, differs: true, field: matches(to, FIELDS) };
+  writeElement(change, plan.page, () => updateChildren(frame, to, plan));
 }

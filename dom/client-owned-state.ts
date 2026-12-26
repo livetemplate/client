@@ -3,23 +3,23 @@
  *
  * `lvt-el:toggleClass` / `addClass` / `removeClass` / `setAttr` / `toggleAttr` exist to hold
  * client-side UI state (a dropdown's `open`, a disclosure's `expanded`). The server never emits
- * that state, so the incoming `toEl` carries the server's original `class`/attrs and morphdom's
- * attribute diff overwrites the live element — the menu closes under the user on any unrelated
+ * that state, so the incoming `toEl` carries the server's original `class`/attrs, and Patch
+ * would overwrite the live element with them — the menu closes under the user on any unrelated
  * re-render.
  *
- * Copying `fromEl`'s classes onto `toEl` cannot fix this: at morph time `fromEl.classList` is the
+ * Copying `fromEl`'s classes onto `toEl` cannot fix this: during an update `fromEl.classList` is the
  * UNION of the server's tokens and the client's, so copying it would also resurrect classes the
- * server deliberately dropped this render. Hence a record — it answers the one question morphdom
- * cannot: *which of these tokens does the client own?*
+ * server deliberately dropped this render. Hence a record — it answers the one question that the two
+ * elements cannot: *which of these tokens does the client own?*
  *
- * A WeakMap (not a data-* attribute) is what makes the record itself morph-immune, following
+ * A WeakMap (not a data-* attribute) is what keeps the record itself out of an update, following
  * `animatedElements` / `scrollResetPriors` in dom/directives.ts. It also leaves no DOM residue and
  * is collected with the element.
  *
  * Semantics — the client overlay wins on conflict, the server reowns on agreement:
  *
  *   - Conflict (client wants a class the server omits, or vice versa) → re-apply onto `toEl`, so
- *     morphdom stamps it onto the live element. The overlay persists until the client reverses it
+ *     Patch stamps it onto the live element. The overlay persists until the client reverses it
  *     or the element is discarded.
  *   - Agreement (client and server now want the same thing) → drop the entry; the overlay is
  *     redundant and the server reowns the value.
@@ -35,10 +35,19 @@
  * that need to re-arm; this is state that needs to persist. A directive gate would also break every
  * `data-lvt-target` binding, whose resolved target carries no `lvt-el:*` attribute at all.
  */
+import {
+  classesOf,
+  contains,
+  getAttribute,
+  hasAttribute,
+  isInPage,
+  removeAttribute,
+  setAttribute,
+} from "../utils/read-node";
 
 /**
  * One-shot latch guards: runtime-only attributes a directive stamps on the live DOM to record that
- * it has already fired once. The server never emits them, so morphdom strips them on every render
+ * it has already fired once. The server never emits them, so an update strips them
  * unless we copy them onto `toEl` — and the directive then re-fires on every unrelated re-render.
  *
  * Unlike the overlay below, these ARE gated on their directive still being present: they are
@@ -49,7 +58,7 @@
  * to ship broken: it enumerated two of the three guards, and the third was simply forgotten. A new
  * one-shot directive registers a row here instead of hand-writing another branch.
  *
- * (`lvt-fx:animate` needs no row — it latches via a WeakSet, which morphdom cannot touch.)
+ * (`lvt-fx:animate` needs no row — it latches via a WeakSet, which an update cannot touch.)
  */
 const ONE_SHOT_GUARDS: ReadonlyArray<{
   /** the runtime-only attribute the directive stamps */
@@ -75,18 +84,20 @@ const ONE_SHOT_GUARDS: ReadonlyArray<{
   { guard: "data-lvt-scroll-sticky", value: "1", directive: "lvt-fx:scroll", directiveValue: "bottom-sticky" },
 ];
 
-/** Copy any still-armed one-shot guards onto `toEl` so morphdom keeps them. */
-export function preserveOneShotGuards(fromEl: Element, toEl: Element): void {
+/** Copy any still-armed one-shot guards onto `toEl`, so that the update keeps them. True if there is one. */
+export function preserveOneShotGuards(fromEl: Element, toEl: Element): boolean {
+  let copied = false;
   for (const { guard, value, directive, directiveValue } of ONE_SHOT_GUARDS) {
-    if (fromEl.getAttribute(guard) !== value) continue;
+    if (getAttribute(fromEl, guard) !== value) continue;
     const stillArmed =
       directiveValue === undefined
-        ? toEl.hasAttribute(directive)
-        : toEl.getAttribute(directive) === directiveValue;
-    if (stillArmed) {
-      toEl.setAttribute(guard, value);
-    }
+        ? hasAttribute(toEl, directive)
+        : getAttribute(toEl, directive) === directiveValue;
+    if (!stillArmed) continue;
+    setAttribute(toEl, guard, value);
+    copied = true;
   }
+  return copied;
 }
 
 /** The attributes that the page has by the client, and not by the server. */
@@ -96,7 +107,7 @@ export function ownedAttributes(element: Element): string[] {
   if (state && state.classes.size > 0) names.push("class");
   // An effect of lvt-fx: puts its style on the element while it runs.
   if (
-    element.hasAttribute("style") &&
+    hasAttribute(element, "style") &&
     ((element as any).__lvtHighlighting || (element as HTMLElement).style?.animation.includes("lvt-"))
   ) {
     names.push("style");
@@ -113,12 +124,25 @@ interface OwnedState {
 
 const ownedState = new WeakMap<Element, OwnedState>();
 
+/** The elements in the page that have a record in this file. A WeakMap gives no list of them. */
+const recorded = new Set<Element>();
+
+/** The elements in `root` on which an update must ask this file, also if their HTML is equal. */
+export function* recordedIn(root: Element): Iterable<Element> {
+  for (const el of recorded) {
+    if (!ownedState.has(el) && !heldAttrs.has(el)) recorded.delete(el);
+    else if (contains(root, el)) yield el;
+    else if (!isInPage(el)) recorded.delete(el);
+  }
+}
+
 function stateFor(element: Element): OwnedState {
   let state = ownedState.get(element);
   if (!state) {
     state = { classes: new Map(), attrs: new Map() };
     ownedState.set(element, state);
   }
+  recorded.add(element);
   return state;
 }
 
@@ -139,11 +163,10 @@ export function recordAttr(element: Element, name: string, value: string | null)
 
 /**
  * Re-apply an element's client-owned state — the lvt-el: overlay, then any held attributes (see
- * the end of this file) — onto the incoming `toEl`, from onBeforeElUpdated.
+ * the end of this file) — onto the incoming `toEl`.
  *
- * Writing to `toEl` rather than `fromEl` is the whole trick: morphdom calls onBeforeElUpdated
- * BEFORE morphAttrs(fromEl, toEl), and morphAttrs copies toEl's attributes ONTO the live element.
- * So whatever we put on `toEl` here is what morphdom stamps onto the live DOM.
+ * Writing to `toEl` rather than `fromEl` is the whole trick: Patch calls this BEFORE it copies
+ * toEl's attributes ONTO the live element. So whatever we put on `toEl` here is what the page gets.
  *
  * Entries that the server has come to agree with are dropped as we go (see the file header).
  *
@@ -151,11 +174,15 @@ export function recordAttr(element: Element, name: string, value: string | null)
  * with name `class`) replaces the class list wholesale, so it has to land first and let the
  * per-token class overlay layer on top. The other order would let setAttr stomp the classes the
  * overlay had just restored.
+ *
+ * False if the element has no such state.
  */
-export function reapplyClientOwnedState(fromEl: Element, toEl: Element): void {
+export function reapplyClientOwnedState(fromEl: Element, toEl: Element): boolean {
+  if (!ownedState.has(fromEl) && !heldAttrs.has(fromEl)) return false;
   reapplyOverlay(fromEl, toEl);
   // Held attributes go last: a lock outranks both the server's value and the lvt-el: overlay.
   reapplyHeldAttrs(fromEl, toEl);
+  return true;
 }
 
 function reapplyOverlay(fromEl: Element, toEl: Element): void {
@@ -165,26 +192,27 @@ function reapplyOverlay(fromEl: Element, toEl: Element): void {
   for (const [name, value] of state.attrs) {
     // getAttribute already returns null for an absent attribute, which is exactly how a
     // client-side removal is recorded — so the two representations compare directly.
-    if (toEl.getAttribute(name) === value) {
+    if (getAttribute(toEl, name) === value) {
       state.attrs.delete(name); // server agrees — it reowns the attribute
       continue;
     }
     if (value === null) {
-      toEl.removeAttribute(name);
+      removeAttribute(toEl, name);
     } else {
-      toEl.setAttribute(name, value);
+      setAttribute(toEl, name, value);
     }
   }
 
+  const classes = classesOf(toEl);
   for (const [className, added] of state.classes) {
-    if (toEl.classList.contains(className) === added) {
+    if (classes.contains(className) === added) {
       state.classes.delete(className); // server agrees — it reowns the class
       continue;
     }
     if (added) {
-      toEl.classList.add(className);
+      classes.add(className);
     } else {
-      toEl.classList.remove(className);
+      classes.remove(className);
     }
   }
 
@@ -207,9 +235,8 @@ function reapplyOverlay(fromEl: Element, toEl: Element): void {
  *   - The overlay never restores anything. A hold remembers the value the server last rendered
  *     and `releaseAttr` puts it back, so a `disabled` the server emitted mid-request is not lost.
  *
- * Attributes are enough even for `disabled`, which morphdom syncs as a PROPERTY on
- * input/select/textarea: `disabled` is a reflected attribute, so setting it on the freshly parsed
- * `toEl` sets `toEl.disabled` too, and morphdom copies that onto the live control.
+ * Attributes are enough even for `disabled`: it is a reflected attribute, so the live control
+ * gets the property with it.
  *
  * An element holds one value per attribute. A second `holdAttr` on a held attribute updates the
  * held value and keeps the remembered server value; the first `releaseAttr` ends the hold.
@@ -230,13 +257,14 @@ export function holdAttr(element: Element, name: string, value: string): void {
     held = new Map();
     heldAttrs.set(element, held);
   }
+  recorded.add(element);
   const existing = held.get(name);
   if (existing) {
     existing.value = value;
   } else {
-    held.set(name, { value, server: element.getAttribute(name) });
+    held.set(name, { value, server: getAttribute(element, name) });
   }
-  element.setAttribute(name, value);
+  setAttribute(element, name, value);
 }
 
 /**
@@ -252,9 +280,9 @@ export function releaseAttr(element: Element, name: string): boolean {
   if (held.size === 0) heldAttrs.delete(element);
 
   if (entry.server === null) {
-    element.removeAttribute(name);
+    removeAttribute(element, name);
   } else {
-    element.setAttribute(name, entry.server);
+    setAttribute(element, name, entry.server);
   }
   return true;
 }
@@ -264,7 +292,7 @@ function reapplyHeldAttrs(fromEl: Element, toEl: Element): void {
   if (!held) return;
 
   for (const [name, entry] of held) {
-    entry.server = toEl.getAttribute(name);
-    toEl.setAttribute(name, entry.value);
+    entry.server = getAttribute(toEl, name);
+    setAttribute(toEl, name, entry.value);
   }
 }

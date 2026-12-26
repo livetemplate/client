@@ -907,7 +907,7 @@ export class EventDelegator {
     const delegated: Set<string> = (wrapperElement as any)[delegatedKey] || new Set();
 
     // Track all listeners (direct + delegated) on wrapper for teardown
-    // Prune stale entries from elements replaced by morphdom
+    // Prune stale entries from elements that an update replaced
     const listenersKey = `__lvt_el_listeners_${wrapperId}`;
     const allListeners: Array<{ el: Element; event: string; handler: EventListener; guardKey?: string }> =
       ((wrapperElement as any)[listenersKey] || []).filter(

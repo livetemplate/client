@@ -1,3 +1,5 @@
+import { countOf, findFrom, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
+
 /**
  * The elements that can need a handler since the last look for lvt-* attributes:
  * those that an update, a script or a handler added, and those that an update changed.
@@ -36,7 +38,7 @@ export class Changes {
 
   /** Looks at an element and those inside it, as if it is new. */
   add(el: Element): void {
-    for (let n: Element | null = el; n && n !== this.element; n = n.parentElement) {
+    for (let n: Element | null = el; n && n !== this.element; n = parentElementOf(n)) {
       if (this.roots.has(n)) return;
     }
     this.roots.add(el);
@@ -49,12 +51,9 @@ export class Changes {
 
   /** The elements that match and that are still in the page. */
   find(selector: string): Element[] {
-    const own = [...this.touched, ...this.named].filter((el) => el.matches(selector));
-    const inside = this.places().flatMap((el) => [
-      ...(el.matches(selector) ? [el] : []),
-      ...Array.from(el.querySelectorAll(selector)),
-    ]);
-    return Array.from(new Set([...own, ...inside])).filter((el) => el.isConnected);
+    const own = [...this.touched, ...this.named].filter((el) => matches(el, selector));
+    const inside = this.places().flatMap((el) => findFrom(el, selector));
+    return Array.from(new Set([...own, ...inside])).filter(isInPage);
   }
 
   /**
@@ -65,15 +64,19 @@ export class Changes {
   places(): Element[] {
     this.note(this.observer.takeRecords());
     const crowded = new Map<Element | null, number>();
-    for (const { parentElement } of this.roots) {
-      crowded.set(parentElement, (crowded.get(parentElement) ?? 0) + 1);
+    for (const el of this.roots) {
+      const parent = parentElementOf(el);
+      crowded.set(parent, (crowded.get(parent) ?? 0) + 1);
     }
     crowded.forEach((n, parent) => {
-      if (!parent || n === 1 || n * 4 < parent.childElementCount) crowded.delete(parent);
+      if (!parent || n === 1 || n * 4 < countOf(parent)) crowded.delete(parent);
     });
     // In the sequence of the new elements, because the handlers get them in it.
     return Array.from(
-      new Set(Array.from(this.roots, (el) => (crowded.has(el.parentElement) ? el.parentElement! : el)))
+      new Set(Array.from(this.roots, (el) => {
+        const parent = parentElementOf(el);
+        return parent && crowded.has(parent) ? parent : el;
+      }))
     );
   }
 
@@ -81,7 +84,7 @@ export class Changes {
     for (const { addedNodes, removedNodes } of records) {
       removedNodes.forEach((n) => this.roots.delete(n as Element));
       addedNodes.forEach((n) => {
-        if (n.nodeType === Node.ELEMENT_NODE) this.add(n as Element);
+        if (isElement(n)) this.add(n);
       });
     }
   }

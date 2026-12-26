@@ -19,11 +19,12 @@ function method<A extends unknown[], T, N extends Node = Node>(
   owner: () => object,
   name: string
 ): (n: N, ...args: A) => T {
-  let run: ((this: Node, ...args: A) => T) | undefined;
-  return (n, ...args) => {
-    run ??= (owner() as Record<string, (this: Node, ...args: A) => T>)[name];
-    return run.call(n, ...args);
-  };
+  let run: ((this: Node, ...args: unknown[]) => T) | undefined;
+  // These run very often, and a list of arguments would make an array each time.
+  return ((n: N, a?: unknown, b?: unknown, c?: unknown) => {
+    run ??= (owner() as Record<string, (this: Node, ...args: unknown[]) => T>)[name];
+    return run.call(n, a, b, c);
+  }) as unknown as (n: N, ...args: A) => T;
 }
 
 const node = () => Node.prototype;
@@ -35,6 +36,7 @@ export const parentOf = reader<ParentNode | null>(node, "parentNode");
 export const firstOf = reader<ChildNode | null>(node, "firstChild");
 export const nextOf = reader<ChildNode | null>(node, "nextSibling");
 export const previousOf = reader<ChildNode | null>(node, "previousSibling");
+export const parentElementOf = reader<Element | null>(node, "parentElement");
 export const isInPage = reader<boolean>(node, "isConnected");
 export const textOf = reader<string | null>(node, "textContent");
 export const documentOf = reader<Document>(node, "ownerDocument");
@@ -45,12 +47,16 @@ const cloneNode = method<[boolean?], Node>(node, "cloneNode");
 
 export const firstElementOf = reader<Element | null, Element>(element, "firstElementChild");
 export const nextElementOf = reader<Element | null, Element>(element, "nextElementSibling");
+export const countOf = reader<number, Element>(element, "childElementCount");
+export const classesOf = reader<DOMTokenList, Element>(element, "classList");
 export const attributesOf = reader<NamedNodeMap, Element>(element, "attributes");
 export const namespaceOf = reader<string | null, Element>(element, "namespaceURI");
 export const shadowOf = reader<ShadowRoot | null, Element>(element, "shadowRoot");
 export const htmlOf = reader<string, Element>(element, "innerHTML");
 export const getAttribute = method<[string], string | null, Element>(element, "getAttribute");
 export const hasAttribute = method<[string], boolean, Element>(element, "hasAttribute");
+const hasAttributes = method<[], boolean, Element>(element, "hasAttributes");
+export const closest = method<[string], Element | null, Element>(element, "closest");
 export const matches = method<[string], boolean, Element>(element, "matches");
 export const findAll = method<[string], NodeListOf<Element>, Element>(element, "querySelectorAll");
 export const setAttribute = method<[string, string], void, Element>(element, "setAttribute");
@@ -59,9 +65,17 @@ const getAttributeNS = method<[string | null, string], string | null, Element>(e
 const hasAttributeNS = method<[string | null, string], boolean, Element>(element, "hasAttributeNS");
 const removeAttributeNS = method<[string | null, string], void, Element>(element, "removeAttributeNS");
 const setAttributeNode = method<[Attr], Attr | null, Element>(element, "setAttributeNode");
-export { cloneNode as cloneOf, removeAttribute };
+export const dispatch = method<[Event], boolean, Element>(() => EventTarget.prototype, "dispatchEvent");
+export { cloneNode as cloneOf, hasAttributeNS, removeAttribute, setAttributeNode };
 
 export const isElement = (n: Node): n is Element => typeOf(n) === 1;
+
+/** The element itself, if it matches, and all in it that match. */
+export function findFrom(el: Element, selector: string): Element[] {
+  const found = matches(el, selector) ? [el] : [];
+  // Most elements are leaves, which need no query.
+  return firstElementOf(el) ? found.concat(Array.from(findAll(el, selector))) : found;
+}
 
 /** The elements directly in an element. */
 export function elementsIn(parent: Element): Element[] {
@@ -86,7 +100,9 @@ export function nodesIn(parent: Node): ChildNode[] {
 export function fill(el: Element, html: string): void {
   const target = /<noscript[\s>]/i.test(html) ? (document.importNode(el, false) as Element) : el;
   target.innerHTML = `<!---->${html}`;
-  removeNode(firstOf(target)!);
+  const first = firstOf(target);
+  // A policy for Trusted Types can take the comment out.
+  if (first && typeOf(first) === 8 && first.nodeValue === "") removeNode(first);
   if (target === el) return;
   nodesIn(el).forEach(removeNode);
   for (const n of nodesIn(target)) insertBefore(el, n, null);
@@ -129,6 +145,18 @@ export function childAround(parent: Element, n: Node): Element | null {
   let child: Node | null = n;
   while (child && parentOf(child) !== parent) child = parentOf(child);
   return child as Element | null;
+}
+
+/** Whether two elements have the same attributes, in the same order. */
+export function sameAttributes(a: Element, b: Element): boolean {
+  if (!hasAttributes(a) && !hasAttributes(b)) return true;
+  const these = attributesOf(a);
+  const those = attributesOf(b);
+  if (these.length !== those.length) return false;
+  for (let i = 0; i < these.length; i++) {
+    if (these[i].name !== those[i].name || these[i].value !== those[i].value) return false;
+  }
+  return true;
 }
 
 /** Gives `live` the attributes of `to`. It writes only what differs. */

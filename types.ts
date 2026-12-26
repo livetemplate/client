@@ -11,6 +11,8 @@ export interface UpdateResult {
   html: string;
   changed: boolean;
   targetedOps: TargetedRangeOp[];
+  /** By slot, the HTML that stands for the rows of each of them. */
+  placeholders: { [slot: string]: string };
   /** One decision for each list that the update changes: can only its rows change? */
   lists: RuleDecision[];
   /** The ids of the rows in `html`, of each list whose key is `id`. */

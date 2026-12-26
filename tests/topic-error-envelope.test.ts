@@ -65,7 +65,7 @@ describe("a topic error envelope (V14)", () => {
     });
 
     it("does NOT enter the diff path (no updateDOM, no lvt:updated, DOM untouched)", () => {
-      const updateDOMSpy = jest.spyOn(client as any, "updateDOM");
+      const updateDOMSpy = jest.spyOn(client as any, "updateNow");
       const updated = jest.fn();
       wrapper.addEventListener("lvt:updated", updated);
 
@@ -83,7 +83,7 @@ describe("a topic error envelope (V14)", () => {
     it("a normal UpdateResponse still flows to the diff path (no lvt:error)", () => {
       (client as any).isInitialized = true; // isolate the diff-path-entry check
       const updateDOMSpy = jest
-        .spyOn(client as any, "updateDOM")
+        .spyOn(client as any, "updateNow")
         .mockReturnValue({ ok: true, y: [], z: [] });
       const errored = jest.fn();
       wrapper.addEventListener("lvt:error", errored);
@@ -99,7 +99,7 @@ describe("a topic error envelope (V14)", () => {
 
   describe("malformed envelope (defensive — added round 2)", () => {
     it("drops `{type:'error'}` without a string code (does not dispatch, does not enter diff path)", () => {
-      const updateDOMSpy = jest.spyOn(client as any, "updateDOM");
+      const updateDOMSpy = jest.spyOn(client as any, "updateNow");
       const errored = jest.fn();
       wrapper.addEventListener("lvt:error", errored);
       // The socket catches these and logs them.

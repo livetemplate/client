@@ -291,7 +291,7 @@ generate_changelog() {
             echo ""
             echo "- TypeScript client for LiveTemplate tree-based updates"
             echo "- WebSocket transport for real-time updates"
-            echo "- DOM morphing with morphdom"
+            echo "- DOM morphing: only the elements that differ change"
             echo "- Focus management and form lifecycle"
             echo "- Event delegation"
             echo "- Modal management"

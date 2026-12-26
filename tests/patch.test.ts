@@ -4,12 +4,13 @@
  */
 import { holdAttr, reapplyClientOwnedState, releaseAttr } from "../dom/client-owned-state";
 import { merge } from "../state/merge";
-import { NeedsAllRows, PageMemory, patch, patchElement } from "../state/patch";
+import { NeedsAllRows, PageBefore, PageMemory, patch, patchElement } from "../state/patch";
 import { fullHTML, render } from "../state/render";
 import { NodeKeys } from "../utils/node-key";
 import * as read from "../utils/read-node";
 import { expectSame, parse, PatchPage } from "./helpers/patch-page";
 import { diff, random, RandomPage } from "./helpers/random-page";
+import { trapForms } from "./helpers/trap-forms";
 
 const el = (html: string) => ({ s: [html] });
 const MODES = [
@@ -204,7 +205,7 @@ describe("random pages", () => {
           };
           const problem = wrong(page.root, page.want(), held, mayBeOpen);
           if (problem) throw new Error(`${kind}, ${mode}, seed ${seed}, ${at}: ${problem}`);
-          expect(page.memory.behind).toBe([...held.keys()].some((e) => e.isConnected));
+          expect(page.memory.isBehind()).toBe([...held.keys()].some((e) => e.isConnected));
           if (/lvt\[|lvt\]|data-lvt-(keep|row)/.test(page.root.innerHTML)) throw new Error("a mark is in the page");
           const removed = new Set(watch.takeRecords().flatMap((r) => Array.from(r.removedNodes)));
           for (const [name, e] of named(page)) {
@@ -296,7 +297,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     const b = page.find("[data-key=b]");
     const own: Element[] = [];
     page.hooks.owned = () => [page.find("h1"), page.find("ul")];
-    page.hooks.own = (live) => own.push(live);
+    page.hooks.own = (live) => own.push(live) > 0;
     page.send({ 1: [["u", "b", { 1: "new" }]] });
     expect(own.filter((e) => e === page.find("h1"))).toHaveLength(1);
     expect(own.filter((e) => e === b)).toHaveLength(1);
@@ -367,7 +368,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     const page = new PatchPage({ s: ["<div lvt-ignore>", "</div><p>", "</p>"], 0: "1", 1: "1" }, skipRows);
     page.send({ 0: "2", 1: "2" });
     expect(page.root.textContent).toBe("12");
-    expect(page.memory.behind).toBe(false);
+    expect(page.memory.isBehind()).toBe(false);
     page.find("div").removeAttribute("lvt-ignore");
     page.send({ 1: "3" });
     expect(page.root.textContent).toBe("23");
@@ -419,12 +420,12 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
         refuse(page, true);
         page.send({ 1: [["u", "b", change]] });
         expect(b.innerHTML).toBe(before);
-        expect(page.memory.behind).toBe(true);
+        expect(page.memory.isBehind()).toBe(true);
         refuse(page, false);
         send(page);
         expectRight(page);
         expect(page.find("[data-key=b]")).toBe(b);
-        expect(page.memory.behind).toBe(false);
+        expect(page.memory.isBehind()).toBe(false);
       }
     );
 
@@ -581,6 +582,8 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
 
   describe("after an error", () => {
     const breakAt = (page: PatchPage, name: "before" | "guard", css: string): void => {
+      // Another attribute, so that Patch writes the attributes.
+      page.root.querySelector(css)!.setAttribute("title", "of a script");
       const { hooks } = page;
       const go = hooks[name] as (...args: any[]) => any;
       (hooks as any)[name] = (live: Element, to: any) => {
@@ -598,10 +601,10 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
       no = "";
       breakAt(page, name, name === "before" ? "h1" : "[data-key=b]");
       expect(() => page.send({ 0: "2", 1: [["u", "b", { 1: "new" }]] })).toThrow("stop");
-      expect(page.memory.behind).toBe(true);
+      expect(page.memory.isBehind()).toBe(true);
       page.send({ 0: "2" });
       expectRight(page);
-      expect(page.memory.behind).toBe(false);
+      expect(page.memory.isBehind()).toBe(false);
     });
 
     it("the next update writes the rows that the page has only in part", () => {
@@ -619,6 +622,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
   it("does not start an update in another one, and the page is right after the next one", () => {
     const page = new PatchPage(pageOf(abc()), skipRows);
     const inner: unknown[] = [];
+    page.root.querySelector("b")!.title = "of a script";
     page.hooks.before = (live) => {
       if (live.localName !== "b" || inner.length > 0) return;
       const before = page.root.innerHTML;
@@ -694,8 +698,6 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     it("a blur handler takes an element out that goes: the others go too", () => {
       const page = new PatchPage(pageOf(abc()), skipRows);
       const [a, b] = page.all("li");
-      const removed: Element[] = [];
-      page.hooks.removed = (e) => removed.push(e);
       const undo = blurs("[data-key=a]", () => a.parentNode?.replaceChildren(...page.all("li").filter((e) => e !== a)));
       try {
         page.send({ 1: [["r", "a"], ["r", "b"]] });
@@ -703,7 +705,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
         undo();
       }
       expect(keysOf(page)).toBe("c");
-      expectSame(removed, [a, b]);
+      expect([a.isConnected, b.isConnected]).toEqual([false, false]);
     });
   });
 
@@ -814,14 +816,12 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     expectRight(page);
   });
 
-  it("tells the tops of the parts that came and went, one time each", () => {
+  it("tells the tops of the parts that came, one time each", () => {
     const page = new PatchPage(pageOf(abc()), skipRows);
-    const [a] = page.all("li");
     const seen: string[] = [];
     page.hooks.added = (e) => seen.push(`+${e.getAttribute("data-key")}${e.isConnected}`);
-    page.hooks.removed = (e) => seen.push(`-${e.getAttribute("data-key")}${e === a}`);
     page.send({ 1: [["r", "a"], ["a", [item("d"), item("e")]]] });
-    expect(seen).toEqual(["+dtrue", "+etrue", "-atrue"]);
+    expect(seen).toEqual(["+dtrue", "+etrue"]);
   });
 
   describe("special places", () => {
@@ -1074,48 +1074,16 @@ describe("the work", () => {
   });
 
   it("reads no property of a form directly", () => {
-    class SafeKeys extends NodeKeys {
-      of(e: Element): string | undefined {
-        return read.getAttribute(e, "data-key") || undefined;
-      }
-      around(n: Node | null): string | undefined {
-        for (; n; n = read.parentOf(n)) {
-          const key = read.isElement(n) && !read.hasAttribute(n, "data-lvt-id") ? this.of(n) : undefined;
-          if (key) return key;
-        }
-        return undefined;
-      }
-    }
-    const trap = (root: ParentNode): void =>
-      root.querySelectorAll("form").forEach((form) => {
-        const names = new Set<string>();
-        for (let o = Object.getPrototypeOf(form); o !== Object.prototype; o = Object.getPrototypeOf(o)) {
-          Object.getOwnPropertyNames(o).forEach((name) => names.add(name));
-        }
-        names.delete("constructor");
-        for (const name of names) {
-          const real = Reflect.get(form, name);
-          Object.defineProperty(form, name, {
-            configurable: true,
-            get: () => {
-              const error = new Error(`form.${name}`);
-              // The selectors of jsdom are a script too. Those of a browser are not.
-              if (/nwsapi/.test(error.stack!)) return real;
-              throw error;
-            },
-          });
-        }
-      });
     const { root, hooks } = new PatchPage({ s: ["<form>", "</form>", ""], 0: "", 1: many(20) });
-    const memory = new PageMemory(new SafeKeys());
+    const memory = new PageMemory(new NodeKeys());
     let tree: any = around(many(20));
-    trap(root);
+    trapForms(root);
     const send = (message: any, lists?: boolean): void => {
       const merged = merge(tree, message);
       const rendered = render(merged.tree, tree, lists ? merged.lists : undefined);
       tree = merged.tree;
       const to = parse(rendered.html);
-      trap(to);
+      trapForms(to);
       hooks.guard = () => true;
       hooks.skip = (e) => read.hasAttribute(e, "lvt-ignore");
       patch(root, to, hooks, memory, rendered);
@@ -1166,20 +1134,20 @@ describe("what the client owns", () => {
 });
 
 describe("one element", () => {
-  const memory = () => new PageMemory(new NodeKeys());
+  const before = ({ root, hooks }: PatchPage) => new PageBefore(root, hooks, new PageMemory(new NodeKeys()));
   const row = (html: string) => parse(html, "ul").firstElementChild!;
 
   it("is updated and stays", () => {
     const page = new PatchPage(pageOf(abc()));
     const b = page.find("[data-key=b]");
-    expect(patchElement(b, row('<li class="x" data-key="b"><b>new</b></li>'), page.hooks, memory())).toBe(b);
+    expect(patchElement(b, row('<li class="x" data-key="b"><b>new</b></li>'), before(page))).toBe(b);
     expect(b.isEqualNode(row('<li class="x" data-key="b"><b>new</b></li>'))).toBe(true);
   });
 
   it("is replaced if the new one has another key", () => {
     const page = new PatchPage(pageOf(abc()));
     const to = row('<li data-key="z"></li>');
-    expect(patchElement(page.find("[data-key=b]"), to, page.hooks, memory())).toBe(to);
+    expect(patchElement(page.find("[data-key=b]"), to, before(page))).toBe(to);
     expect(keysOf(page)).toBe("azc");
   });
 });
@@ -1194,7 +1162,7 @@ it("throws before the first question and the first change if a mark is lost", ()
   const to = parse(rendered.html);
   expect(rendered.marks).toBe(1);
   expect(() => patch(page.root, to, page.hooks, page.memory, { ...rendered, marks: 2 })).toThrow(NeedsAllRows);
-  expect(page.memory.behind).toBe(false);
+  expect(page.memory.isBehind()).toBe(false);
   expect(page.memory.rowsOf((page.tree as any)[1], page.find("ul"))).toHaveLength(4);
   expect(page.hooks.guard).not.toHaveBeenCalled();
   expect(page.root.innerHTML).toBe(before);

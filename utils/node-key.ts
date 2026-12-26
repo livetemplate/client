@@ -1,3 +1,5 @@
+import { getAttribute, hasAttribute, isElement, nameOf, parentOf } from "./read-node";
+
 /**
  * The attributes that can hold the key of a row, the best one first. Core has
  * the same list: testdata/key-attributes.json.
@@ -51,16 +53,16 @@ export class NodeKeys {
    * The key of an element, or undefined. An empty value counts as no key. A list
    * by `id` and a list by `data-key` can have rows with the same value, so the key
    * of an id starts with "#". An option in a keyed row has the key of the row in
-   * its own, because morphdom must not move it into the select of another row.
+   * its own, because an update must not move it into the select of another row.
    */
   of(el: Element): string | undefined {
-    let key = el.getAttribute("data-key") || undefined;
+    let key = getAttribute(el, "data-key") || undefined;
     if (!key && this.hasIds()) {
-      const id = el.getAttribute("id");
+      const id = getAttribute(el, "id");
       if (id && (this.onPage.has(id) || this.wanted.has(id))) key = `#${id}`;
     }
-    if (!key || el.tagName !== "OPTION") return key;
-    const row = this.around(el.parentNode);
+    if (!key || nameOf(el) !== "OPTION") return key;
+    const row = this.around(parentOf(el));
     return row ? `${row}|${key}` : key;
   }
 
@@ -79,11 +81,10 @@ export class NodeKeys {
    * key from above would differ between the trees.
    */
   around(node: Node | null): string | undefined {
-    for (let n = node; n; n = n.parentNode) {
-      if (n.nodeType !== Node.ELEMENT_NODE) continue;
-      const el = n as Element;
-      if (el.hasAttribute("data-lvt-id")) return undefined;
-      const key = this.of(el);
+    for (let n = node; n; n = parentOf(n)) {
+      if (!isElement(n)) continue;
+      if (hasAttribute(n, "data-lvt-id")) return undefined;
+      const key = this.of(n);
       if (key) return key;
     }
     return undefined;

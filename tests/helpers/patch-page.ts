@@ -1,6 +1,6 @@
 import { merge, type Merged } from "../../state/merge";
 import { NeedsAllRows, PageMemory, patch, type PatchHooks } from "../../state/patch";
-import { fullHTML, render, type Rendered } from "../../state/render";
+import { fullHTML, render, rowIdsOf, type Rendered } from "../../state/render";
 import type { TreeNode } from "../../types";
 import { NodeKeys } from "../../utils/node-key";
 import { fill } from "../../utils/read-node";
@@ -23,12 +23,10 @@ export function plainHooks(): PatchHooks {
   return {
     skip: (live) => live.hasAttribute("lvt-ignore"),
     guard: () => true,
-    own: () => {},
+    own: () => false,
     owned: () => [],
     before: () => {},
-    after: () => {},
     added: () => {},
-    removed: () => {},
     fields: {
       update: (_live, _to, write) => {
         write();
@@ -84,7 +82,7 @@ export class PatchPage {
 
   private patch(rendered: Rendered): void {
     this.rendered = rendered;
-    this.keys.update(rendered.rowIds);
+    this.keys.update(rowIdsOf(this.tree));
     patch(this.root, parse(rendered.html, this.root.localName), this.hooks, this.memory, rendered);
   }
 

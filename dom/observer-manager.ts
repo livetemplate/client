@@ -157,7 +157,7 @@ export class ObserverManager {
     }
 
     // The mutation observer catches structural changes that replace the
-    // sentinel DOM node (e.g. morphdom recreating it on a page-level
+    // sentinel DOM node (e.g. an update recreating it on a page-level
     // restructure). setupInfiniteScrollObserver's identity check makes
     // the common case — same sentinel, new mutation — a cheap no-op.
     this.mutationObserver = new MutationObserver(() => {

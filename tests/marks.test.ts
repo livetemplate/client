@@ -41,14 +41,22 @@ describe("takeMarks", () => {
   });
 
   it("says which rows are in the HTML and which ones are not", () => {
-    const html = `<ul>${emptyRow("\n<li", 0, 0, 5)}${numberRow('\n<li class="x">5</li>', 0, 5)}${emptyRow("\n<li", 0, 6, 1)}</ul>`;
+    const html = `<ul>${emptyRow("\n<li", 0, 0, 5)}${numberRow('\n<li class="x">5</li>', 0, 5, 1)}${emptyRow("\n<li", 0, 6, 1)}</ul>`;
     const got = take(html, 2);
     expect(got).toMatchObject({ lost: false, parts: { UL: "0:0+5 0:5 0:6+1" } });
     expect(got.html).toBe('<ul>\n<li></li>\n<li class="x">5</li>\n<li></li></ul>');
   });
 
+  it("counts the rows between the first and the last one of a run", () => {
+    const run = (between: string) =>
+      take(`<ul>${numberRow("<li></li>", 0, 4, 3)}${between}${numberRow("<li></li>", 0, 6, 0)}<li></li></ul>`, 0);
+    expect(run("<li><ul><li></li></ul></li>")).toMatchObject({ lost: false, parts: { UL: "0:4 0:5 0:6 LI" } });
+    expect(run("").lost).toBe(true);
+    expect(run("<li></li><li></li>").lost).toBe(true);
+  });
+
   it("reads a slot in a slot, and rows in a slot", () => {
-    const got = take(mark(0, `<ul>${mark(1, "<li></li>")}</ul>`) + mark(2, numberRow("<i></i>", 0, 0)), 3);
+    const got = take(mark(0, `<ul>${mark(1, "<li></li>")}</ul>`) + mark(2, numberRow("<i></i>", 0, 0, 1)), 3);
     expect(got).toMatchObject({ lost: false, html: "<ul><li></li></ul><i></i>", parts: { DIV: "0(UL) 2(I)", UL: "1(LI)" } });
   });
 
@@ -91,7 +99,7 @@ describe("takeMarks", () => {
   });
 
   it("takes one row for a row that the parser makes two of", () => {
-    const { marks } = take(`${numberRow("<a><div>", 0, 0)}</div></a><a></a>`, 0);
+    const { marks } = take(`${numberRow("<a><div>", 0, 0, 1)}</div></a><a></a>`, 0);
     expect(marks.rows.size).toBe(1);
   });
 });

@@ -12,7 +12,7 @@ The server sends tree-based HTML updates; this client applies them to the DOM. I
 
 - **Tree-based Updates**: Efficiently applies minimal JSON updates to the DOM
 - **Static Structure Caching**: Client caches static HTML, receives only dynamic changes
-- **DOM Morphing**: Uses morphdom for efficient, minimal DOM updates
+- **DOM Morphing**: Changes only the elements that differ, and keeps all others with their text, focus and scroll position
 - **WebSocket Transport**: Real-time bidirectional communication
 - **Focus Management**: Preserves focus during updates
 - **Form Lifecycle**: Automatic form state management
@@ -237,7 +237,7 @@ The client supports six native HTML5 drag events as `lvt-on:*` bindings: `dragst
 
 1. **Initial Render**: Client fetches full HTML from server, caches static structure
 2. **Updates**: Server sends only changed dynamic values as tree updates
-3. **DOM Morphing**: Client applies updates using morphdom for minimal DOM changes
+3. **DOM Morphing**: Client compares the page with the new HTML and changes only what differs
 4. **Caching**: Static HTML structure is cached, never re-transmitted
 
 This results in **~75% reduction** in update payload sizes compared to full HTML updates.

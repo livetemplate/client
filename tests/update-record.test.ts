@@ -263,12 +263,10 @@ describe("with a number, the client sends back what it did", () => {
 
   it("sends the page before when an update failed", () => {
     receive({ tree: { s: ["<p>", "</p>"], 0: "a" }, number: after + 1 });
-    const { updateDOM } = client;
-    client.updateDOM = () => {
+    jest.spyOn(client, "updateNow").mockImplementationOnce(() => {
       throw new Error("failed");
-    };
+    });
     expect(() => receive({ tree: { 0: "b" }, number: after + 2 })).toThrow("failed");
-    client.updateDOM = updateDOM;
     wrapper.querySelector("p")!.textContent = "x";
     expect(receive({ tree: { 0: "c" }, number: after + 3 })).toMatchObject({ last: 0, before: "<p>x</p>" });
   });

@@ -3,9 +3,9 @@ import {
   contains,
   findAll,
   getAttribute,
-  hasAttribute,
   isElement,
   nameOf,
+  nextElementOf,
   nextOf,
   firstOf,
   insertBefore,
@@ -53,9 +53,14 @@ export function emptyRow(lead: string, list: number, first: number, count: numbe
   return isVoidTag(tag) ? open : `${open}</${tag}>`;
 }
 
-/** The HTML of a row with its number on its element. It counts as no mark. */
-export function numberRow(html: string, list: number, at: number): string {
-  return html.replace(/<[a-zA-Z][^\s/>]*/, (tag) => `${tag} ${ROW}="${TOKEN}:${list}:${at}"`);
+const rowNumber = (list: number, at: number, count: number): string => `${TOKEN}:${list}:${at}:${count}`;
+
+/**
+ * The HTML of a row with its number on its element. Only the first row of a run has one,
+ * with the count of the rows, and the last row, with the count 0. It counts as no mark.
+ */
+export function numberRow(html: string, list: number, at: number, count: number): string {
+  return html.replace(/<[a-zA-Z][^\s/>]*/, (tag) => `${tag} ${ROW}="${rowNumber(list, at, count)}"`);
 }
 
 /** A row of a list, or a run of rows for which an empty one stands. */
@@ -81,9 +86,9 @@ export type Part =
 export interface Marks {
   /** For each element with marks in it, all that it holds. */
   parts: Map<Element, Part[]>;
-  /** All rows with a number and all empty rows, also those in a marked slot. */
+  /** All rows of the lists of Render and all empty rows, also those in a marked slot. */
   rows: Map<Element, RowsPart>;
-  /** Fewer marks than Render wrote: the parser dropped some. */
+  /** The parser dropped a mark or a row, or made two rows of one. */
   lost: boolean;
 }
 
@@ -91,19 +96,30 @@ export interface Marks {
 export function takeMarks(root: Element, { slots, lists, marks: wanted }: Pick<Rendered, "slots" | "lists" | "marks">): Marks {
   const parts = new Map<Element, Part[]>();
   let found = 0;
+  let lost = false;
 
   const rows = new Map<Element, RowsPart>();
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   findAll(root, `[${KEEP}],[${ROW}]`).forEach((el) => {
-    const kept = hasAttribute(el, KEEP);
-    const value = getAttribute(el, kept ? KEEP : ROW)!;
-    if (!value.startsWith(`${TOKEN}:`)) return;
+    const row = getAttribute(el, ROW);
+    const kept = row === null;
+    const value = (row ?? getAttribute(el, KEEP)!).split(":");
+    if (value[0] !== TOKEN) return;
     removeAttribute(el, kept ? KEEP : ROW);
+    const [list, first, count] = value.slice(1).map(Number);
+    if (kept) {
+      rows.set(el, { kind: "rows", el, list, first, count, kept });
+      found++;
+      return;
+    }
     // The parser can make two elements of one: `<a><div>`.
-    if (!kept && seen.size === seen.add(value).size) return;
-    const [list, first, count = 1] = value.split(":").slice(1).map(Number);
-    rows.set(el, { kind: "rows", el, list, first, count, kept });
-    if (kept) found++;
+    if (count === 0 || seen.size === seen.add(list * 2 ** 32 + first).size) return;
+    let last: Element | null = el;
+    for (let i = 0; last && i < count; i++) {
+      if (i > 0) last = nextElementOf(last);
+      if (last) rows.set(last, { kind: "rows", el: last, list, first: first + i, count: 1, kept });
+    }
+    if (count > 1 && (!last || getAttribute(last, ROW) !== rowNumber(list, first + count - 1, 0))) lost = true;
   });
 
   const marks: Comment[] = [];
@@ -145,7 +161,7 @@ export function takeMarks(root: Element, { slots, lists, marks: wanted }: Pick<R
   for (const parent of parents) parts.set(parent as Element, readParts(parent as Element));
   for (const comment of marks) removeMark(comment);
 
-  return { parts, rows, lost: found !== wanted };
+  return { parts, rows, lost: lost || found !== wanted };
 
   function readParts(parent: Element): Part[] {
     const read: Part[] = [];

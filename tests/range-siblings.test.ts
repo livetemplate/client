@@ -103,6 +103,7 @@ interface Page {
   wrapper: HTMLElement;
   /** Send an update, and check the page against a full render. */
   update(u: any): void;
+  /** How many lists were changed row by row. */
   hits(): number;
 }
 
@@ -120,7 +121,7 @@ function open(first: any): Page {
   const want = document.createElement("div");
   const update = (u: any) => {
     const { y, z } = client.updateDOM(wrapper, clone(u));
-    if (z.length === 1 && z[0].rule === "z7") hits += y.filter(({ rule }) => rule === "y8").length;
+    if (z.length === 1 && ["z6", "z7"].includes(z[0].rule)) hits += y.filter(({ rule }) => rule === "y8").length;
     state.applyUpdate(clone(u));
     want.innerHTML = state.html();
     expect(html(wrapper)).toBe(html(want));
@@ -183,12 +184,14 @@ describe("a keyed range updated in place", () => {
     const input = row(page, "b").querySelector("input")!;
     input.focus();
     input.value = "typed";
-    const moved = jest.spyOn(page.wrapper.firstElementChild!, "insertBefore");
+    const watch = new MutationObserver(() => {});
+    watch.observe(page.wrapper.firstElementChild!, { childList: true });
     page.update({ "0": "2", "1": append("c") });
     expect(page.hits()).toBe(1);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("typed");
-    expect(moved.mock.calls.map(([n]) => n)).toEqual([row(page, "c")]);
+    const changes = watch.takeRecords().flatMap((r) => [...r.addedNodes, ...r.removedNodes]);
+    expect(changes).toEqual([row(page, "c")]);
   });
 
   it("adopts a row the page made beside a footer", () => {

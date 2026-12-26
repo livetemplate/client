@@ -17,16 +17,19 @@ import {
   nextOf,
   parentOf,
   removeNode,
+  sameAttributes,
   setAttribute,
   typeOf,
 } from "../utils/read-node";
 import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
-import { NeedsAllRows, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place } from "./patch-plan";
+import {
+  NeedsAllRows, PageBefore, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place,
+} from "./patch-plan";
 import type { Rendered, RowPlan } from "./render";
 
-export { NeedsAllRows, PageMemory };
+export { NeedsAllRows, PageBefore, PageMemory };
 
 export interface FieldRule {
   /**
@@ -47,16 +50,14 @@ export interface PatchHooks {
    * Asked one time for one patch, before the first change.
    */
   guard(live: Element, to: () => Element): boolean;
-  /** Writes on `to` what the client owns on `live`. Also called if the two are equal. */
-  own(live: Element, to: Element): void;
+  /** Writes on `to` what the client owns on `live`. True if it wrote something. */
+  own(live: Element, to: Element): boolean;
   /** The elements in `root` on which `own` has something to do. */
   owned(root: Element): Iterable<Element>;
+  /** Before the attributes of an element change. */
   before(live: Element, to: Element): void;
-  after(live: Element, to: Element): void;
   /** One call for the top of each new part, when it is in the page. */
   added(el: Element): void;
-  /** One call for the top of each part that went. */
-  removed(el: Element): void;
   readonly fields: FieldRule;
 }
 
@@ -72,21 +73,23 @@ export function patch(
   rendered?: Rendered
 ): void {
   // It throws NeedsAllRows before it changes something, so the page is not broken then.
-  const plan = new Plan(live, to, hooks, memory, rendered);
+  const page = new PageBefore(live, hooks, memory);
+  const plan = new Plan(live, to, page, rendered);
   memory.update(live, () => {
-    const children = plan.planChildren(live, to, false, plan.isUnsure(live));
+    const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
-    const change = new Change(plan, hooks, memory);
+    const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
   });
 }
 
 /** One element, for a row of the row path. Gives the element that is in the page. */
-export function patchElement(live: Element, to: Element, hooks: PatchHooks, memory: PageMemory): Element {
+export function patchElement(live: Element, to: Element, page: PageBefore): Element {
+  const { hooks, memory } = page;
   let now = live;
   memory.update(live, () => {
-    const plan = new Plan(live, to, hooks, memory);
+    const plan = new Plan(live, to, page);
     if (!plan.pairing.alike(live, to)) {
       const parent = parentOf(live);
       now = to;
@@ -94,16 +97,35 @@ export function patchElement(live: Element, to: Element, hooks: PatchHooks, memo
       insertBefore(parent, to, live);
       hooks.added(to);
       removeNode(live);
-      hooks.removed(live);
       return;
     }
-    const element = plan.planElement(live, to, false, plan.isUnsure(live));
+    const element = plan.planElement(live, to, undefined, page.isUnsure(live));
     plan.acrossParents();
-    const change = new Change(plan, hooks, memory);
+    const change = new Change(plan, page);
     if (element) change.element(element);
     change.finish();
   });
   return now;
+}
+
+/** Writes one element as the hooks permit. `inside` changes its content, if there is something to change. */
+export function writeElement(
+  { live, to, refused, differs, field }: ElementPlan,
+  { hooks, memory }: PageBefore,
+  inside?: () => void
+): void {
+  if (refused) return memory.refuse(live);
+  const newAttributes = differs && !sameAttributes(live, to);
+  if (newAttributes) hooks.before(live, to);
+  let written = false;
+  const write = (): void => {
+    if (written) return;
+    written = true;
+    if (newAttributes) copyAttributes(live, to);
+    inside?.();
+  };
+  if (!field) write();
+  else if (!hooks.fields.update(live, to, write) || (!written && (differs || inside))) memory.refuse(live);
 }
 
 /** Carries out a plan. A script of the page can run here, and move or remove elements. */
@@ -111,42 +133,34 @@ class Change {
   /** Gone elements whose parent did change. */
   private readonly leaving: [Element, Element][] = [];
   private readonly placed = new Set<Element>();
+  private readonly hooks: PatchHooks;
+  private readonly memory: PageMemory;
 
   constructor(
     private readonly plan: Plan,
-    private readonly hooks: PatchHooks,
-    private readonly memory: PageMemory
-  ) {}
+    private readonly page: PageBefore
+  ) {
+    ({ hooks: this.hooks, memory: this.memory } = page);
+  }
 
   element(plan: ElementPlan): void {
-    const { live, to, differs } = plan;
-    const { hooks, memory } = this;
-    if (plan.refused) return memory.refuse(live);
-    if (differs) hooks.before(live, to);
-    let written = false;
-    const write = (): void => {
-      if (written) return;
-      written = true;
-      if (differs) copyAttributes(live, to);
-      plan.content?.();
-      if (plan.inside) this.children(plan.inside);
+    const { content, inside } = plan;
+    const writeInside = (): void => {
+      content?.();
+      if (inside) this.children(inside);
     };
-    if (!plan.field) write();
-    else if (!hooks.fields.update(live, to, write) || (!written && (differs || plan.inside || plan.content))) {
-      memory.refuse(live);
-    }
-    if (differs) hooks.after(live, to);
+    writeElement(plan, this.page, content || inside ? writeInside : undefined);
   }
 
   children(plan: ChildrenPlan): void {
     for (const [text, value] of plan.texts) if (text.nodeValue !== value) text.nodeValue = value;
-    if (plan.places) this.arrange(plan, plan.places);
-    else if (plan.plans.some(({ differs }) => differs)) this.memory.noteRows(plan.live, new Map());
+    if (plan.places) return this.arrange(plan, plan.places);
+    if (plan.plans.some(({ differs }) => differs)) this.memory.noteRows(plan.live, new Map());
     for (const inside of plan.plans) this.element(inside);
   }
 
-  /** Puts each element at its place, and then the texts between them. */
-  private arrange({ live, to, fits, end, gone }: ChildrenPlan, places: Place[]): void {
+  /** Puts each element at its place, then the texts between them, and then what is in them. */
+  private arrange({ live, to, fits, end, gone, plans }: ChildrenPlan, places: Place[]): void {
     const els: Element[] = [];
     /** The place that starts at an element. An element inside a run has none. */
     const starts: (Place | undefined)[] = [];
@@ -178,7 +192,6 @@ class Change {
       (el, i) => fits && !!lists[i] && stays(els[i - 1]) && stays(el) && isBeside(els[i - 1], el, spaceAt(i)!)
     );
 
-    const added: Element[] = [];
     /** Those that have their place. A new element can take itself away, or put another one around it. */
     const before: Element[] = [];
     for (const el of els) {
@@ -186,10 +199,8 @@ class Change {
       while (before.length > 0 && !(previous = childAround(live, before[before.length - 1]))) before.pop();
       const next = previous ? nextOf(previous) : firstOf(live);
       if (!stays(el) || parentOf(el) !== live) {
-        if (fresh.has(el)) {
-          insertBefore(live, el, next);
-          added.push(el);
-        } else if (el !== next && !contains(el, live)) moveNode(live, el, next);
+        if (fresh.has(el)) insertBefore(live, el, next);
+        else if (el !== next && !contains(el, live)) moveNode(live, el, next);
       }
       this.placed.add(el);
       before.push(el);
@@ -219,11 +230,14 @@ class Change {
     }
     this.memory.noteRows(live, rows);
 
-    for (const el of added) this.settle(el);
-    for (const { to } of places) {
-      const plan = to && this.plan.adopted.get(to)?.plan;
-      if (plan) this.element(plan);
-    }
+    // In the sequence of the page, because the handlers get the new elements in it.
+    let done = 0;
+    els.forEach((el, i) => {
+      const wanted = starts[i]?.to;
+      if (fresh.has(el)) return this.settle(el);
+      const inside = plans[done]?.live === el ? plans[done++] : wanted && this.plan.adopted.get(wanted)?.plan;
+      if (inside) this.element(inside);
+    });
   }
 
   /** The element of the page, or a new one. */
@@ -298,7 +312,7 @@ class Change {
     // One heavy element counts more than all the others, and the focus more than all heavy ones.
     const n = here.length + 1;
     const weights = (i: number): number =>
-      this.plan.focused.has(here[i]) ? n * n : heavy.has(here[i]) ? n : 1;
+      this.page.focused.has(here[i]) ? n * n : heavy.has(here[i]) ? n : 1;
     const run = heaviestRun(here.map((el) => place.get(el)!), weights);
     const stay = new Set(here.filter((_, i) => run.has(i)));
     return (el) => stay.has(el);
@@ -318,9 +332,7 @@ class Change {
   /** The elements that go are last, so that others can move out of them first. */
   finish(): void {
     for (const [el, parent] of this.leaving) {
-      if (this.placed.has(el)) continue;
-      if (parentOf(el) === parent) removeNode(el);
-      if (!isInPage(el)) this.hooks.removed(el);
+      if (!this.placed.has(el) && parentOf(el) === parent) removeNode(el);
     }
     // The browser closes a new <details> if another one of its group is open, also one that goes.
     for (const el of this.plan.opened) if (isInPage(el) && !hasAttribute(el, "open")) setAttribute(el, "open", "");
