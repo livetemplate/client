@@ -51,14 +51,32 @@ describe("the focus after an update", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("goes back to the field from which the user went to an element that the update removes", () => {
+    const list = `<div tabindex="-1">apple</div>`;
+    show(`<input name="q" value="ap">${list}`);
+    const field = find("input");
+    const pick = () => {
+      field.focus();
+      field.setSelectionRange(1, 1);
+      find("div").focus();
+    };
+    pick();
+    show(`<input name="q" value="ap">`);
+    expect([document.activeElement, field.selectionStart]).toEqual([field, 1]);
+    show(`<input name="q" value="ap">${list}<p></p>`);
+    pick();
+    show(`<input name="q" value="ap">${list}`);
+    expect(document.activeElement).toBe(find("div"));
+  });
+
   it("is not taken from a button that a script focused during the update", () => {
     form("1", "q");
     const button = document.getElementById("outside")!;
     find("input").focus();
     const { giveBack } = client.focus;
-    client.focus.giveBack = function (root: Element) {
+    client.focus.giveBack = function (...args: unknown[]) {
       button.focus();
-      giveBack.call(this, root);
+      giveBack.apply(this, args);
     };
     form("2", "q");
     expect(document.activeElement).toBe(button);

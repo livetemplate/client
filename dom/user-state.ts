@@ -28,10 +28,11 @@ interface Kept extends Control {
   /** What was chosen before the update. */
   choice?: Choice;
   field: rule.Field;
-  /** The new attributes that wait until a date is typed to its end. */
+  /** The new attributes that wait while the user types a date. */
   waiting?: Map<string, string | null>;
 }
 
+const CLOCKS = new Set(["date", "time", "datetime-local", "month", "week"]);
 const CHOICES = new Set<Kind>(["radio", "one", "many"]);
 
 /** What the client does for the fields. */
@@ -58,6 +59,8 @@ export class UserState implements FieldRule {
   private wrapper: Element | null = null;
   /** The field that the user is in. It stays when the user goes to a different window. */
   private current: ControlElement | undefined;
+  /** The text field that had the focus before the element that has it now, if this is no field. */
+  cameFrom: HTMLElement | undefined;
   /** An update moves elements, which can send events that are not from the user. */
   private changing = false;
 
@@ -88,7 +91,7 @@ export class UserState implements FieldRule {
     for (const [type, listener] of this.listeners) document.removeEventListener(type, listener, true);
     this.open.detach();
     this.wrapper = null;
-    this.current = undefined;
+    this.current = this.cameFrom = undefined;
     this.kept.clear();
     this.records.clear();
     this.saves.clear();
@@ -131,7 +134,7 @@ export class UserState implements FieldRule {
     const known =
       this.kept.get(el) ?? (kind === "text" && el === this.current && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
     if (known) {
-      if (known.field.part) holdBack(known, to);
+      if (known.field.part || this.isTyping(el)) holdBack(known, to);
       write();
     } else if (kind === "text" || kind === "file") {
       writeWithValue(el as HTMLInputElement, to as HTMLInputElement, write);
@@ -183,6 +186,7 @@ export class UserState implements FieldRule {
         showValue(k, serverValue(k));
         continue;
       }
+      if (k.kind === "one" && !waiting) k.field = rule.firstChoiceIs(k.field, shownValue(k));
       const value = unseen ? undefined : serverValue(k, k.waiting);
       const focused = k.el === this.current;
       this.carryOut(k, rule.update(k.field, { from, ended, held, value, reset: again.has(k), focused }));
@@ -253,7 +257,7 @@ export class UserState implements FieldRule {
     ["keyup", (e) => this.typedPart(e as KeyboardEvent)],
     ["compositionstart", (e) => this.on(e, (k) => rule.compositionStarts(k.field))],
     ["compositionend", (e) => this.composed(e)],
-    ["focus", (e) => this.enter(e.target)],
+    ["focus", (e) => this.enter(e.target, (e as FocusEvent).relatedTarget)],
     ["blur", (e) => this.leave(e.target)],
   ]);
 
@@ -280,8 +284,9 @@ export class UserState implements FieldRule {
     this.carryOut(k, decide(k));
   }
 
-  private enter(target: EventTarget | null): void {
+  private enter(target: EventTarget | null, from?: EventTarget | null): void {
     if (this.changing || !(target instanceof Element) || target === this.current) return;
+    this.cameFrom = from instanceof HTMLElement && kindOf(from) === "text" && !kindOf(target) ? from : undefined;
     if (this.current) this.left(this.current);
     const isField = this.wrapper?.contains(target) && kindOf(target);
     this.current = isField ? (target as ControlElement) : undefined;
@@ -294,6 +299,11 @@ export class UserState implements FieldRule {
     if (document.activeElement === current || current.matches(":disabled")) return;
     this.current = undefined;
     this.left(current);
+  }
+
+  /** After the first letter of a year, the browser gives a full date, for example of the year 2. */
+  private isTyping(el: ControlElement): boolean {
+    return el === this.current && CLOCKS.has(el.type);
   }
 
   private left(el: ControlElement): void {
@@ -360,7 +370,7 @@ export class UserState implements FieldRule {
 
   private carryOut(k: Kept, { field, write, hold }: rule.Decision): void {
     k.field = field;
-    if (!hold.length && k.waiting) {
+    if (k.waiting && !hold.length && (write !== undefined || !this.isTyping(k.el))) {
       setAttributes(k.el, k.waiting);
       k.waiting = undefined;
       holdAttributes(k.el);
@@ -371,7 +381,7 @@ export class UserState implements FieldRule {
       else showValue(k, write);
       for (const el of k.group ?? [k.el]) this.host.wrote(el);
     }
-    if (rule.isIdle(field)) this.drop(k);
+    if (rule.isIdle(field) && !k.waiting) this.drop(k);
   }
 
   /** What the user typed before the script was loaded, and what the browser put back. */

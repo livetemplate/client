@@ -54,7 +54,7 @@ git checkout -b fix/your-bug-fix
 npm test
 
 # Run specific test file
-npm test -- focus-manager
+npm test -- focus
 
 # Run with coverage
 npm test -- --coverage

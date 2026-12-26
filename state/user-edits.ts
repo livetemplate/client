@@ -163,6 +163,20 @@ export function pageShows(field: Field, value: Value): Decision {
   return stay(edit ? { ...userEdits(field, value, edit.after).field, part: false } : { ...field, shown: value });
 }
 
+/** The server marked the option that was the first choice of the browser. The user sees the same option. */
+export function firstChoiceIs(field: Field, value: Value): Field {
+  if (field.shown !== null || value === null) return field;
+  const named = (save: Save): Save => (save.value === null ? { ...save, value } : save);
+  const { edit, open, lost } = field;
+  return {
+    ...field,
+    shown: value,
+    open: open.map(named),
+    lost: lost.map(named),
+    edit: edit && { ...edit, accepted: edit.accepted && named(edit.accepted) },
+  };
+}
+
 /** Nothing of the user is in it, so the attributes of the element say the same. */
 export function isIdle({ edit, open, lost, kept, part, waiting, clicked }: Field): boolean {
   return !edit && !open.length && !lost.length && !kept && !part && !waiting && clicked === undefined;
@@ -205,13 +219,15 @@ export function update(field: Field, u: Update): Decision {
   const action = typeof u.from === "object" ? u.from : undefined;
   const isReply = u.ended?.some((e) => e.n === action?.n && e.result !== "lost");
   const isSaveReply = isReply && field.open.some((s) => s.n === action?.n);
-  const sentText =
-    !f.part &&
-    [...field.open, f.edit?.accepted].some((s) => s && s.n === action?.n && sameValue(s.value, f.shown));
+  const save = [...field.open, f.edit?.accepted].find((s) => s && s.n === action?.n);
+  const sentText = !f.part && !!save && sameValue(save.value, f.shown);
   const writeUnlessItWaits = () => (action?.automatic && u.focused ? keep(f, "leave") : write(f));
 
   if (u.reset) {
-    if (!action || !f.edit || f.edit.made || f.edit.after < action.n) return write(f);
+    if (!action || !f.edit || f.edit.made || f.edit.after < action.n) {
+      const written = write(f);
+      return save ? written : { ...written, field: { ...written.field, edit: undefined } };
+    }
     return changed ? keep(f, "save") : stay(f);
   }
 

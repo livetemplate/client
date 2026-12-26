@@ -30,6 +30,9 @@ type Item = HTMLInputElement | HTMLOptionElement;
 /** The chosen items with their values. An update can give an item a different value. */
 export type Choice = readonly (readonly [item: Item | undefined, value: string])[];
 
+/** These show the text of their attribute, if it has no line break. */
+const PLAIN = new Set(["text", "search", "tel", "password"]);
+
 /** The user makes no value in these. */
 const NO_VALUE = new Set(["hidden", "button", "submit", "reset", "image"]);
 
@@ -97,6 +100,8 @@ export function serverValue(control: Control, attributes?: NewAttributes): Value
   if (kind === "tick") return (el as HTMLInputElement).defaultChecked;
   if (kind !== "text" && kind !== "file") return valueOf(kind, itemsOf(control).filter(isMarked));
   if (el instanceof HTMLTextAreaElement) return el.defaultValue.replace(/\r\n?/g, "\n");
+  const text = (el as HTMLInputElement).defaultValue;
+  if (!attributes && PLAIN.has(el.type) && !/[\r\n]/.test(text)) return text;
   // The browser changes some values itself, such as 1,000 in a number field.
   const fresh = el.ownerDocument.createElement("input");
   copyAttributes(fresh, el);

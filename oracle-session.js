@@ -73,7 +73,7 @@ function open(html) {
   document.body.append(wrapper);
   const client = new LiveTemplateClient();
   client.wrapperElement = wrapper; // connect() does these two
-  client.focusManager.attach(wrapper);
+  client.user.attach(wrapper);
   sessions.set(last, { client, wrapper });
   return { session: last };
 }

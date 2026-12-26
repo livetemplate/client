@@ -2254,13 +2254,13 @@ export class LiveTemplateClient {
       this.domBehindState = true;
       if (this.stage === "patch") this.memory.broke(element);
       this.forgetChanges();
-      this.focus.giveBack(element);
+      this.focus.giveBack(element, this.user.cameFrom);
       this.user.end();
       return rules;
     } finally {
       this.record?.endOfMorph();
     }
-    if (changed) this.focus.giveBack(element);
+    if (changed) this.focus.giveBack(element, this.user.cameFrom);
     this.user.end(cause);
     if (changed) this.afterChange(element);
     if (meta) {

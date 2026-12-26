@@ -67,9 +67,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An update does not fail at an element with `lvt-ignore-attrs`.** When the server removed an attribute with a colon in its name from such an element, for example `lvt-on:click`, the update failed and the page stayed old.
 - **A message of an unknown kind changes nothing.** The client took it for an update, and stopped in the middle of it.
 - **An element stays when something comes or goes beside it.** A banner that appeared above a form could make the form new, and the user lost the typed text, the focus and the selection. The client now knows from the template which part of the page changed, so all other elements stay. This is also so when rows of a list change in the same update.
-- **An element that was left alone gets its new content later.** The client does not change a field with the focus, or an element whose `lvt:before-update` a listener cancels. The content came only when the server changed it again. Now it comes with the next update after the reason ends.
+- **An element that was left alone gets its new content later.** The client does not change an element whose `lvt:before-update` a listener cancels. The content came only when the server changed it again. Now it comes with the next update after the reason ends.
 - **An update that starts in the middle of another one waits.** A handler for `blur`, or a custom element, can start an update while the client changes the page. The page could then be wrong. The second update now runs after the first one and its `lvt:updated`.
 - **An update after which the client stopped is not lost.** After an error while it changes the page, the client compares the full page at once. If this fails too, it keeps its last good state, and the next update compares the full page.
+- **Text that the user typed stays until the server has it.** A push of a different person replaced the text as soon as the user left the field. Now it stays, also after the save is refused or lost, and after a new connection. The same applies to a tick, a choice in a radio group and a choice in a `<select>`. In a random test in Chrome, the client before lost text in each of the first five runs. The new one lost none in 400 runs.
+- **A letter that the user deleted does not come back.** With a save during the typing, the answer to the save of `ab` came after the user deleted the `b`, and the field showed `ab` again when the user left it.
+- **A field shows the answer to its save.** If the app stores `ANNA` for ` anna `, the field shows `ANNA` after a submit, also with the focus. After an automatic save, it shows it when the user leaves the field.
+- **A `<details>` and a popover stay open.** A `<details>` that the user opened closed at the next update. A popover showed old content while it was open. And a dialog that the user closed stays closed, until the server changes it.
+- **A checkbox with `lvt-on:click` goes back if the server refuses the click.** It stayed ticked. This is also so for a radio button.
+- **The page changes while the user is in a field with a `<datalist>`.** Before, nothing on the page changed until the user left the field. The open list of suggestions stays open.
+- **An open `<select>` and an open date picker stay open** when the rest of the page changes.
+- **A part of a date does not go away.** A push that changed the value, `min` or `max` removed the part that the user had typed.
+- **A word that the user composes is not broken by an update**, for example in Japanese or on the keyboard of a phone.
+- **An update does not take the focus from another element.** After an update, the client gave the focus back to the field that had it before, also if the user or a script had moved it to a button or an editor. If the update removes the element with the focus, such as a list of suggestions, the field from which the user came still gets it.
+- **The caret stays with its word** when the server changes the text of the field. The scroll position of a `<textarea>` stays too.
+- **The server can change an attribute that `lvt-el:setAttr` or `lvt-el:toggleAttr` set.** The value of the client stayed for good.
 - **A page with a `<script>` in it is read as the browser reads it.** After an update, a `<table>` after an open `<p>` was in that `<p>`, and a `<noscript>` with `&amp;` had the wrong text.
 - **A row that moves keeps its scroll position and the page in its `<iframe>`.** This needs a browser with `moveBefore`, such as Chrome 133.
 - **A large list becomes empty quickly.** With 10,000 rows, this took 12 seconds in Chrome. It now takes 0.2 seconds.
@@ -78,8 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`data-confirm="Delete this item?"` asks before a click or a submit.** It uses `window.confirm`, and works on a link, on an element that sends an action, on a submit button and on a form. It also works on a button with `command`, for example one that closes a dialog. After No, nothing goes to the server. The browser does not post the form, follow the link or run the command. It also works before the client is connected, and on a page with a strict Content-Security-Policy.
 
+- **`ctx.ResetField` of core works.** The field with this `name` or `id` shows the value of the server again, also if this value did not change. A `<details>`, a dialog or a popover goes back to the state of the template. If no element has the name, the console has a warning.
+
 ### Changed
 
+- **A text that the server did not accept stays in its field, also if the server then changes the value.** If your action refuses a text and wants it gone, call `ctx.ResetField("name")`. Before, a changed value replaced the text.
+- **A dialog that the user closed does not open again by itself.** If the server still renders `open`, call `ctx.ResetField` with the `id` of the dialog in the action that opens it.
 - **`data-confirm` is not data any more.** Its text came to the server as `confirm`. If your action reads `confirm`, use a different name, such as `data-confirmed`. If a script of your page already asks with `data-confirm`, remove it, because the user then gets two questions.
 - **The value of a form field goes to the server as text, as the user typed it.** `10` came as a number and `true` as a bool, so core had to guess the text again. Spaces at the ends stay too. A checkbox is still a bool, and several with the same name are a list. The value of a button and of a `data-*` attribute is still a number or a bool when its text looks like one. An app must use the core version that names this client: an older core reads 0 from ` 10 ` with `GetInt`.
 - **Each action over the WebSocket has a number, `n`.** Core repeats it as `answers` in the reply, and in the later results of the action. So the client knows which of its actions still wait for their answer.
@@ -96,7 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 No app that we know uses one of these.
 
-- **`data-lvt-force-update`.** The server's value wins by the usual rules, for example when it renders another `checked` than last time. An open `<dialog>` stays open until the user or a successful form closes it.
+- **`data-lvt-force-update`.** The server's value wins by the usual rules, for example when it renders another `checked` than last time. `ctx.ResetField` shows it at once.
 - **`lvt-mounted`, `lvt-updated` and `lvt-destroyed`.** Register an attribute with `registerAttribute` instead. The client no longer runs JavaScript from an attribute of the page.
 - **`lvt-fx:{effect}:on:{trigger}`.** The effects run after every update. For a DOM event or a state of an action, use a class with `lvt-el:addClass:on:{trigger}`.
 - **`lvt-scroll-away` and `lvt-form:emit-submitter`.**

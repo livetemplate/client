@@ -182,10 +182,13 @@ describe("a date that is typed only in part", () => {
   it("keeps its full value when the user types it to the end", () => {
     user("day", "", "1");
     push({ day: "2024-01-01" }, { min: true });
+    user("day", "0002-10-10");
+    expect(el("day").min).toBe("2000-01-01"); // a write would start the year again
+    push({ day: "2024-02-02" });
     user("day", "2020-10-10");
-    expect(el("day").min).toBe("2001-01-01");
     push({ title: "b" });
     page.enter(undefined);
+    expect([el("day").min, el("day").defaultValue]).toEqual(["2001-01-01", "2024-02-02"]);
     expect(shows("day")).toBe("2020-10-10");
   });
 });
@@ -375,6 +378,16 @@ describe("a checkbox, a radio group and a select", () => {
     expect(el("s").value).toBe("b");
     show(select(` value="1">c`, ` value="b">B`));
     expect(el("s").value).toBe("b");
+  });
+
+  it("a select keeps the first option that the user chose, also after the server marks it", () => {
+    show(select(">a", ">b"));
+    choose("b");
+    page.client.user.saveStarts({ n: 1, automatic: false }, { s: "b" });
+    choose("a");
+    show(select(" selected>a", ">b"));
+    show(select(">a", " selected>b"));
+    expect(el("s").value).toBe("a");
   });
 
   it("a select shows what the server says when the chosen option goes", () => {

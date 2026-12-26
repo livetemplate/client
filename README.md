@@ -269,14 +269,16 @@ client/
 ├── dom/                         # DOM utilities
 │   ├── directives.ts
 │   ├── event-delegation.ts
-│   ├── focus-manager.ts
+│   ├── focus.ts
 │   ├── form-disabler.ts
 │   ├── loading-indicator.ts
-│   ├── modal-manager.ts
-│   └── observer-manager.ts
+│   ├── observer-manager.ts
+│   ├── open-state.ts
+│   └── user-state.ts
 ├── state/                       # State management
 │   ├── form-lifecycle-manager.ts
-│   └── tree-renderer.ts
+│   ├── tree-renderer.ts
+│   └── user-edits.ts
 ├── transport/                   # Network layer
 │   └── websocket.ts
 ├── utils/                       # Utilities
@@ -292,7 +294,7 @@ client/
 npm test
 
 # Run specific test
-npm test -- focus-manager
+npm test -- focus
 
 # Run with coverage
 npm test -- --coverage

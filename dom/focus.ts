@@ -34,14 +34,17 @@ export class FocusKeeper {
     this.before = el && el !== document.body && root.contains(el) ? stateOf(el) : undefined;
   }
 
-  /** After it. */
-  giveBack(root: Element): void {
+  /**
+   * After it. If the element with the focus is gone, the field gets it from which the user
+   * came to this element, for example to a list of suggestions.
+   */
+  giveBack(root: Element, cameFrom?: HTMLElement): void {
     const { before } = this;
     this.before = undefined;
     const { activeElement, body } = document;
     if (!before || (activeElement && activeElement !== body)) return;
-    const el = isInPage(before.el) ? before.el : sameField(root, before.el);
-    if (!el) return;
+    const el = isInPage(before.el) ? before.el : (sameField(root, before.el) ?? cameFrom);
+    if (!el || !isInPage(el)) return;
     el.focus({ preventScroll: true });
     if (el !== document.activeElement) return;
     if (before.marked) mark(el as HTMLInputElement, before.marked);

@@ -536,9 +536,19 @@ export class EditWorld {
       }));
       this.decided(name, () => rule.update(this.fields[name], u), cause, ...after);
       if (!after.length) this.checkShows(name, cause, typed);
-      if (this.typed[name] && u.reset) this.typed[name]!.stays = true;
+      if (u.reset) this.wasReset(name, a);
       if (a.from === "connect" && this.composing !== name) this.tookTree(name, this.received[name].value);
     }
+  }
+
+  /** After ctx.ResetField, the field has nothing of the user, except in the answer to a save of it. */
+  private wasReset(name: string, { from }: Answer): void {
+    const typed = this.typed[name];
+    if (!typed) return;
+    const action = typeof from === "number" ? this.sent.get(from) : undefined;
+    const isGone = !action || (action.t > typed.t && !this.saves(name).some((s) => s === action));
+    if (isGone && this.composing !== name) delete this.typed[name];
+    else typed.stays = true;
   }
 
   /** The table decided about a first tree. A text that stays counts as not sent from now on. */

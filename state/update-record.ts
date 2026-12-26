@@ -58,7 +58,7 @@ export function keepElement(el: Element, because: KeptBecause): false {
   return false;
 }
 
-/** The attributes that wait until the user typed a date to its end. Core does not compare them. */
+/** The attributes that wait while the user types a date. Core does not compare them. */
 const waiting = new WeakMap<Element, Iterable<string>>();
 
 export function holdAttributes(el: Element, names?: Iterable<string>): void {

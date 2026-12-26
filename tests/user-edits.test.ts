@@ -118,6 +118,11 @@ describe("ctx.ResetField", () => {
     expect(after("", edits("mine"), gets({ ...reply(click(1)), reset: true })).write).toBe("");
   });
 
+  it("removes an edit that is equal to the value of the server, also while a save is open", () => {
+    const d = after("a", edits("b"), edits("a"), saves(click(1), "a"), gets({ from: "push", reset: true }), gets(push("Z")));
+    expect(d.write).toBe("Z");
+  });
+
   it("leaves a text that the user typed after the action", () => {
     const d = after("", edits("mine", 1), gets({ ...reply(click(1), "new"), reset: true }));
     expect(d.write).toBeUndefined();
