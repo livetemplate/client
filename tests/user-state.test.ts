@@ -398,6 +398,21 @@ describe("a checkbox, a radio group and a select", () => {
     expect(el("s").value).toBe("a");
   });
 
+  it.each([
+    ["ends", false, "b"],
+    ["that a script cancels keeps", true, "a"],
+  ])("a reset of the form %s the choice of the first option, also after each mark went", (_, cancelled, value) => {
+    const form = (...options: string[]) => ({ s: ["<form>", "</form>"], 0: select(...options) });
+    show(form(">a", ">b", " selected>c"));
+    choose("a");
+    show(form(">a", ">b", ">c"));
+    const element = page.wrapper.querySelector("form")!;
+    if (cancelled) element.addEventListener("reset", (e) => e.preventDefault());
+    element.reset();
+    show(form(">a", " selected>b", ">c"));
+    expect(el("s").value).toBe(value);
+  });
+
   it("a select shows what the server says when the chosen option goes", () => {
     show(select(">a", ">b", ">c"));
     choose("b");

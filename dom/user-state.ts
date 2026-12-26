@@ -33,6 +33,8 @@ interface Kept extends Control {
   field: rule.Field;
   /** The new attributes that wait while the user types a date. */
   waiting?: Map<string, string | null>;
+  /** The form had a reset since the last look, if no script cancelled it. */
+  reset?: Event;
 }
 
 const CLOCKS = new Set(["date", "time", "datetime-local", "month", "week"]);
@@ -258,6 +260,7 @@ export class UserState implements FieldRule {
   private readonly listeners = new Map<string, (e: Event) => void>([
     ["input", (e) => this.edited(e)],
     ["change", (e) => this.edited(e)],
+    ["reset", (e) => this.wasReset(e)],
     ["keyup", (e) => this.typedPart(e as KeyboardEvent)],
     ["compositionstart", (e) => this.on(e, (k) => rule.compositionStarts(k.field))],
     ["compositionend", (e) => this.composed(e)],
@@ -266,7 +269,14 @@ export class UserState implements FieldRule {
   ]);
 
   private edited(e: Event): void {
-    this.on(e, (k) => rule.userEdits(k.field, shownValue(k), this.host.newest(), isPart(k.el)));
+    this.on(e, (k) => {
+      k.reset = undefined;
+      return rule.userEdits(k.field, shownValue(k), this.host.newest(), isPart(k.el));
+    });
+  }
+
+  private wasReset(e: Event): void {
+    for (const k of this.records) if (k.el.form === e.target) k.reset = e;
   }
 
   /** The browser sends no input event for a part of a date. */
@@ -370,8 +380,10 @@ export class UserState implements FieldRule {
   private lookAt(k: Kept): void {
     const { edit, shown } = k.field;
     const now = shownValue(k);
+    const isReset = k.reset && !k.reset.defaultPrevented;
+    k.reset = undefined;
     // The first option of a select counts as no choice when its mark went, but the user can have chosen it.
-    const isSame = now === null && !!edit && k.kind === "one" && k.el.value === shown;
+    const isSame = now === null && !!edit && !isReset && k.kind === "one" && k.el.value === shown;
     const { field } = rule.pageShows(k.field, isSame ? shown : now);
     this.carryOut(k, rule.lookAtPart(field, isPart(k.el), this.host.newest()));
   }
