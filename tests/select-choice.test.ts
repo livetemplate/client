@@ -74,6 +74,21 @@ describe("the choice of a select, in a full comparison", () => {
   });
 });
 
+describe("two options with one value", () => {
+  const chosen = () => Array.from(select().selectedOptions, (o) => o.text);
+  const tree = (tag: string, first: string, second: string) => ({
+    s: [`<${tag}><option value="a"`, '>one</option><option value="a"', ">two</option></select>"],
+    0: first,
+    1: second,
+  });
+
+  it.each(["select", "select multiple"])("in a <%s>: the one with the mark shows", (tag) => {
+    client.updateDOM(wrapper, tree(tag, " selected", ""));
+    client.updateDOM(wrapper, { 0: "", 1: " selected" });
+    expect(chosen()).toEqual(["two"]);
+  });
+});
+
 describe("the pick of the user goes", () => {
   const list = (s: string[], mark: string, ...ids: string[]) => ({
     s,

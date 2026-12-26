@@ -457,7 +457,11 @@ function writeWithValue(el: HTMLInputElement, to: HTMLInputElement, write: () =>
   }
 }
 
-/** A select without a choice of the user takes a changed mark. The browser changes the choice when an option comes or goes. */
+/**
+ * A select without a choice of the user shows the marks of the server. A choice that a
+ * script made stays until a mark changes. The browser changes the choice itself when an
+ * option comes or goes.
+ */
 function writeWithChoice(select: Control, to: Element, write: () => void): void {
   if (isEqual(select.el, to)) return write();
   const before = serverValue(select);
@@ -467,7 +471,9 @@ function writeWithChoice(select: Control, to: Element, write: () => void): void 
     write();
   } finally {
     const now = serverValue(select);
-    if (!rule.sameValue(before, now) || !showValue(select, shown, choice)) showValue(select, now);
+    // Two options can have the same value, so an equal value can be a different mark.
+    const isOfScript = !rule.sameValue(shown, before) && rule.sameValue(before, now);
+    if (!isOfScript || !showValue(select, shown, choice)) showValue(select, now);
   }
 }
 
