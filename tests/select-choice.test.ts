@@ -73,3 +73,28 @@ describe("the choice of a select, in a full comparison", () => {
     expect(select().multiple).toBe(true);
   });
 });
+
+describe("the pick of the user goes", () => {
+  const list = (s: string[], mark: string, ...ids: string[]) => ({
+    s,
+    d: ids.map((id) => ({ 0: id, 1: id, 2: id === "a" ? mark : "" })),
+    m: { idKey: "0" },
+  });
+
+  it.each(["title"])("and the select shows the mark of the server (%s)", (key) => {
+    const s = [`<option ${key}="`, '" value="', '"', "></option>"];
+    client.updateDOM(wrapper, { s: ["<select>", "</select>"], 0: list(s, " selected", "x", "a", "c") });
+    select().value = "c";
+    client.updateDOM(wrapper, { 0: [["r", "c"]] });
+    expect(select().value).toBe("a");
+  });
+
+  it.each(["title"])("and the group shows the tick of the server (%s)", (key) => {
+    const s = [`<label ${key}="`, '"><input type="radio" name="r" value="', '"', "></label>"];
+    client.updateDOM(wrapper, { s: ["<form>", "</form>"], 0: list(s, " checked", "x", "a", "c") });
+    const radio = (value: string) => wrapper.querySelector<HTMLInputElement>(`[value=${value}]`);
+    radio("c")!.checked = true;
+    client.updateDOM(wrapper, { 0: [["r", "c"]] });
+    expect([radio("x")!.checked, radio("a")!.checked]).toEqual([false, true]);
+  });
+});

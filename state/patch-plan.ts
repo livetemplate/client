@@ -38,6 +38,8 @@ export class NeedsAllRows extends Error {}
 
 /** Elements that the rule for the user owns, so an equal one can still need a write. */
 export const FIELDS = "input,textarea,select,details,dialog,[popover]";
+/** They hold nothing of the user, and the browser changes the choice of two selects when one of them moves. */
+const CHOICES = new Set(["OPTION", "OPTGROUP"]);
 /** Elements that need a look although they are equal. `isEqualNode` does not compare what is in a <template>. */
 export const LOOK_INSIDE = `${FIELDS},template`;
 
@@ -182,6 +184,8 @@ export class Plan {
   /** By the element of the new HTML that it replaces. */
   readonly adopted = new Map<Element, Adoption>();
   private readonly adoptedLive = new Set<Element>();
+  /** The adopted elements and those around them, old and new. Two of them are never equal. */
+  private readonly crossed = new Set<Node>();
   readonly adoptedIn = new Map<Element, Adoption[]>();
   readonly listsIn = new Map<Element, Element[]>();
   private readonly visited = new Set<Element>();
@@ -224,7 +228,7 @@ export class Plan {
 
   /** Whether an equal element can need a write, because of what is in it. */
   private needsALook(live: Element, to: Element): boolean {
-    return this.looks.has(to) || this.marked.has(to) || this.page.needsALook(live);
+    return this.looks.has(to) || this.marked.has(to) || this.crossed.has(to) || this.crossed.has(live) || this.page.needsALook(live);
   }
 
   private isSame(live: Element, to: Element): boolean {
@@ -629,6 +633,10 @@ export class Plan {
     return this.open.has(el) ? this.inFull(el) : (cloneOf(el, true) as Element);
   }
 
+  get takesElementsAway(): boolean {
+    return this.gone.size > 0;
+  }
+
   /**
    * An element with a key that went from one parent and came in another one is the same
    * one. Its own content is planned then, and more elements can go or come there.
@@ -643,7 +651,7 @@ export class Plan {
         seen.add(top);
         for (const el of findFrom(top, this.pairing.keyed)) {
           const key = this.pairing.keyOf(el);
-          if (key === undefined) continue;
+          if (key === undefined || CHOICES.has(nameOf(el))) continue;
           const k = `${namespaceOf(el)} ${nameOf(el)} ${key}`;
           const same = into.get(k);
           if (same) same.push(el);
@@ -677,6 +685,10 @@ export class Plan {
       const top = this.topOf(parent);
       if (top) push(this.listsIn, top, parent);
     });
+    for (const adoption of this.adopted.values()) {
+      const top = this.newPartAround(adoption.to);
+      if (top) push(this.adoptedIn, top, adoption);
+    }
     for (const adoption of [...this.adoptedIn.values()].flat()) {
       const { to } = adoption;
       adoption.seat = documentOf(to).createTextNode("");
@@ -694,12 +706,22 @@ export class Plan {
   }
 
   private adopt(live: Element, to: Element): void {
-    const top = this.topOf(to)!;
     const adoption: Adoption = { live, to };
     this.adopted.set(to, adoption);
     this.adoptedLive.add(live);
-    if (top !== to) push(this.adoptedIn, top, adoption);
+    addPath(this.crossed, to, this.to);
+    addPath(this.crossed, live, this.live);
     adoption.plan = this.planElement(live, to, undefined, this.page.isUnsure(live));
+  }
+
+  /** The new part in which an adopted element gets its place. In another adopted one, the plan of that one does it. */
+  private newPartAround(to: Element): Element | undefined {
+    if (this.fresh.has(to)) return undefined;
+    for (let n = parentOf(to); n; n = parentOf(n)) {
+      if (this.adopted.has(n as Element)) return undefined;
+      if (this.fresh.has(n as Element)) return n as Element;
+    }
+    return undefined;
   }
 
   /** The new part that an element of the new HTML comes with. */

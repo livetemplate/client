@@ -13,6 +13,7 @@ import {
   isElement,
   isInPage,
   moveNode,
+  nameOf,
   nextElementOf,
   nextOf,
   parentOf,
@@ -21,6 +22,7 @@ import {
   setAttribute,
   typeOf,
 } from "../utils/read-node";
+import { rememberTicks } from "../utils/radio-groups";
 import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
@@ -78,9 +80,11 @@ export function patch(
   memory.update(live, () => {
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
+    const restoreTicks = plan.takesElementsAway ? rememberTicks(live) : undefined;
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
+    restoreTicks?.();
   });
 }
 
@@ -219,7 +223,9 @@ class Change {
       }
       previous = next;
     }
-    for (const el of gone) this.leaving.push([el, live]);
+    // The choice of a select is made after this, and it must be an option that stays.
+    if (nameOf(live) === "SELECT" || nameOf(live) === "OPTGROUP") gone.forEach(removeNode);
+    else for (const el of gone) this.leaving.push([el, live]);
 
     const rows = new Map<TreeNode, (Element | undefined)[]>();
     for (const place of places) {

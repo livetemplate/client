@@ -3,8 +3,8 @@
  *
  * An option that the server newly marks as selected wins. Otherwise the choice
  * stays, whether the user or the server made it, unless the server takes its
- * own mark away. Choices are compared by value, because an update can give an
- * option element another value.
+ * own mark away. An option that goes is found again by its value, because the
+ * update can give an option element another value.
  *
  * The browser changes the choice itself when an option comes or goes.
  */
@@ -14,38 +14,43 @@ export function keepChoice<T>(
 ): T {
   if (!select) return update();
   if (select.multiple) return keepChoices(select, update);
-  const marked = (): string[] =>
-    Array.from(
-      select.querySelectorAll<HTMLOptionElement>("option[selected]"),
-      (option) => option.value
-    );
-  const before = marked();
+  const marked = new Set(optionsOf(select).filter(isMarked).map((option) => option.value));
   const chosen = select.options[select.selectedIndex];
   const value = chosen?.value;
-  const byServer = chosen?.hasAttribute("selected");
+  const byServer = chosen !== undefined && isMarked(chosen);
   const result = update();
+  if (select.multiple) {
+    for (const option of optionsOf(select)) option.selected = isMarked(option);
+    return result;
+  }
 
-  const options = Array.from(select.options);
-  const now = marked();
-  const added = now.filter((v) => !before.includes(v)).pop();
-  const want = added ?? (byServer && !now.includes(value) ? now.pop() : value);
-  const pick =
-    chosen && chosen.value === want && select.contains(chosen)
-      ? chosen
-      : options.find((option) => option.value === want) ??
-        options.find((option) => option.hasAttribute("selected")) ??
-        options.find((option) => !option.disabled);
+  const options = optionsOf(select);
+  const added = options.filter((option) => isMarked(option) && !marked.has(option.value));
+  const same = byServer ? [] : options.filter((option) => option.value === value);
+  const pick = added.pop() ?? (same.includes(chosen) ? chosen : same[0]) ?? firstChoice(options);
   if (pick) pick.selected = true;
   return result;
 }
+
+const optionsOf = (select: HTMLSelectElement): HTMLOptionElement[] => Array.from(select.options);
+const isMarked = (option: HTMLOptionElement): boolean => option.hasAttribute("selected");
+
+/** The option that the browser chooses in a new select. */
+const firstChoice = (options: HTMLOptionElement[]): HTMLOptionElement | undefined =>
+  options.filter(isMarked).pop() ?? options.find((option) => !option.disabled);
 
 /** With more than one choice, an option that the update changed shows what the server says. */
 function keepChoices<T>(select: HTMLSelectElement, update: () => T): T {
   const before = new Map(Array.from(select.options, (option) => [option, option.outerHTML]));
   const result = update();
-  for (const option of Array.from(select.options)) {
+  if (!select.multiple) {
+    const pick = firstChoice(optionsOf(select));
+    if (pick) pick.selected = true;
+    return result;
+  }
+  for (const option of optionsOf(select)) {
     const html = before.get(option);
-    if (html !== undefined && html !== option.outerHTML) option.selected = option.hasAttribute("selected");
+    if (html !== undefined && html !== option.outerHTML) option.selected = isMarked(option);
   }
   return result;
 }

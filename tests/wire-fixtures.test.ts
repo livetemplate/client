@@ -57,6 +57,15 @@ const parsed = (html: string): HTMLElement => {
   return div;
 };
 
+/** What the user sees in the ticks and choices. If the server marks no option, the choice is not its own. */
+const choices = (root: Element): string => {
+  const ticks = Array.from(root.querySelectorAll("input"), (input) => input.checked);
+  const chosen = Array.from(root.querySelectorAll("select"), (select) =>
+    select.querySelector("option[selected]") ? Array.from(select.selectedOptions, ({ index }) => index) : select.selectedIndex >= 0
+  );
+  return JSON.stringify([ticks, chosen]);
+};
+
 /** The number of lists that the message changes with operations. */
 const listsWithOps = (value: unknown): number => {
   if (!value || typeof value !== "object") return 0;
@@ -107,6 +116,7 @@ for (const { name, steps } of cases) {
           if (got !== want) failures.push(`step ${i + 1}, ${what}:\n  ${got}\nwant\n  ${want}`);
         };
         check("the page", wrapper.innerHTML, parsed(step.html).innerHTML);
+        check("the choices", choices(wrapper), choices(parsed(step.html)));
         check("the rebuilt HTML", parsed(client.treeRenderer.render(client.getTreeState())).innerHTML, parsed(step.html).innerHTML);
         if (step.inPlace) check("changed row by row", inPlace, true);
         if (step.title !== undefined && entry === "a message") {
