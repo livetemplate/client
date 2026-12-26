@@ -1,6 +1,7 @@
 import type { ResponseMetadata } from "../types";
 import { holdAttr, releaseAttr } from "../dom/client-owned-state";
 import { closest, formElements, resetControl, resetForm } from "../dom/form-methods";
+import { dispatch } from "../utils/read-node";
 
 /** A form or a button that is locked until the reply to its action arrives. */
 interface Submission {
@@ -11,10 +12,22 @@ interface Submission {
   fieldset: HTMLFieldSetElement | null;
   button: HTMLButtonElement | null;
   originalButtonText: string | null;
+  /** The number of its action is this one or a higher one. */
+  first: number;
+  /** The element that had the focus, if the lock takes the focus away. */
+  focused: HTMLElement | null;
   /** It waits for the answer to its own HTTP request, and takes no other reply. */
   overHTTP?: boolean;
   /** The name of its action, until the client sends its message. */
   action?: string;
+}
+
+/** What the user did after a submit. */
+interface UserEdits {
+  /** The number of the last action that started. */
+  newest(): number;
+  /** The user changed the control after action n started. */
+  isNewer(control: Element, n: number): boolean;
 }
 
 /**
@@ -25,7 +38,7 @@ export class FormLifecycleManager {
   private readonly submissions = new Map<number, Submission>();
   private last = 0;
 
-  constructor() {}
+  constructor(private readonly user: UserEdits = { newest: () => 0, isNewer: () => false }) {}
 
   /**
    * The socket dropped, so the responses these submissions wait for will not arrive: unlock.
@@ -110,12 +123,16 @@ export class FormLifecycleManager {
     }
 
     const fieldset = form?.querySelector("fieldset") ?? null;
+    const { activeElement } = document;
+    const isLocked = fieldset?.contains(activeElement) || (button && originalButtonText !== null && button === activeElement);
     this.submissions.set(++this.last, {
       form,
       controls: form ? Array.from(formElements(form)) : [],
       fieldset,
       button,
       originalButtonText,
+      first: this.user.newest() + 1,
+      focused: isLocked ? (activeElement as HTMLElement) : null,
     });
 
     // Auto aria-busy + fieldset disabled for loading states, held across renders.
@@ -136,7 +153,7 @@ export class FormLifecycleManager {
     // Unlock whatever happens: a throw here must not leave the form locked,
     // because a held lock outlives every later render.
     try {
-      if (s.form && meta.success) this.handleSuccess(s.form, s.controls, meta);
+      if (s.form && meta.success) this.handleSuccess(s.form, s, meta);
       else s.form?.dispatchEvent(new CustomEvent("lvt:error", { detail: meta }));
     } finally {
       this.release(submission);
@@ -147,7 +164,7 @@ export class FormLifecycleManager {
     this.releaseEach(() => true);
   }
 
-  private handleSuccess(form: HTMLFormElement, controls: Element[], meta: ResponseMetadata): void {
+  private handleSuccess(form: HTMLFormElement, { controls, first }: Submission, meta: ResponseMetadata): void {
     form.dispatchEvent(new CustomEvent("lvt:success", { detail: meta }));
 
     // Close parent <dialog> using native API instead of ModalManager
@@ -157,16 +174,25 @@ export class FormLifecycleManager {
     }
 
     if (!form.hasAttribute("lvt-form:preserve")) {
-      resetForm(form);
+      this.resetFields(form, first);
       // A control the render moved into a rebuilt form is no longer this
       // form's, so form.reset() above missed it. A removed one is gone, and
       // a control the server sent anew has its rendered value already.
       for (const control of controls) {
-        if (control.isConnected && (control as HTMLInputElement).form !== form) {
+        if (control.isConnected && (control as HTMLInputElement).form !== form && !this.user.isNewer(control, first)) {
           resetControl(control);
         }
       }
     }
+  }
+
+  /** What the user changed after the submit stays. */
+  private resetFields(form: HTMLFormElement, first: number): void {
+    const controls = Array.from(formElements(form));
+    const isNewer = new Set(controls.filter((control) => this.user.isNewer(control, first)));
+    if (!isNewer.size) return resetForm(form);
+    if (!dispatch(form, new Event("reset", { bubbles: true, cancelable: true }))) return;
+    for (const control of controls) if (!isNewer.has(control)) resetControl(control);
   }
 
   private find(fits: (s: Submission) => boolean): number {
@@ -182,7 +208,7 @@ export class FormLifecycleManager {
     }
   }
 
-  private unlock({ form, fieldset: locked, button, originalButtonText }: Submission): void {
+  private unlock({ form, fieldset: locked, button, originalButtonText, focused }: Submission): void {
     // `aria-busy` on a submitting form belongs to the framework: always removed at the end.
     // `disabled` goes back to what the server last rendered; an element with no hold (a
     // fieldset the server swapped in mid-submit, say) is enabled directly.
@@ -207,5 +233,7 @@ export class FormLifecycleManager {
       }
       button.textContent = originalButtonText;
     }
+    const { activeElement, body } = document;
+    if (focused?.isConnected && (!activeElement || activeElement === body)) focused.focus({ preventScroll: true });
   }
 }

@@ -54,6 +54,11 @@ export class Repair {
     return this.state === "asked";
   }
 
+  /** The replies that wait for the full page, the oldest first. */
+  get held(): readonly Reply[] {
+    return this.replies;
+  }
+
   /**
    * Says if the page can take the message. If not, the reply in it waits. Core made a
    * late answer before or after the one that the page shows, and the client cannot know

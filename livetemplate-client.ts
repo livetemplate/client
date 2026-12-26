@@ -10,7 +10,7 @@ import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
 import { parsePage } from "./utils/parse-page";
 import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
-import { FocusManager } from "./dom/focus-manager";
+import { FocusKeeper } from "./dom/focus";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
 import { LinkInterceptor } from "./dom/link-interceptor";
@@ -47,10 +47,12 @@ import {
 } from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer } from "./state/change-auto-wirer";
-import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
+import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
 import { UserFields } from "./dom/field-rule";
+import { UserState, type Cause } from "./dom/user-state";
+import { originOf, type Origin as SentFrom } from "./state/origins";
 import { PageHooks } from "./state/page-hooks";
 import { NeedsAllRows, PageBefore, PageMemory, patch } from "./state/patch";
 import { render, rowIdsOf, type Rendered } from "./state/render";
@@ -161,7 +163,7 @@ function fieldsOf(form: FormData): Record<string, unknown> {
 
 /** What the client knows about a message that it sends. */
 type Known = Pick<OpenAction, "submission" | "element" | "automatic">;
-type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number };
+type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number; from?: SentFrom };
 
 /** A message that the client gives to `send`, which a page can replace. */
 interface Passed {
@@ -191,7 +193,18 @@ export class LiveTemplateClient {
   private stage: "merge" | "render" | "patch" = "merge";
   /** Without it, the next look for lvt-* attributes reads the full page. */
   private changes: Changes | undefined;
-  private readonly focusManager: FocusManager;
+  private readonly focus = new FocusKeeper();
+  /** What the user made in the page, and the rule for it. */
+  private readonly user = new UserState(() => this.actions.newest);
+  private readonly fields = new UserFields(this.user);
+  /** The next first tree is of a new connection. */
+  private awaitsFirstTree = false;
+  /** The replies that ended while the page did not show them. The next full page can have their values. */
+  private endedUnseen: EndedAction[] = [];
+  /** Why the update that comes next changes the page. An update of a page script is a push. */
+  private cause: Cause | undefined;
+  /** The last action whose fields the rule knows. */
+  private lastNoted = 0;
   private readonly logger: Logger;
 
   // Transport properties
@@ -287,6 +300,7 @@ export class LiveTemplateClient {
   private readonly repair = new Repair({
     ask: (newer) => this.askForFullPage(newer),
     use: (replies) => {
+      this.endedUnseen.push(...replies.flatMap((reply) => this.endsOf(reply)));
       this.useReplies(replies);
       for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
@@ -426,9 +440,11 @@ export class LiveTemplateClient {
       onNodeAdded: (row) => this.changes?.add(row),
     });
     this.turns = new Turns(this.logger);
-    this.focusManager = new FocusManager(this.logger.child("FocusManager"));
 
-    this.formLifecycleManager = new FormLifecycleManager();
+    this.formLifecycleManager = new FormLifecycleManager({
+      newest: () => this.actions.newest,
+      isNewer: (control, n) => this.user.isNewer(control, n),
+    });
     this.loadingIndicator = new LoadingIndicator();
     this.formDisabler = new FormDisabler();
 
@@ -483,6 +499,7 @@ export class LiveTemplateClient {
         getRateLimitedHandlers: () => this.rateLimitedHandlers,
         parseValue: (value: string) => this.parseValue(value),
         send: (message: any, submission?: number) => {
+          this.sendWaitingChanges(message);
           if (submission === undefined) this.send(message);
           else this.passOn(message, { submission, element: this.formLifecycleManager.form(submission) });
         },
@@ -491,7 +508,10 @@ export class LiveTemplateClient {
           action: string,
           formData: FormData,
           submission?: number
-        ) => this.sendHTTPMultipart(form, action, formData, submission),
+        ) => {
+          this.changeAutoWirer.flush(form, fieldsOf(formData));
+          this.sendHTTPMultipart(form, action, formData, submission);
+        },
         setActiveSubmission: (
           form: HTMLFormElement | null,
           button: HTMLButtonElement | null,
@@ -547,6 +567,7 @@ export class LiveTemplateClient {
       logger: this.logger.child("Transport"),
       onConnected: () => {
         this.ws = this.webSocketManager.getSocket();
+        this.awaitsFirstTree = true;
         this.shownAnswers = [];
         this.beforeSocket = this.actions.newest;
         this.logger.info("WebSocket connected");
@@ -774,13 +795,22 @@ export class LiveTemplateClient {
     // rendered templates are detected as they appear in updates.
     this.changeAutoWirer.analyzeStatics(update.tree);
 
+    const cause = this.causeOfPage(message, reply);
     const record = update.number === undefined ? undefined : new UpdateRecord(element, message, this.getTreeState());
     this.record = record;
+    this.cause = cause;
     let rules: UpdateRules;
     try {
       rules = this.updateInTurn(element, update.tree);
     } finally {
       this.record = undefined;
+    }
+    // A page can replace updateDOM, and then not call it.
+    const isDecided = rules.ok && this.cause === undefined;
+    this.cause = undefined;
+    if (isDecided && (cause.from === "connect" || cause.from === "full")) {
+      this.endedUnseen = [];
+      this.awaitsFirstTree = false;
     }
     const tell = () => {
       if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
@@ -793,7 +823,7 @@ export class LiveTemplateClient {
       tell(); // the errors come from the answers before, and not from this message
       this.showErrors(element, replies);
     }
-    this.useReplies(done);
+    this.useReplies(done, isDecided ? reply : undefined);
     if (!this.actions.hasLate) this.shownAnswers = [];
     else if (reply.message && done.includes(reply)) {
       const before = this.useHTTP ? [] : this.shownAnswers; // over HTTP, the full page has their changes
@@ -831,8 +861,34 @@ export class LiveTemplateClient {
     };
   }
 
-  private useReplies(replies: Reply[]): void {
-    for (const { meta, answers, submission, used } of replies) {
+  private causeOfPage({ update: { meta, tree } }: PageMessage, reply: Reply): Cause {
+    const { reset } = reply;
+    if (this.awaitsFirstTree && tree.s && reply.answers === undefined) {
+      return { from: "connect", ended: this.endedUnseen, reset };
+    }
+    if (meta?.action === FULL_PAGE) {
+      return { from: "full", held: this.repair.held.flatMap((held) => this.endsOf(held)), reset };
+    }
+    return this.causeOf(reply);
+  }
+
+  /** The cause that a reply is. A later result of an action has its number, and ends nothing. */
+  private causeOf(reply: Reply): Cause {
+    const { answers: n, reset } = reply;
+    const from = n === undefined ? "push" : { n, automatic: this.actions.isAutomatic(n) };
+    return { from, ended: this.endsOf(reply), reset };
+  }
+
+  private endsOf({ meta, answers, used }: Reply): EndedAction[] {
+    if (!meta || answers === undefined || used) return [];
+    return this.actions.ending(answers, meta.success ? "accepted" : "refused");
+  }
+
+  /** `decided`: the rule for the fields had this one with its update. */
+  private useReplies(replies: Reply[], decided?: Reply): void {
+    for (const reply of replies) {
+      const { meta, answers, submission, used } = reply;
+      if (reply !== decided && !used) this.user.decide(this.causeOf(reply));
       if (!meta || used) continue;
       if (answers !== undefined) {
         this.actions.end(answers, meta.success ? "accepted" : "refused");
@@ -843,7 +899,9 @@ export class LiveTemplateClient {
   }
 
   /** Hears of the end of each action, one time, the oldest first. */
-  private actionEnded({ result, over, submission }: ActionEnd): void {
+  private actionEnded(end: ActionEnd): void {
+    const { result, over, submission } = end;
+    this.user.saveEnds(end);
     if (result === "lost" && over === "socket") this.formLifecycleManager.release(submission);
   }
 
@@ -932,6 +990,7 @@ export class LiveTemplateClient {
     }
 
     this.pageTags ??= new PageTags(this.wrapperElement);
+    this.user.attach(this.wrapperElement);
     this.webSocketManager.disconnect();
 
     // Arm everything that sends before the handshake, not after it: on a
@@ -979,6 +1038,7 @@ export class LiveTemplateClient {
         this.logger.info("WebSocket not available, using HTTP mode");
         this.options.onConnect?.();
         if (connectionResult.initialState && this.wrapperElement) {
+          this.awaitsFirstTree = true;
           this.act(connectionResult.initialState);
         }
       }
@@ -1005,9 +1065,6 @@ export class LiveTemplateClient {
 
       setupInvokerPolyfill();
       setupHashLink();
-
-      // Initialize focus tracking
-      this.focusManager.attach(this.wrapperElement);
 
       this.setupInfiniteScroll();
 
@@ -1097,7 +1154,9 @@ export class LiveTemplateClient {
     this.memory = new PageMemory(this.nodeKeys);
     this.shown = undefined;
     this.turns.clear();
-    this.focusManager.reset();
+    this.user.detach();
+    this.awaitsFirstTree = false;
+    this.endedUnseen = [];
     this.formLifecycleManager.reset();
     this.repair.reset();
     this.actions.reset();
@@ -1268,6 +1327,7 @@ export class LiveTemplateClient {
       if (this.useHTTP) {
         this.ws = null;
         if (result.initialState && this.wrapperElement) {
+          this.awaitsFirstTree = true;
           this.act(result.initialState);
         }
       }
@@ -1444,6 +1504,8 @@ export class LiveTemplateClient {
   send(message: any): void {
     const { n = this.actions.next(), ...known } = this.sends.get(message) ?? {};
     const sent: Sent = { n, ...known };
+    sent.from ??= originOf(message);
+    if (sent.from?.event === "input") sent.automatic = true;
     if (this.sends.has(message)) this.sends.set(message, known); // the same message, sent again, has a new number
     else this.findOrigin(message, sent);
     if (message === this.passed?.message) this.passed!.isOut = true;
@@ -1496,7 +1558,20 @@ export class LiveTemplateClient {
   private startWaiting(over: OpenAction["over"], sent: Sent, action?: string, data?: object): void {
     if (over !== "request" && NO_NUMBER.has(action!)) return;
     if (over === "request" && sent.submission !== undefined) this.formLifecycleManager.waitForRequest(sent.submission);
-    this.actions.sent({ ...sent, over, action, data: { ...data } });
+    const { from, ...known } = sent;
+    this.actions.sent({ ...known, over, action, data: { ...data } });
+    if (sent.n <= this.lastNoted) return; // it waited in the queue
+    this.lastNoted = sent.n;
+    const { n, automatic = false, element } = sent;
+    this.user.saveStarts({ n, automatic }, data as Record<string, unknown> ?? {}, from ?? { element });
+  }
+
+  /** A save of a field that waits goes out before a click or a submit, and not after it. */
+  private sendWaitingChanges(message: any): void {
+    const { element, event } = originOf(message) ?? {};
+    if (!element) return;
+    if (event === "submit") this.changeAutoWirer.flush(element as HTMLFormElement, message.data);
+    else if (event === "click" || element.hasAttribute("lvt-key")) this.changeAutoWirer.flush();
   }
 
   private sendFor(message: any, sent: Sent): void {
@@ -1625,6 +1700,7 @@ export class LiveTemplateClient {
     this.liveUrlOverride = newLiveUrl;
     this.webSocketManager.setLiveUrl(newLiveUrl);
     this.logger.debug("sendNavigate", { href, data });
+    this.changeAutoWirer.flush(); // the next page can have other values
     this.send({ action: "__navigate__", data });
     return true;
   }
@@ -2160,6 +2236,9 @@ export class LiveTemplateClient {
 
   private updateNow(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
     const rules: UpdateRules = { ok: true, y: [], z: [] };
+    const cause = this.cause ?? { from: "push" };
+    this.cause = undefined;
+    this.user.start(element);
     let changed: boolean;
     try {
       changed = this.turns.change(() => this.changePage(element, update, rules));
@@ -2171,11 +2250,14 @@ export class LiveTemplateClient {
       this.domBehindState = true;
       if (this.stage === "patch") this.memory.broke(element);
       this.forgetChanges();
-      this.focusManager.restoreFocusedElement();
+      this.focus.giveBack(element);
+      this.user.end();
       return rules;
     } finally {
       this.record?.endOfMorph();
     }
+    if (changed) this.focus.giveBack(element);
+    this.user.end(cause);
     if (changed) this.afterChange(element);
     if (meta) {
       this.formLifecycleManager.handleResponse(meta);
@@ -2217,7 +2299,6 @@ export class LiveTemplateClient {
     if (showsSuggestions()) {
       this.treeRenderer.keep(result.tree);
       this.domBehindState = true;
-      this.focusManager.restoreFocusedElement();
       decide(rules, "z2");
       return false;
     }
@@ -2236,8 +2317,7 @@ export class LiveTemplateClient {
   }
 
   private isPageBehind(): boolean {
-    const fields = new UserFields(this.focusManager);
-    return this.memory.isBehind((el) => fields.waits(el));
+    return this.memory.isBehind((el) => this.fields.waits(el));
   }
 
   /** Render and Patch. */
@@ -2253,10 +2333,9 @@ export class LiveTemplateClient {
     this.stage = "patch";
     this.changes?.patch();
     this.nodeKeys.update(rowIdsOf(tree));
-    // Before any change, so that a field that moves keeps its caret.
-    this.focusManager.rememberFocus();
+    this.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
-    const hooks = new PageHooks(this.focusManager, this.changes);
+    const hooks = new PageHooks(this.fields, this.changes);
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
     try {
       if (!onlyRows) {
@@ -2352,18 +2431,13 @@ export class LiveTemplateClient {
     // (.value for inputs, textContent for spans). Runs on the LIVE element AFTER
     // Patch (not the detached new HTML before it): a redacted element is
     // static, so it's never re-walked in an update patch — the committed DOM is
-    // the only place to catch it. Runs before focus restoration so a restored
-    // input's value is present when its focus/selection is reapplied. No-op when
-    // nothing is tagged/stored.
+    // the only place to catch it. No-op when nothing is tagged/stored.
     hydrateRedactedTokens(element);
 
     // Preview-mode uploads: re-attach local object URLs to any
     // [data-lvt-upload-preview] placeholder the server just re-rendered, so the
     // on-device preview survives server updates (same rationale as redact).
     this.uploadHandler.hydratePreviews(element);
-
-    // Restore focus to previously focused element
-    this.focusManager.restoreFocusedElement();
 
     // Post-render attribute pass.
     //

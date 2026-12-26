@@ -18,7 +18,7 @@ beforeEach(() => {
   wrapper = document.body.firstElementChild as HTMLElement;
   client = new LiveTemplateClient({ logLevel: "silent" } as any);
   client.wrapperElement = wrapper;
-  client.focusManager.attach(wrapper);
+  (client as any).user.attach(wrapper);
 });
 afterEach(() => {
   client.disconnect();
@@ -265,17 +265,13 @@ describe("a field", () => {
     expect([find("input") === input, input.value]).toEqual([true, "2"]);
   });
 
-  it("with the focus is behind only while something differs", () => {
+  it("with the focus takes each update, so it is never behind", () => {
     show(`<input name="a" value="1">`);
-    find("input").focus();
-    client.updateDOM(wrapper, { s: ["<form>", "</form>"], 0: html(`<input name="a" value="1">`) });
+    const input = find<HTMLInputElement>("input");
+    input.focus();
+    show(`<input name="a" value="2" class="b">`);
+    expect([input.value, input.className, document.activeElement]).toEqual(["2", "b", input]);
     expect(client.memory.isBehind()).toBe(false);
-    show(`<input name="a" value="2">`);
-    expect(client.memory.isBehind()).toBe(true);
-    find("input").blur();
-    client.focusManager.lastFocusedElement = null;
-    client.updateDOM(wrapper, {});
-    expect(find<HTMLInputElement>("input").value).toBe("2");
   });
 
   it("of the kind <select multiple> keeps the choice, except in an option that changes", () => {
@@ -387,14 +383,11 @@ describe("when rows of a list change", () => {
     expect(find<HTMLTemplateElement>("template").content.textContent).toBe("2");
   });
 
-  it("a row whose field had the focus gets its new value with the next change of another row", () => {
+  it("a row whose field has the focus gets its new value at once", () => {
     client.updateDOM(wrapper, page("", listOf(FIELD, "a", "b")));
     const [a] = Array.from(wrapper.querySelectorAll("input"));
     a.focus();
     client.updateDOM(wrapper, { 1: [["u", "a", { 1: "new" }]] });
-    expect(a.getAttribute("value")).toBe("a");
-    a.blur();
-    client.updateDOM(wrapper, { 1: [["u", "b", { 1: "c" }]] });
     expect(find("input")).toBe(a);
     expect([a.getAttribute("value"), a.value]).toEqual(["new", "new"]);
   });
@@ -442,15 +435,11 @@ describe("when rows of a list change", () => {
 });
 
 describe("an update without a change", () => {
-  it("does not compare the page while the focus is the reason that a field is old", () => {
+  it("does not compare the page, also if the user is in a field", () => {
     client.updateDOM(wrapper, { s: [`<input value="`, `">`], 0: "a" });
-    const input = find<HTMLInputElement>("input");
-    input.focus();
+    find("input").focus();
     expect(ruleOf(client.updateDOM(wrapper, { 0: "b" }))).toBe("z3");
     expect(ruleOf(client.updateDOM(wrapper, {}))).toBe("z1");
-    input.blur();
-    expect(ruleOf(client.updateDOM(wrapper, {}))).toBe("z3");
-    expect(input.value).toBe("b");
   });
 });
 

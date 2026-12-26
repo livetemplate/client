@@ -52,7 +52,7 @@ describe("rows with an id as their key", () => {
     wrapper = document.body.firstElementChild as HTMLElement;
     client = new LiveTemplateClient();
     (client as any).wrapperElement = wrapper;
-    (client as any).focusManager.attach(wrapper);
+    (client as any).user.attach(wrapper);
   });
 
   /** What the user typed in row `a`, and the focus, stay with that row. */

@@ -1,10 +1,10 @@
 import { cssEscape } from "../utils/css-escape";
 import { closest } from "../utils/read-node";
-import { debounce } from "../utils/rate-limit";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import type { TreeNode } from "../types";
 import type { Changes } from "./changes";
 import type { Logger } from "../utils/logger";
+import { setOrigin } from "./origins";
 import { redactedKeys } from "../dom/redact";
 
 export type BindingType = "value" | "content" | "attribute";
@@ -36,6 +36,8 @@ export class ChangeAutoWirer {
   /** An element that did not change can need a listener now. */
   private wireAll = false;
   private elementCleanups: Map<Element, () => void> = new Map();
+  /** The fields whose save waits for a pause in the typing. */
+  private readonly waiting = new Map<HTMLElement, { name: string; timer: number; send: () => void; isDue?: boolean }>();
 
   constructor(
     private readonly context: ChangeAutoWirerContext,
@@ -100,6 +102,25 @@ export class ChangeAutoWirer {
       this.attachListener(el as HTMLElement, name, this.boundFields.get(name) ?? "value");
     }
     this.wireAll = false;
+    for (const [el, { isDue, send }] of this.waiting) {
+      if (!isDue) continue;
+      this.waiting.delete(el);
+      if (el.isConnected) send();
+    }
+  }
+
+  /**
+   * Sends the saves that wait, before an action that the user started. The action is then
+   * the last one. `form` sends its fields itself, and `data` has their names.
+   */
+  flush(form?: HTMLFormElement, data: object = {}): void {
+    for (const [el, { name, timer, send }] of this.waiting) {
+      const isInAction = form && (el as HTMLInputElement).form === form && name in data;
+      if (!isInAction && !this.enabled) continue; // the client connects again
+      clearTimeout(timer);
+      this.waiting.delete(el);
+      if (!isInAction) send();
+    }
   }
 
   teardown(): void {
@@ -243,6 +264,8 @@ export class ChangeAutoWirer {
       // The redactor would send a sentinel for a key a redacted field shares,
       // and Bind rejects a sentinel in a string field on every keystroke.
       if (redactedKeys(element.ownerDocument).has(fieldName)) return;
+      // A date that is typed only in part has no value yet.
+      if ((element as HTMLInputElement).validity?.badInput) return;
 
       const value: string | boolean =
         bindingType === "attribute" &&
@@ -251,13 +274,20 @@ export class ChangeAutoWirer {
           : (element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)
               .value;
 
-      this.context.send({
-        action: "change",
-        data: { [fieldName]: value },
-      });
+      const message: ChangeMessage = { action: "change", data: { [fieldName]: value } };
+      setOrigin(message, element, "change");
+      this.context.send(message);
     };
 
-    const debouncedSend = debounce(sendChange, wait);
+    const sendLater = () => {
+      clearTimeout(this.waiting.get(element)?.timer);
+      const timer = window.setTimeout(() => {
+        if (this.enabled) this.waiting.delete(element);
+        else this.waiting.get(element)!.isDue = true; // the client connects again
+        sendChange();
+      }, wait);
+      this.waiting.set(element, { name: fieldName, timer, send: sendChange });
+    };
 
     // Discrete events (checkbox toggle, select change) use 'change';
     // continuous typing uses 'input'
@@ -266,10 +296,10 @@ export class ChangeAutoWirer {
         ? "change"
         : "input";
 
-    element.addEventListener(eventType, debouncedSend);
+    element.addEventListener(eventType, sendLater);
 
     this.elementCleanups.set(element, () => {
-      element.removeEventListener(eventType, debouncedSend);
+      element.removeEventListener(eventType, sendLater);
     });
 
     this.logger.debug(

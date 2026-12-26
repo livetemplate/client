@@ -1,12 +1,10 @@
 import type { FieldRule } from "../state/patch";
 import { keepElement, type KeptBecause } from "../state/update-record";
-import { getAttribute, hasAttribute, isEqual, nameOf, removeAttribute, setAttribute, textOf } from "../utils/read-node";
+import { hasAttribute, isEqual, nameOf, removeAttribute, setAttribute } from "../utils/read-node";
 import { keepChoice } from "../utils/select-choice";
-import type { FocusManager } from "./focus-manager";
+import { kindOf } from "./controls";
 import { safeMatchesPopoverOpen } from "./hash-link";
-
-/** Input types whose value the user does not type. A hidden input has the value of the server. */
-const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
+import type { UserState } from "./user-state";
 
 /**
  * The checked state that the server last rendered for each checkbox and radio. It
@@ -33,9 +31,12 @@ function userPicked(el: HTMLInputElement): boolean {
   );
 }
 
+/** The list of a select with the focus can be open. */
+const isOpenSelect = (el: Element) => el instanceof HTMLSelectElement && el === document.activeElement;
+
 /** What an update does with a field, a <details>, a dialog and a popover. */
 export class UserFields implements FieldRule {
-  constructor(private readonly focus: FocusManager) {}
+  constructor(private readonly user: UserState) {}
 
   /**
    * Why an update leaves this element and all that is in it alone, if it does. An open
@@ -52,25 +53,16 @@ export class UserFields implements FieldRule {
 
   /** Whether an update leaves this element alone now, also if it did not take its last one. */
   waits(live: Element): boolean {
-    return this.focus.shouldSkipUpdate(live) || this.keeps(live) !== undefined;
+    return isOpenSelect(live) || this.keeps(live) !== undefined;
   }
 
   update(live: Element, to: Element, write: () => void): boolean {
-    if (this.focus.shouldSkipUpdate(live)) {
+    if (kindOf(live)) return this.user.update(live, to, write);
+    if (isOpenSelect(live)) {
       // Without a write, the element is behind if something differs.
       keepElement(live, "focus");
     } else if (live instanceof HTMLInputElement && to instanceof HTMLInputElement) {
       this.updateInput(live, to, write);
-    } else if (live instanceof HTMLTextAreaElement) {
-      // The text of a textarea is the server's, and its value is the user's. A changed
-      // text replaces the value too. The value first: this puts the caret at the end,
-      // and a new text leaves it at the start.
-      const text = textOf(to) ?? "";
-      if (live.defaultValue !== text) {
-        if (live.value !== text) live.value = text;
-        live.defaultValue = text;
-      }
-      write();
     } else if (live instanceof HTMLSelectElement && !isEqual(live, to)) {
       keepChoice(live, write);
     } else {
@@ -83,14 +75,7 @@ export class UserFields implements FieldRule {
   private updateInput(live: HTMLInputElement, to: HTMLInputElement, write: () => void): void {
     if (live.type === "checkbox" || live.type === "radio") this.updateTick(live, to);
     if (isEqual(live, to)) return write();
-    // A field that the server renders again with the same value keeps what the user
-    // typed, also when its other attributes change (aria-invalid or an error class on
-    // a failed submit). A changed value of the server replaces it.
-    const stays =
-      !UNTYPED_INPUTS.has(live.type) &&
-      !UNTYPED_INPUTS.has(to.type) &&
-      getAttribute(live, "value") === getAttribute(to, "value");
-    const value = stays ? live.value : to.value;
+    const { value } = to;
     write();
     if (live.value !== value) live.value = value;
   }

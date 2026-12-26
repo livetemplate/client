@@ -24,7 +24,7 @@ beforeEach(() => {
   wrapper = document.body.firstElementChild as HTMLElement;
   client = new LiveTemplateClient();
   client.wrapperElement = wrapper; // connect() does these two
-  client.focusManager.attach(wrapper);
+  (client as any).user.attach(wrapper);
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -202,19 +202,23 @@ describe("with a number, the client sends back what it did", () => {
   });
 
   it("names the places that the page keeps", () => {
-    const first = { s: [`<form><input name="a"><input name="b" class="`, `"></form><div class="menu">`, `</div>`], 0: "x", 1: "1" };
+    const first = { s: [`<form><input name="a"><input name="b" type="date" min="`, `"></form><div class="menu">`, `</div>`], 0: "2001-01-01", 1: "1" };
     receive({ tree: first, number: after + 1 });
     const [, b] = Array.from(wrapper.querySelectorAll("input"));
+    let badInput = true; // the user typed only the day
+    Object.defineProperty(b, "validity", { get: () => ({ badInput }) });
     b.focus();
     const menu = wrapper.querySelector(".menu")!;
     executeAction(menu, "toggleClass", "open");
-    let kept = receive({ tree: { 0: "y", 1: "2" }, number: after + 2 }).kept;
-    expect(kept).toContainEqual({ path: "form/input[2]", because: "focus" });
+    let kept = receive({ tree: { 0: "2002-01-01", 1: "2" }, number: after + 2 }).kept;
+    expect(kept).toContainEqual({ path: "form/input[2]", attr: "min", because: "focus" });
     expect(kept).toContainEqual({ path: "div", attr: "class", because: "page" });
+    expect(b.min).toBe("2001-01-01");
+    badInput = false;
     b.blur();
-    kept = receive({ tree: { 0: "z" }, number: after + 3 }).kept;
+    kept = receive({ tree: { 0: "2003-01-01" }, number: after + 3 }).kept;
     expect(kept.map((k: any) => k.because)).not.toContain("focus");
-    expect(b.className).toBe("z");
+    expect(b.min).toBe("2003-01-01");
   });
 
   it("never sends the text of a redacted element", () => {

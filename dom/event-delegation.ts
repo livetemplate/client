@@ -7,6 +7,7 @@ import { lvtElElements } from "../utils/lvt-el-elements";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
 import type { Changes } from "../state/changes";
+import { setOrigin } from "../state/origins";
 import type { Logger } from "../utils/logger";
 import { registeredDelegatedEvents } from "../attribute-registry";
 
@@ -611,6 +612,7 @@ export class EventDelegator {
                 return;
               }
 
+              setOrigin(message, targetElement, eventType);
               if (submission === undefined) this.context.send(message);
               else this.context.send(message, submission);
               this.logger.debug("send() called");

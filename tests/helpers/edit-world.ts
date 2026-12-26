@@ -4,6 +4,8 @@
  * what the user typed last, what the server got, accepted and stored, and what the
  * client received. They never read the record of the rule. But `permits` and `checkShows`
  * say again what the plan permits, so a sentence of the plan that is wrong passes here.
+ *
+ * With `page`, the real client decides, in a page with a real form. The checks are the same.
  */
 import type { ActionResult, EndedAction } from "../../state/open-actions";
 import * as rule from "../../state/user-edits";
@@ -43,7 +45,7 @@ interface Message {
   does: Does;
 }
 
-interface Answer {
+export interface Answer {
   from: "push" | "connect" | "full" | number;
   /** When the server made it. */
   t: number;
@@ -110,6 +112,20 @@ type Cause =
 const same = (a: Value | undefined, b: Value | undefined) => JSON.stringify(a) === JSON.stringify(b);
 const clean = (v: Value): Value => (typeof v === "string" ? v.trim().toLowerCase() : v);
 
+/** The real client and its page. */
+export interface EditPage {
+  type(name: string, value: Value, part?: string): void;
+  compose(name: string, value: string): void;
+  endComposition(name: string): void;
+  enter(name: string | undefined): void;
+  /** The client sends an action by itself. Returns its number. */
+  act(by: Sent["by"], names: string[], box?: string): number;
+  close(): void;
+  connect(): void;
+  receive(answer: Answer, fails: boolean): void;
+  shows(name: string): { value: Value; part: string };
+}
+
 export class EditWorld {
   readonly trace: string[] = [];
   readonly losses = new Map<Loss, number>();
@@ -147,7 +163,7 @@ export class EditWorld {
 
   constructor(
     readonly first: Values,
-    private readonly o: { http?: boolean; onlyLastChoice?: boolean } = {}
+    readonly o: { http?: boolean; onlyLastChoice?: boolean; page?: EditPage } = {}
   ) {
     this.shown = { ...first };
     this.server = { ...first };
@@ -165,25 +181,28 @@ export class EditWorld {
     if (same(value, this.shown[name]) && !this.part[name]) return;
     this.say(`types ${name}=${JSON.stringify(value)}`);
     this.input(name, value, "");
-    this.decided(name, rule.userEdits(this.fields[name], value, this.last), { at: "event" });
+    this.o.page?.type(name, value);
+    this.decided(name, () => rule.userEdits(this.fields[name], value, this.last), { at: "event" });
   }
 
   typePart(name: string, part: string): void {
     this.enter(name);
     this.say(`types a part of ${name}: ${part}`);
     this.input(name, "", part);
-    this.decided(name, rule.userEdits(this.fields[name], "", this.last, true), { at: "event" });
+    this.o.page?.type(name, "", part);
+    this.decided(name, () => rule.userEdits(this.fields[name], "", this.last, true), { at: "event" });
   }
 
   compose(name: string, value: string): void {
     this.enter(name);
     if (this.composing !== name) {
       this.composing = name;
-      this.decided(name, rule.compositionStarts(this.fields[name]), { at: "event" });
+      this.decided(name, () => rule.compositionStarts(this.fields[name]), { at: "event" });
     }
     this.say(`composes ${name}=${JSON.stringify(value)}`);
     this.input(name, value, "");
-    this.decided(name, rule.userEdits(this.fields[name], value, this.last), { at: "event" });
+    this.o.page?.compose(name, value);
+    this.decided(name, () => rule.userEdits(this.fields[name], value, this.last), { at: "event" });
   }
 
   endComposition(): void {
@@ -196,7 +215,8 @@ export class EditWorld {
     const typed = this.typed[name]!;
     for (const c of this.composed) if (c.at === "update") this.sendsBack(name, typed, c.answer);
     const causes = this.composed.splice(0);
-    this.decided(name, rule.compositionEnds(this.fields[name]), ...causes);
+    this.o.page?.endComposition(name);
+    this.decided(name, () => rule.compositionEnds(this.fields[name]), ...causes);
     for (const c of causes) if (c.at === "update" && c.answer.from === "connect") this.tookTree(name, c.value);
   }
 
@@ -206,13 +226,15 @@ export class EditWorld {
     const left = this.focus;
     this.focus = name;
     this.say(`goes to ${name ?? "no field"}`);
-    if (left !== undefined) this.decided(left, rule.userLeaves(this.fields[left]), { at: "leave" });
+    this.o.page?.enter(name);
+    if (left !== undefined) this.decided(left, () => rule.userLeaves(this.fields[left]), { at: "leave" });
   }
 
   /** The time after the last letter is over. */
   autosave(name: string, does: Does = {}): number {
     this.waitingSaves.delete(name);
     if (this.part[name]) return 0;
+    if (this.o.page) this.connectNow();
     return this.act("automatic", [name], does);
   }
 
@@ -239,7 +261,7 @@ export class EditWorld {
     this.enter(name);
     this.input(name, value, "");
     const n = this.act("click", [name], does, name);
-    this.decided(name, rule.userEdits(this.fields[name], value, this.last), { at: "event" });
+    this.decided(name, () => rule.userEdits(this.fields[name], value, this.last), { at: "event" });
     return n;
   }
 
@@ -249,6 +271,7 @@ export class EditWorld {
     if (!this.connected) return;
     this.say(`the socket closes${lostState ? ", and the server loses its state" : ""}`);
     this.connected = false;
+    this.o.page?.close();
     this.toServer.length = 0;
     this.toClient.length = 0;
     if (lostState) Object.assign(this.server, this.first);
@@ -261,6 +284,7 @@ export class EditWorld {
     if (this.connected) return;
     this.say("the socket opens");
     this.connected = true;
+    this.o.page?.connect();
     this.connectedAt = this.t;
     this.serverThinks = { ...this.server };
     this.toClient.push({ from: "connect", t: ++this.t, seq: 0, values: { ...this.server }, reset: [] });
@@ -320,6 +344,8 @@ export class EditWorld {
     this.heldBefore = isWhole
       ? this.held.flatMap(({ from, result }) => (typeof from === "number" && result ? { n: from, result } : []))
       : [];
+    this.o.page?.receive(a, fails && !isWhole && !this.asksFull);
+    if (this.o.page) return this.received1(a, isWhole, fails);
     if (this.asksFull && !isWhole) {
       this.held.push(a);
     } else if (!isWhole && (fails || (this.o.http && a.seq < this.applied))) {
@@ -340,6 +366,36 @@ export class EditWorld {
     } else {
       this.useReply(a, true);
       this.applied = Math.max(this.applied, a.seq);
+    }
+  }
+
+  /** The page took all that the message brought in one step. */
+  private received1(a: Answer, isWhole: boolean, fails: boolean): void {
+    if (this.asksFull && !isWhole) {
+      this.held.push(a);
+      return this.nothingChanges();
+    }
+    if (!isWhole && fails) {
+      this.held.push(a);
+      this.askFull();
+      return this.nothingChanges(true);
+    }
+    const held = isWhole ? this.held.splice(0) : [];
+    this.asksFull = false;
+    if (a.from === "connect") {
+      this.useReply(a, true, held.flatMap((h) => this.ends(h)));
+      this.lastTreeAt = this.t;
+    } else {
+      this.useReply(a, true, undefined, held);
+    }
+  }
+
+  /** `part`: the page can have a part of the update, in the fields without a text of the user. */
+  private nothingChanges(part = false): void {
+    for (const name of Object.keys(this.first)) {
+      const { value } = this.o.page!.shows(name);
+      if (part && !this.typed[name]) this.shown[name] = value;
+      else this.decided(name, () => this.fault("no rule"));
     }
   }
 
@@ -377,7 +433,14 @@ export class EditWorld {
 
   // The client
 
+  /** The page saves by itself only after the first tree. */
+  private connectNow(): void {
+    this.connect();
+    while (this.toClient.some((a) => a.from === "connect")) this.receive();
+  }
+
   private act(by: Sent["by"], names: string[], does: Does, box?: string): number {
+    if (this.o.page) this.connect(); // without a socket, the client uses HTTP
     const action: Action = { n: ++this.last, automatic: by === "automatic" };
     const fields: Values = {};
     for (const name of names) {
@@ -386,9 +449,10 @@ export class EditWorld {
     }
     this.say(`action ${action.n} (${by}${box ? " on a box" : ""}) ${JSON.stringify(fields)}`);
     this.sent.set(action.n, { action, by, t: ++this.t, fields, box });
+    if (this.o.page && this.o.page.act(by, names, box) !== action.n) this.fault("the client counts in a different way");
     for (const name of names) {
       const { [name]: field } = this.fields;
-      this.decided(name, rule.saveStarts(field, action, fields[name], box === name), { at: "event" });
+      this.decided(name, () => rule.saveStarts(field, action, fields[name], box === name), { at: "event" });
     }
     const m = { seq: ++this.seq, n: action.n, fields, does };
     (this.connected ? this.toServer : this.queue).push(m);
@@ -418,11 +482,18 @@ export class EditWorld {
   private lose(n: number): void {
     this.sent.get(n)!.ended = { result: "lost", t: ++this.t };
     for (const name of Object.keys(this.first)) {
-      this.decided(name, rule.saveEnds(this.fields[name], { n, result: "lost" }), { at: "event" });
+      this.decided(name, () => rule.saveEnds(this.fields[name], { n, result: "lost" }), { at: "event" });
     }
   }
 
-  private useReply(a: Answer, withPage: boolean, ended = this.ends(a)): void {
+  private useReply(a: Answer, withPage: boolean, ended = this.ends(a), held: Answer[] = []): void {
+    // They count after the page, and the client has all of them at once.
+    const later = held.flatMap((h) => {
+      const isOpen = (name: string) => this.saves(name).some((s) => !s.ended);
+      const open = Object.keys(this.first).filter(isOpen);
+      this.ends(h);
+      return [{ answer: h, open }];
+    });
     for (const name of Object.keys(this.first)) {
       const value = withPage ? a.values[name] : undefined;
       const changed = value !== undefined && !same(value, this.received[name].value);
@@ -443,13 +514,16 @@ export class EditWorld {
         focused: this.focus === name,
       };
       if (this.focus === name) {
-        this.fields[name] = rule.lookAtPart(this.fields[name], !!this.part[name], this.last).field;
+        if (!this.o.page) this.fields[name] = rule.lookAtPart(this.fields[name], !!this.part[name], this.last).field;
       }
       const wasOpen = this.saves(name).some((s) => !s.ended || ended.some((e) => e.n === s.action.n));
       const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, held: this.heldBefore };
       if (changed) this.lastChange[name] = cause;
-      this.decided(name, rule.update(this.fields[name], u), cause);
-      this.checkShows(name, cause, typed);
+      const after = later.map(({ answer, open }): Cause & { at: "update" } => ({
+        ...cause, answer, changed: false, before: this.received[name].value, wasOpen: open.includes(name),
+      }));
+      this.decided(name, () => rule.update(this.fields[name], u), cause, ...after);
+      if (!after.length) this.checkShows(name, cause, typed);
       if (this.typed[name] && u.reset) this.typed[name]!.stays = true;
       if (a.from === "connect" && this.composing !== name) this.tookTree(name, this.received[name].value);
     }
@@ -498,7 +572,8 @@ export class EditWorld {
     this.typed[name] = { value, part, t, before, since, apart: showed ? t : typed.apart, kept, tree };
   }
 
-  private decided(name: string, d: Decision, ...causes: Cause[]): void {
+  private decided(name: string, decide: () => Decision, ...causes: Cause[]): void {
+    const d = this.o.page ? this.seen(name) : decide();
     this.fields[name] = d.field;
     if (this.composing === name) {
       if (d.write !== undefined) this.fault(`${name} changes while the user composes`);
@@ -508,6 +583,13 @@ export class EditWorld {
     if (!d.hold.length && this.minWaits.delete(name) && this.part[name]) {
       this.fault(`a write of an attribute removes the part "${this.part[name]}" of ${name}`);
     }
+  }
+
+  /** What the client did in the page. */
+  private seen(name: string): Decision {
+    const { value, part } = this.o.page!.shows(name);
+    const isSame = same(value, this.shown[name]) && part === (this.part[name] ?? "");
+    return { field: this.fields[name], write: isSame ? undefined : value, keptBack: false, hold: rule.HELD_WHILE_PART_TYPED };
   }
 
   private wrote(name: string, value: Value, causes: Cause[]): void {

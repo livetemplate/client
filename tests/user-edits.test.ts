@@ -625,3 +625,36 @@ describe("traces", () => {
     expect(w.shown.note).toBe("ab");
   });
 });
+
+describe("pageShows, for a change without an event", () => {
+  const typed = rule.userEdits(rule.newField("a"), "b", 3).field;
+
+  it("is no edit in a field that the user did not change", () => {
+    const { field, write } = rule.pageShows(rule.newField("a"), "x");
+    expect([field.shown, field.edit, write]).toEqual(["x", undefined, undefined]);
+    expect(rule.update(field, { from: "push", value: "c" }).write).toBe("c");
+  });
+
+  it("keeps an edit, and does not count as a later one", () => {
+    const { field } = rule.pageShows(typed, "B");
+    expect([field.shown, field.edit!.after]).toEqual(["B", 3]);
+    expect(rule.update(field, { from: "push", value: "c" }).write).toBeUndefined();
+    expect(rule.update(field, { from: click(4), value: "c" }).write).toBe("c");
+  });
+
+  it("ends the edit when the field shows the value of the server, as after form.reset()", () => {
+    const { field } = rule.pageShows(typed, "a");
+    expect(field.edit).toBeUndefined();
+    expect(rule.isIdle(field)).toBe(true);
+  });
+});
+
+it("isIdle says when the attributes of a field say all", () => {
+  const field = rule.newField("a");
+  const typed = rule.userEdits(field, "b", 0).field;
+  const saved = rule.saveStarts(field, click(1), "a").field;
+  for (const busy of [typed, saved, rule.compositionStarts(field).field, rule.lookAtPart(field, true, 0).field]) {
+    expect(rule.isIdle(busy)).toBe(false);
+  }
+  expect(rule.isIdle(field)).toBe(true);
+});

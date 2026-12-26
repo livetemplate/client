@@ -73,7 +73,7 @@ const open = (step: Step) => {
   const wrapper = document.body.firstElementChild as HTMLElement;
   const client: any = new LiveTemplateClient();
   client.wrapperElement = wrapper; // connect() does these two
-  client.focusManager.attach(wrapper);
+  (client as any).user.attach(wrapper);
   return { client, wrapper };
 };
 

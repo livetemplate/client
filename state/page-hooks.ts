@@ -1,6 +1,5 @@
 import { preserveOneShotGuards, reapplyClientOwnedState, recordedIn } from "../dom/client-owned-state";
-import { UserFields } from "../dom/field-rule";
-import type { FocusManager } from "../dom/focus-manager";
+import type { UserFields } from "../dom/field-rule";
 import {
   attributesOf,
   dispatch,
@@ -19,16 +18,13 @@ import { keepElement, visitElement } from "./update-record";
 
 /** What the page and the client want from Patch in one update. */
 export class PageHooks implements PatchHooks {
-  readonly fields: UserFields;
   /** One question for one update, also when the page is compared again. */
   private readonly answers = new Map<Element, boolean>();
 
   constructor(
-    focus: FocusManager,
+    readonly fields: UserFields,
     private readonly changes: Changes | undefined
-  ) {
-    this.fields = new UserFields(focus);
-  }
+  ) {}
 
   /** lvt-ignore, on the live element, so that the page can add it and take it away. */
   skip(live: Element): boolean {

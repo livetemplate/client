@@ -116,7 +116,7 @@ function open(first: any): Page {
   const client = new LiveTemplateClient();
   // connect() does these two
   (client as any).wrapperElement = wrapper;
-  (client as any).focusManager.attach(wrapper);
+  (client as any).user.attach(wrapper);
   const state = new KeptRenderer(createLogger({ level: "silent" }));
   const want = document.createElement("div");
   const update = (u: any) => {
@@ -1231,13 +1231,14 @@ describe("focus after an update", () => {
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 3]);
   });
 
-  it("goes back to the field that was used before a button", () => {
+  it("stays on a button, and does not go to the field that was used before", () => {
     const page = open({ s: ["<i>", "</i><main>", "</main>"], "0": "1", "1": fields("a", "b") });
     const input = row(page, "b").querySelector("input")!;
     input.focus();
-    row(page, "a").querySelector("button")!.focus();
+    const button = row(page, "a").querySelector("button")!;
+    button.focus();
     page.update({ "0": "2" });
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(button);
   });
 
   it("stays on a button when the field used before it is gone", () => {

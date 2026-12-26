@@ -152,6 +152,22 @@ export function saveStarts(field: Field, action: Action, value: Value, clicked =
   });
 }
 
+/**
+ * The page shows something that the user did not make now, for example a script gave the
+ * text a format, or the form had a reset. An edit stays, with this value.
+ */
+export function pageShows(field: Field, value: Value): Decision {
+  if (sameValue(value, field.shown)) return stay(field);
+  const { edit, waiting } = field;
+  if (sameValue(value, field.server) && !waiting) return stay(write(field).field);
+  return stay(edit ? { ...userEdits(field, value, edit.after).field, part: false } : { ...field, shown: value });
+}
+
+/** Nothing of the user is in it, so the attributes of the element say the same. */
+export function isIdle({ edit, open, lost, kept, part, waiting, clicked }: Field): boolean {
+  return !edit && !open.length && !lost.length && !kept && !part && !waiting && clicked === undefined;
+}
+
 /** An action ended without an update, for example because the socket closed. */
 export function saveEnds(field: Field, ended: EndedAction): Decision {
   return update(field, { from: "push", ended: [ended] });

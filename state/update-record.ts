@@ -58,6 +58,14 @@ export function keepElement(el: Element, because: KeptBecause): false {
   return false;
 }
 
+/** The attributes that wait until the user typed a date to its end. Core does not compare them. */
+const waiting = new WeakMap<Element, Iterable<string>>();
+
+export function holdAttributes(el: Element, names?: Iterable<string>): void {
+  if (names) waiting.set(el, names);
+  else waiting.delete(el);
+}
+
 export function visitElement(el: Element): void {
   left.delete(el);
 }
@@ -219,6 +227,7 @@ function keptIn(root: Element): Kept[] {
       kept.push({ path: pathOf(el, root), because });
       continue;
     }
+    for (const attr of waiting.get(el) ?? []) kept.push({ path: pathOf(el, root), attr, because: "focus" });
     for (const attr of ownedAttributes(el)) {
       kept.push({ path: pathOf(el, root), attr, because: "page" });
     }
