@@ -1,14 +1,14 @@
 import { elementPath, listenLast } from "../dom/cancelled";
-import { matches, parentElementOf } from "../dom/form-methods";
+import { formElements, matches, parentElementOf, queryAll } from "../dom/form-methods";
 import { lvtSelector } from "../utils/lvt-selector";
 import type { Page } from "./act";
 import { collect, fieldOf } from "./collect";
 import { decide, warnPrivate } from "./decide";
 import { prepareDrag } from "./drag";
-import { find, findForWindow, type Named } from "./find";
+import { changeEvent, find, findForWindow, type Named, type Saves } from "./find";
 import { attr, isPrivate, isSubmit, keyAround, methodOf } from "./forms";
 import { Gestures, type Gesture } from "./gesture";
-import { Hold, type Held } from "./hold";
+import { Hold, isEqual, type Held } from "./hold";
 import { isCombo } from "./keys";
 import { Marks, type End, type Forms } from "./mark";
 
@@ -26,11 +26,19 @@ export interface Events {
   end(id: number, result: End): void;
 }
 
-/** All roots of the page. The nearest one takes an event. */
-const roots = new Map<Element, () => void>();
-/** The keys that an element took from the window, in any root. */
-const takenKeys = new WeakSet<Event>();
-let lastId = 0;
+interface Shared {
+  /** All roots of the page. The nearest one takes an event. */
+  roots: Map<Element, () => void>;
+  /** The keys that an element took from the window, and the submits that the client sends itself. */
+  taken: WeakSet<Event>;
+  lastId: number;
+}
+
+const SHARED: unique symbol = Symbol.for("livetemplate.events");
+
+/** A page can load two copies of this code, for example with a script tag and in a bundle. */
+const sharedByPage = (page: Document & { [SHARED]?: Shared } = document): Shared =>
+  (page[SHARED] ??= { roots: new Map(), taken: new WeakSet(), lastId: 0 });
 
 /** These come very often and open nothing, so the saves that wait keep their pause. */
 const PASSES_BY = /^((mouse|pointer)(enter|leave|over|out|move)|touchmove|wheel|scroll(end)?|resize|drag(over|enter|leave)?)$/;
@@ -43,19 +51,27 @@ const PASSES_BY = /^((mouse|pointer)(enter|leave|over|out|move)|touchmove|wheel|
 export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   const end = new AbortController();
   const { signal } = end;
+  const shared = sharedByPage();
+  const { roots, taken } = shared;
   const gestures = new Gestures();
   const marks = new Marks(forms);
   const hold = new Hold(send, (on) => page.holding?.(on));
   const listened = new Set<string>();
+  /** The names of all password fields. A page can show such a field as text, and Change() does not get it then either. */
+  const passwords = new Set<string>();
+  let isAnswer = false;
+
+  const saves: Saves = (field) =>
+    page.hasChange?.() && !passwords.has(attr(field, "name") ?? "") ? changeEvent(field) : null;
 
   function onEvent(e: Event): void {
     const path = pathInRoot(e);
     if (!path) return;
     const gesture = gestures.of(e, path);
-    const { rule, names } = find(e, e.bubbles ? path : path.slice(0, 1), gesture, page.hasChange?.() ?? false);
+    const { rule, names } = find(e, e.bubbles ? path : path.slice(0, 1), gesture, saves);
     page.decided?.(rule, e, names[0]?.element);
     for (const named of names) {
-      if (isKey(e) && !named.beside) takenKeys.add(e);
+      if (isKey(e) && !named.beside) taken.add(e);
       take(e, path, named, gesture);
     }
     if (!names.length) take(e, path, undefined, gesture);
@@ -63,11 +79,22 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   }
 
   function onWindowEvent(e: Event): void {
-    if (takenKeys.has(e)) return;
+    if (isKey(e) && taken.has(e)) return;
     const selector = lvtSelector(`lvt-on:window:${e.type}`);
     const elements = [root, ...Array.from(root.querySelectorAll(selector))].filter(isMine);
     const gesture = isKey(e) ? gestures.of(e, []) : { done: false };
     for (const named of findForWindow(e, elements)) take(e, [], named, gesture);
+  }
+
+  /** The fields get their old values after the event. During an answer, the client resets the form, and not the user. */
+  function onReset(e: Event): void {
+    if (isAnswer || !(e.target instanceof HTMLFormElement)) return;
+    const fields = Array.from(formElements(e.target));
+    setTimeout(() => !e.defaultPrevented && !signal.aborted && hold.reset(fields));
+  }
+
+  function notePassword(el: Element): void {
+    if (matches(el, PASSWORD)) passwords.add(attr(el, "name")!);
   }
 
   /** The elements from the target to the root, if no other root is nearer. */
@@ -91,6 +118,7 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     const { rule, next, wait, throttle } = decide(e, path, named, {
       gesture,
       isReady: page.ready?.() ?? true,
+      isOurs: taken.has(e),
       rest: named ? hold.rest(fieldOf(e, named) ?? named.element, named.action) : 0,
       isLocked: (form, button) => marks.isLocked(form, button),
       isSending: (field) => gestures.isSending(field),
@@ -113,18 +141,19 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
       if (next === "later") hold.add(held, wait);
       else if (!send(held)) {
         gesture.done = false;
-        if (!isOfForm || !staysHere(e.target as HTMLFormElement)) return;
+        return;
       }
+      if (isOfForm) taken.add(e);
     }
     if (isOfForm) e.preventDefault();
   }
 
   /** False if the browser does it. */
   function send(held: Held): boolean {
-    const { act, throttle, flushes, dialog } = held;
+    const { act, flushes, dialog } = held;
     const covered = flushes ? hold.flush(held) : [];
     if (signal.aborted) return true;
-    const id = ++lastId;
+    const id = ++shared.lastId;
     const { action, data, element, submitter } = act;
     marks.starts(id);
     if (isSubmit(act)) {
@@ -140,13 +169,19 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     }
     if (answer === true && !act.automatic && !signal.aborted && marks.isOpen(id)) marks.lock(id, act);
     if (answer !== true) marks.end(id, "lost");
-    if (answer === false) return false;
-    if (throttle) hold.close(act, throttle);
+    if (answer === false) {
+      const isLeft = !isSubmit(act) || leaveToBrowser(held);
+      // Only a form that the browser posts takes the text along.
+      if (!isPosted(act) || !isLeft) covered.forEach(send);
+      return !isLeft;
+    }
+    hold.went(held);
     dialog?.close();
     return true;
   }
 
   function scan(el: Element): void {
+    [el, ...queryAll(el, PASSWORD)].forEach(notePassword);
     for (const name of eventNames(el)) listen(name);
   }
 
@@ -174,7 +209,14 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     scan,
     flush: () => hold.flush(),
     forget: (field) => hold.forget(field),
-    end: (id, result) => marks.end(id, result),
+    end: (id, result) => {
+      isAnswer = true;
+      try {
+        marks.end(id, result);
+      } finally {
+        isAnswer = false;
+      }
+    },
   };
   if (page.signal?.aborted) return events;
   roots.get(root)?.();
@@ -187,12 +229,18 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   for (const name of ["pointerdown", "click"]) {
     window.addEventListener(name, (e) => elementPath(e).some(isLink) && hold.flush(), { signal, capture: true });
   }
+  // A field can become a password field, or be new without a scan.
+  for (const name of ["focusin", "input"]) {
+    window.addEventListener(name, (e) => e.target instanceof Element && notePassword(e.target), { signal, capture: true });
+  }
+  document.addEventListener("reset", onReset, { signal });
   ["click", "submit", "input", "change"].forEach(listen);
   scan(root);
   return events;
 }
 
 const WINDOW = "window:";
+const PASSWORD = "input[type=password][name]";
 
 const isKey = (e: Event): boolean => e.type === "keydown" || e.type === "keyup";
 const isLink = (el: Element): boolean => matches(el, "a[href]");
@@ -205,23 +253,62 @@ function prepare(e: Event, element: Element): void {
 
 function heldFor(e: Event, named: Named): Held {
   const { element, action, change } = named;
-  const act = { ...collect(e, named), action, event: e.type, element, automatic: e.type === "input" || !!change };
-  const onlyListens = isKey(e) && !attr(element, "lvt-key");
-  const closes = isSubmit(act) && methodOf(element as HTMLFormElement, act.submitter ?? null) === "dialog";
+  const values = collect(e, named);
+  const act = {
+    ...values,
+    key: keyAround(values.field ?? values.submitter ?? element),
+    action,
+    event: e.type,
+    element,
+    automatic: e.type === "input" || !!change,
+  };
+  // The form itself sent the saves before the window gets its submit, or it waits.
+  const onlyListens = isKey(e) ? !attr(element, "lvt-key") : named.onWindow && e.type === "submit";
   return {
     act,
-    key: keyAround(act.field ?? element),
     flushes: !onlyListens && !PASSES_BY.test(e.type),
     // A listener of the page can have removed the form, so this does not ask the form.
-    dialog: closes ? elementPath(e).find((el) => el instanceof HTMLDialogElement) : undefined,
+    dialog: isSubmit(act) && isDialog(act) ? elementPath(e).find((el) => el instanceof HTMLDialogElement) : undefined,
+    again: () => heldFor(e, named),
   };
 }
 
-/** `send` refused the form, but its private value must not go into the address. */
-function staysHere(form: HTMLFormElement): boolean {
-  if (!isPrivate(form)) return false;
-  warnPrivate(form);
-  return true;
+const isDialog = ({ element, submitter }: Held["act"]): boolean =>
+  methodOf(element as HTMLFormElement, submitter ?? null) === "dialog";
+
+const isPosted = (act: Held["act"]): boolean => isSubmit(act) && !isDialog(act);
+
+/** `send` gave the form back. False if the browser cannot have it. */
+function leaveToBrowser(held: Held): boolean {
+  const form = held.act.element as HTMLFormElement;
+  if (isPrivate(form)) {
+    warnPrivate(form); // its value would go into the address
+    return false;
+  }
+  return !held.isLate || submitLate(held);
+}
+
+/** After a pause, the browser needs a new submit. The page already saw it, so nobody gets the event. */
+function submitLate({ act, again }: Held): boolean {
+  const form = act.element as HTMLFormElement;
+  const button = act.submitter ?? null;
+  const now = again().act;
+  const isSame = now.key === act.key && isEqual(now.data, act.data);
+  let isSent = false;
+  if (isSame && document.contains(form) && (!button || button.form === form)) {
+    const hide = (e: Event) => {
+      isSent = true;
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener("submit", hide, true);
+    try {
+      HTMLFormElement.prototype.requestSubmit.call(form, button); // sends nothing if a field is not valid now
+    } finally {
+      window.removeEventListener("submit", hide, true);
+    }
+  }
+  if (!isSent) console.error("LiveTemplate: the browser did not send this form after its pause, because it changed.", form);
+  return isSent;
 }
 
 let names: XPathExpression | undefined;

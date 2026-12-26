@@ -5,14 +5,16 @@ import { keyAround } from "./forms";
 /** An act that waits, with the data from its event. */
 export interface Held {
   act: Omit<Act, "id">;
-  /** From `keyAround` at the event. An update can show a different record in the same elements. */
-  key: string | null;
   /** After it goes out, the next one of the same field waits so many ms. */
   throttle?: number;
   /** The saves that wait go out before it. */
   flushes: boolean;
   /** The dialog that its form closes. */
   dialog?: HTMLDialogElement;
+  /** It waited for a pause. */
+  isLate?: boolean;
+  /** The same act with the values of now. */
+  again(): Held;
 }
 
 interface Waiting {
@@ -31,6 +33,8 @@ export class Hold {
   private line: Waiting[] = [];
   /** For each field and action, the time when the next act can go. */
   private readonly closed = new WeakMap<Element, Map<string, number>>();
+  /** For each field, the automatic save that went out last. */
+  private readonly saved = new WeakMap<Element, Held>();
   private isHolding = false;
 
   constructor(
@@ -46,6 +50,7 @@ export class Hold {
     for (const earlier of this.remove(({ act }) => isSame(act, held.act))) {
       if (isSave(earlier.act) && !isOneRecord(earlier, held)) this.go({ ...earlier, flushes: false });
     }
+    held.isLate = true;
     const waiting: Waiting = { held, timer: setTimeout(() => this.isDue(waiting), wait) };
     this.line.push(waiting);
     this.tell();
@@ -66,7 +71,20 @@ export class Hold {
   /** The field shows the value of the server now, so there is nothing to save. */
   forget(field: Element): void {
     this.remove(({ act }) => act.field === field);
+    this.saved.delete(field);
     this.tell();
+  }
+
+  /** After a reset of the form. A text that waits is gone, and the value of now goes in the place of one that went out. */
+  reset(fields: Element[]): void {
+    const lasts = fields.map((field) => this.saved.get(field));
+    fields.forEach((field) => this.forget(field));
+    const news: Held[] = [];
+    for (const last of lasts) {
+      const now = last?.again();
+      if (now && !isEqual(now.act.data, last!.act.data) && !news.some((other) => isCopy(other.act, now.act))) news.push(now);
+    }
+    news.forEach((held) => this.go({ ...held, flushes: false }));
   }
 
   /** The user answered No to the same act. */
@@ -81,7 +99,14 @@ export class Hold {
     return Math.max(0, until - performance.now());
   }
 
-  close(act: Held["act"], ms: number): void {
+  /** It went out. */
+  went(held: Held): void {
+    const { act, throttle } = held;
+    if (act.automatic && act.field) this.saved.set(act.field, held);
+    if (throttle) this.close(act, throttle);
+  }
+
+  private close(act: Held["act"], ms: number): void {
     const source = sourceOf(act);
     if (!this.closed.has(source)) this.closed.set(source, new Map());
     this.closed.get(source)!.set(act.action, performance.now() + ms);
@@ -114,15 +139,18 @@ export class Hold {
 
 const isSame = (a: Held["act"], b: Held["act"]): boolean => a.action === b.action && sourceOf(a) === sourceOf(b);
 
-const isEqual = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+export const isEqual = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+const isCopy = (a: Held["act"], b: Held["act"]): boolean => a.action === b.action && a.key === b.key && isEqual(a.data, b.data);
 
 const owns = (data: object, name: string): boolean => Object.prototype.hasOwnProperty.call(data, name);
 
 /** Is the next act about the record that the save has? The key says it, and the values that both have, for example `data-id`. */
 function isOneRecord(save: Held, { act: next }: Held): boolean {
-  const { data, field } = save.act;
+  const { data, field, key } = save.act;
+  const keyOfNow = field ? keyAround(field) : next.key;
   const both = Object.keys(data).filter((name) => owns(next.data, name) && !(field && name === nameOf(field)));
-  return save.key === keyAround(sourceOf(save.act)) && both.every((name) => isEqual(data[name], next.data[name]));
+  return key === keyOfNow && both.every((name) => isEqual(data[name], next.data[name]));
 }
 
 /** Does the next act send the same text for the field of the same record? */

@@ -24,19 +24,22 @@ export interface Found {
   names: Named[];
 }
 
+/** The event with which a field saves itself through Change(), or null if it does not. */
+export type Saves = (field: Element) => "input" | "change" | null;
+
 const none = (rule: string): Found => ({ rule, names: [] });
 const one = (rule: string, element: Element, action: string): Found => ({ rule, names: [{ element, action }] });
 
 /** Asks each element from the target up to the root. The rules are the list e of the tool. */
-export function find(e: Event, path: Element[], gesture: Gesture, hasChange: boolean): Found {
+export function find(e: Event, path: Element[], gesture: Gesture, saves: Saves): Found {
   switch (e.type) {
     case "click":
-      return isClickOfEnter(e.target, gesture.key) ? none("e1") : findForClick(e, path, hasChange);
+      return isClickOfEnter(e.target, gesture.key) ? none("e1") : findForClick(e, path, saves);
     case "submit":
       return findForSubmit(e as SubmitEvent, path, gesture);
     case "keydown":
     case "keyup":
-      return findForKey(e as KeyboardEvent, path, hasChange);
+      return findForKey(e as KeyboardEvent, path, saves);
   }
   const name = `lvt-on:${e.type}`;
   const isDrag = /^(drag|drop)/.test(e.type);
@@ -45,7 +48,7 @@ export function find(e: Event, path: Element[], gesture: Gesture, hasChange: boo
     if (action || (isDrag && action === "")) return one("e2", element, action);
   }
   const field = path[0];
-  return hasChange && changeEvent(field) === e.type
+  return saves(field) === e.type
     ? { rule: "e8", names: [{ element: field, action: "change", change: true }] }
     : none("e8");
 }
@@ -60,7 +63,7 @@ export function findForWindow(e: Event, elements: Element[]): Named[] {
   });
 }
 
-function findForClick(e: Event, path: Element[], hasChange: boolean): Found {
+function findForClick(e: Event, path: Element[], saves: Saves): Found {
   for (const [i, el] of path.entries()) {
     const form = sentForm(el);
     const own = attr(el, "lvt-on:click");
@@ -69,7 +72,7 @@ function findForClick(e: Event, path: Element[], hasChange: boolean): Found {
     if (name) return one("e3", el, name);
     if (form) return none("e5");
     if (el instanceof HTMLLabelElement && clicksField(el, path.slice(0, i))) return none("e6");
-    if (isChoice(el) && !el.disabled && sendsChange(path.slice(i), hasChange)) return none("e7");
+    if (isChoice(el) && !el.disabled && sendsChange(path.slice(i), saves)) return none("e7");
   }
   return none("e8");
 }
@@ -92,7 +95,7 @@ function namesKeyup(field: Element, form: HTMLFormElement): string | null {
   return null;
 }
 
-function findForKey(e: KeyboardEvent, path: Element[], hasChange: boolean): Found {
+function findForKey(e: KeyboardEvent, path: Element[], saves: Saves): Found {
   const names: Named[] = [];
   for (const [i, element] of path.entries()) {
     const action = attr(element, `lvt-on:${e.type}`);
@@ -101,7 +104,9 @@ function findForKey(e: KeyboardEvent, path: Element[], hasChange: boolean): Foun
     if (!filter) {
       names.push({ element, action, beside: true });
     } else if (keyFits(e, filter)) {
-      const isNext = e.type === "keydown" && !isCombo(filter) && hasNextAction(e, path, i, action, hasChange);
+      // The browser clicks for Enter at its keydown, and for Space after its keyup.
+      const clicksLater = e.type === "keydown" || e.key === " ";
+      const isNext = clicksLater && !isCombo(filter) && hasNextAction(e, path, i, action, saves);
       if (!isNext) names.push({ element, action });
       break;
     }
@@ -120,13 +125,13 @@ const CLICKED_BY: Record<string, string> = {
  * Does the browser make a click or a submit from this key with an action that is nearer to the
  * target than path[i], or that is the same one?
  */
-function hasNextAction(e: KeyboardEvent, path: Element[], i: number, action: string, hasChange: boolean): boolean {
+function hasNextAction(e: KeyboardEvent, path: Element[], i: number, action: string, saves: Saves): boolean {
   const [target] = path;
   const below = path.slice(0, i);
   const sent = e.key === "Enter" && sentByEnter(target);
-  if (sent) return below.includes(sent.form) || submitHas(action, sent.form, sent.button);
+  if (sent) return below.includes(sent.form) || (sent.isSure && submitHas(action, sent.form, sent.button));
   const clicked = CLICKED_BY[e.key];
-  return i > 0 && !!clicked && matches(target, clicked) && findForClick(e, below, hasChange).rule !== "e8";
+  return i > 0 && !!clicked && matches(target, clicked) && findForClick(e, below, saves).rule !== "e8";
 }
 
 const isSkipped = (element: Element): boolean => has(element, "lvt-mod:skip-when-typing") && isTyping();
@@ -145,16 +150,16 @@ function clicksField({ control }: HTMLLabelElement, below: Element[]): boolean {
 }
 
 /** Does something from the field up to the root send its choice? */
-function sendsChange(path: Element[], hasChange: boolean): boolean {
-  return (hasChange && changeEvent(path[0]) !== null) || path.some((el) => attr(el, "lvt-on:change") || attr(el, "lvt-on:input"));
+function sendsChange(path: Element[], saves: Saves): boolean {
+  return saves(path[0]) !== null || path.some((el) => attr(el, "lvt-on:change") || attr(el, "lvt-on:input"));
 }
 
 const HAS_NO_TEXT = new Set(["hidden", "submit", "button", "reset", "image", "file", "password"]);
 /** Parts of `autocomplete`. Some pages show a password as text. */
 const SECRET = /(^|\s)(cc-\S*|one-time-code|(current|new)-password)(\s|$)/i;
 
-/** The event with which this field saves itself through Change(), or null if it never does. */
-function changeEvent(field: Element): "input" | "change" | null {
+/** For a controller with Change(). */
+export const changeEvent: Saves = (field) => {
   if (!isField(field) || !field.name || HAS_NO_TEXT.has(field.type)) return null;
   if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change")) return null;
   if (SECRET.test(attr(field, "autocomplete") ?? "")) return null;
@@ -162,4 +167,4 @@ function changeEvent(field: Element): "input" | "change" | null {
   // A date that is typed only in part has no value yet. If a private field has the same name, the server gets no text.
   if (field.validity.badInput || redactedKeys(field.ownerDocument).has(field.name)) return null;
   return isChoice(field) ? "change" : "input";
-}
+};

@@ -23,14 +23,24 @@ const idOf = ({ code, key }: KeyboardEvent): string => code || key;
 
 /** Did the browser make this click from the key? A script can also click, and its click is not from the browser. */
 export function isClickOfKey(click: Pick<MouseEvent, "isTrusted" | "detail" | "target">, key: Key): boolean {
-  if (!click.isTrusted || click.detail !== 0 || !key.target || (key.name !== "Enter" && key.name !== " ")) return false;
-  return isInside(key.target, click.target) || isClickOfEnter(click.target, key);
+  return click.isTrusted && click.detail === 0 && clicks(key, click.target);
+}
+
+function clicks(key: Key, button: EventTarget | null): boolean {
+  if (!key.target || (key.name !== "Enter" && key.name !== " ")) return false;
+  return isInside(key.target, button) || isClickOfEnter(button, key);
 }
 
 /** Enter in a field clicks the first submit button of its form. The focus is not on this button. */
 export function isClickOfEnter(button: EventTarget | null, key: Key | undefined): boolean {
   if (key?.name !== "Enter" || !key.target || isInside(key.target, button)) return false;
   return !!button && sentByEnter(key.target)?.button === button;
+}
+
+/** Without a button, Enter in a field sends the form itself. */
+function sendsWithoutClick({ name, target }: Key, form: EventTarget | null): boolean {
+  const sent = name === "Enter" && target && sentByEnter(target);
+  return !!sent && !sent.button && sent.form === form;
 }
 
 const isInside = (el: Element, other: EventTarget | null): boolean =>
@@ -40,7 +50,7 @@ const isInside = (el: Element, other: EventTarget | null): boolean =>
 export class Gestures {
   /** The keys that are down. */
   private readonly down = new Map<string, Gesture & { key: Key }>();
-  /** The last one of them. */
+  /** The last one of them, until the browser made its click or submit. */
   private byKey?: Gesture & { key: Key };
   /** The last click, until its task ends. */
   private click?: { gesture: Gesture; path: Element[] };
@@ -110,6 +120,7 @@ export class Gestures {
     );
     const isOfKey = this.byKey && isClickOfKey(e, this.byKey.key);
     const gesture = isOfLabel ? this.click!.gesture : isOfKey ? this.byKey! : { done: false };
+    if (isOfKey) this.byKey = undefined;
     const click = (this.click = { gesture, path });
     setTimeout(() => this.click === click && (this.click = undefined));
     return gesture;
@@ -122,10 +133,9 @@ export class Gestures {
       this.click = undefined;
       return click.gesture;
     }
-    const field = byKey?.key.name === "Enter" && byKey.key.target;
-    const sent = field && !submitter && sentByEnter(field);
-    if (!sent || sent.button || sent.form !== target) return { done: false };
+    // An element around the form can stop the click, so that only the submit comes.
+    if (!byKey || !(submitter ? clicks(byKey.key, submitter) : sendsWithoutClick(byKey.key, target))) return { done: false };
     this.byKey = undefined;
-    return byKey!;
+    return byKey;
   }
 }

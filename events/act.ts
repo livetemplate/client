@@ -4,6 +4,8 @@ export interface Act {
   id: number;
   action: string;
   data: Record<string, unknown>;
+  /** The `data-key` of its row, from the time of the event. An update can show a different record in the same row before `send`. */
+  key: string | null;
   /** The type of the browser event, such as "click" or "input". */
   event: string;
   /** The element that names the action, or the form. */
@@ -20,8 +22,8 @@ export type Submitter = HTMLButtonElement | HTMLInputElement;
 
 /**
  * True: the act waits, and `end` must follow, also if the act is lost. False: the browser does
- * what it does without the client, so it posts a form. Nothing: the act is done, or `send`
- * dropped it.
+ * what it does without the client, so it posts a form. After a pause it posts the form only if
+ * the values are the same. Nothing: the act is done, or `send` dropped it.
  */
 export type Send = (act: Act) => boolean | void;
 

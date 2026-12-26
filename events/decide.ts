@@ -18,6 +18,8 @@ export interface Decision {
 /** What the rules must know about earlier acts. */
 export interface Earlier {
   isReady: boolean;
+  /** The client stopped this submit itself, because it sends the form. */
+  isOurs: boolean;
   /** The key that the browser made the event from. */
   gesture: Gesture;
   /** The time until the next act can go, after one with `lvt-mod:throttle`. */
@@ -37,7 +39,7 @@ export function decide(e: Event, path: Element[], named: Named | undefined, earl
   const submitter = form && (e as SubmitEvent).submitter;
 
   // Without an element, the action of the submit comes with the keyup of its Enter.
-  if ((isPress && isCancelledByPage(e)) || (form && !named)) return say("g1", "nothing");
+  if ((isPress && !earlier.isOurs && isCancelledByPage(e)) || (form && !named)) return say("g1", "nothing");
   if (named) {
     if (gesture.done && !named.beside) return say("g1", "nothing");
     if (named.action === "" || staysInside(e as DragEvent, named.element)) return say("g2", "nothing");

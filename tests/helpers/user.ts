@@ -55,7 +55,7 @@ export function choose(select: HTMLSelectElement, ...values: string[]): void {
 }
 
 const BUTTONS = "a[href], button, summary, input[type=submit]";
-const TEXTS = `input:not([type="checkbox"]):not([type="radio"])`;
+const TEXTS = `input:not([type]), input[type=text], input[type=search], input[type=number], input[type=password]`;
 
 /** One event of a key, for keys that overlap. */
 export const key = (el: Element, type: "keydown" | "keyup", init: KeyboardEventInit): Event =>
@@ -86,7 +86,8 @@ function enter(el: Element): void {
   const { form } = el as HTMLInputElement;
   if (!form || !(el instanceof HTMLInputElement)) return;
   commit(el);
-  const button = form.querySelector("button:not([type]), button[type=submit]");
+  const buttons = document.querySelectorAll<HTMLButtonElement>("button:not([type]), button[type=submit], input[type=submit], input[type=image]");
+  const button = Array.from(buttons).find((el) => el.form === form);
   if (button) clickByKey(button);
   else if (form.querySelectorAll(TEXTS).length === 1) form.requestSubmit();
 }

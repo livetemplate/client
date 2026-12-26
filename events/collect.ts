@@ -1,4 +1,4 @@
-import { formElements } from "../dom/form-methods";
+import { formElements, matches } from "../dom/form-methods";
 import { redactActionData, redactOutgoingMessage } from "../dom/redact";
 import type { Act } from "./act";
 import { draggedKeys } from "./drag";
@@ -65,40 +65,60 @@ function addButton(values: Data, button: HTMLButtonElement | HTMLInputElement): 
 
 function addForm(values: Data, form: HTMLFormElement): void {
   const boxes = new Map<string, HTMLInputElement[]>();
+  const texts = new Map<string, string[]>();
   const lists = new Set<string>();
   for (const el of Array.from(formElements(form))) {
-    if (isBox(el) && el.name) boxes.set(el.name, [...(boxes.get(el.name) ?? []), el]);
-    if (el instanceof HTMLSelectElement && el.multiple && el.name && !el.disabled) lists.add(el.name);
+    if (isBox(el) && el.name) push(boxes, el.name, el);
+    if (el instanceof HTMLSelectElement && el.multiple && el.name && isEnabled(el)) lists.add(el.name);
   }
-  const entries = new FormData(form);
-  for (const name of new Set([...lists, ...entries.keys()])) {
-    const texts = entries.getAll(name).filter((value): value is string => typeof value === "string");
-    if (texts.length > 1 || lists.has(name)) values.set(name, texts);
-    else if (texts.length) values.set(name, texts[0]);
-  }
+  new FormData(form).forEach((value, name) => typeof value === "string" && push(texts, name, value));
+  lists.forEach((name) => values.set(name, []));
+  texts.forEach((all, name) => values.set(name, all.length > 1 || lists.has(name) ? all : all[0]));
   // A hidden field with the name of a checkbox is for browsers without JavaScript.
-  boxes.forEach((group, name) => values.set(name, choiceOf(group)));
+  boxes.forEach((group, name) => group.some(isEnabled) && values.set(name, choiceOf(group)));
+}
+
+function push<T>(lists: Map<string, T[]>, name: string, value: T): void {
+  const list = lists.get(name);
+  if (list) list.push(value);
+  else lists.set(name, [value]);
 }
 
 const isBox = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "checkbox";
 
-/** Checkboxes with one name are a list. One checkbox is its value or false, and without a value true or false. */
+/** A <fieldset> around it can disable it too. */
+const isEnabled = (el: Element): boolean => !matches(el, ":disabled");
+
+/**
+ * Checkboxes with one name are a list. One checkbox is its value or false, and without a value true
+ * or false. As in HTML, a disabled one sends nothing.
+ */
 function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
-  if (boxes.length > 1) return boxes.filter((box) => box.checked).map((box) => box.value);
+  if (boxes.length > 1) return boxes.filter((box) => box.checked && isEnabled(box)).map((box) => box.value);
   const [box] = boxes;
   return box.checked && box.hasAttribute("value") ? box.value : box.checked;
 }
 
 function valueOf(field: Field, named: Named): unknown {
   if (field instanceof HTMLSelectElement && field.multiple) return Array.from(field.selectedOptions, (o) => o.value);
-  return isBox(field) ? choiceOf(groupOf(field, named)) : field.value;
+  if (isBox(field)) return choiceOf(groupOf(field, named));
+  // After a reset, the form shows a different choice than the one of the event.
+  if (field instanceof HTMLInputElement && field.type === "radio" && field.form && !field.checked) {
+    return sameNameAs(field, named).find((el) => el.checked)?.value ?? "";
+  }
+  return field.value;
 }
 
 /** The checkboxes that are one list with this one. A checkbox without a value stands for itself, for example in a row. */
-function groupOf(box: HTMLInputElement, { element, change }: Named): HTMLInputElement[] {
+function groupOf(box: HTMLInputElement, named: Named): HTMLInputElement[] {
   if (!box.name || !box.hasAttribute("value")) return [box];
-  const around = change ? box.ownerDocument : element;
-  const others = box.form ? formElements(box.form) : around.querySelectorAll("input[type=checkbox]");
-  const group = Array.from(others).filter((el): el is HTMLInputElement => isBox(el) && el.name === box.name && el.hasAttribute("value"));
+  const group = sameNameAs(box, named).filter((el) => el.hasAttribute("value"));
   return group.length ? group : [box];
+}
+
+function sameNameAs({ form, type, name, ownerDocument }: HTMLInputElement, { element, change }: Named): HTMLInputElement[] {
+  const others = form ? formElements(form) : (change ? ownerDocument : element).querySelectorAll("input");
+  return Array.from(others).filter(
+    (el): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === type && el.name === name
+  );
 }

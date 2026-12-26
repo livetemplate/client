@@ -22,23 +22,45 @@ export function sentForm(el: Element): HTMLFormElement | null {
   return sends ? el.form : null;
 }
 
-const submittersOf = (form: HTMLFormElement): Submitter[] =>
-  Array.from(formElements(form)).filter((el): el is Submitter => sentForm(el) !== null);
+/** `form.elements` does not have these. */
+const imagesOf = (form: HTMLFormElement): HTMLInputElement[] =>
+  Array.from(document.querySelectorAll<HTMLInputElement>("input[type=image]")).filter((el) => el.form === form);
+
+/** The first button in the page that sends the form. */
+function firstSubmitter(form: HTMLFormElement): Submitter | null {
+  const elements = formElements(form);
+  let i = 0;
+  while (i < elements.length && !sentForm(elements[i])) i++;
+  const button = elements[i] as Submitter | undefined;
+  const [image] = imagesOf(form);
+  if (!button || !image) return button ?? image ?? null;
+  return button.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_PRECEDING ? image : button;
+}
 
 /** On these inputs, Enter does not send the form. */
 const ENTER_SENDS_NOTHING = new Set(["submit", "button", "reset", "image", "file", "color", "hidden"]);
+/** Without a button, the browser does not send a form with two of these. */
+const TEXTS = new Set(["text", "search", "tel", "url", "email", "password", "number"]);
+/** The HTML standard counts these too, but Chrome does not. */
+const DATES = new Set(["date", "month", "week", "time", "datetime-local"]);
 
-/** The form that Enter in this field sends, with the button that the browser clicks for it. */
-export function sentByEnter(field: Element): { form: HTMLFormElement; button: Submitter | null } | null {
+interface SentByEnter {
+  form: HTMLFormElement;
+  /** The browser clicks it for the Enter. */
+  button: Submitter | null;
+  /** Does each browser send it? */
+  isSure: boolean;
+}
+
+/** The form that Enter in this field sends. */
+export function sentByEnter(field: Element): SentByEnter | null {
   if (!(field instanceof HTMLInputElement) || !field.form || ENTER_SENDS_NOTHING.has(field.type)) return null;
   const { form } = field;
-  const [button] = submittersOf(form);
-  if (button) return matches(button, ":disabled") ? null : { form, button };
-  // Without a button, the browser sends only a form with one text field.
-  const texts = Array.from(formElements(form)).filter(
-    (el) => el instanceof HTMLInputElement && !ENTER_SENDS_NOTHING.has(el.type) && el.type !== "checkbox" && el.type !== "radio"
-  );
-  return texts.length > 1 ? null : { form, button: null };
+  const button = firstSubmitter(form);
+  if (button) return matches(button, ":disabled") ? null : { form, button, isSure: true };
+  const others = Array.from(formElements(form), (el) => (el === field ? "" : (el as HTMLInputElement).type));
+  if (others.some((type) => TEXTS.has(type))) return null;
+  return { form, button: null, isSure: TEXTS.has(field.type) && !others.some((type) => DATES.has(type)) };
 }
 
 /** The name of the action that a submit has, or null if the app gave it none. */
@@ -76,8 +98,15 @@ export function opensPage(form: HTMLFormElement, submitter: Element | null): boo
 
 /** Does the client never send the fields of this form? */
 export function isOfBrowser(form: HTMLFormElement): boolean {
-  const submitters = submittersOf(form);
-  return has(form, "lvt-form:no-intercept") || (submitters.length ? submitters : [null]).every((s) => opensPage(form, s));
+  if (has(form, "lvt-form:no-intercept")) return true;
+  // Each typed character asks this, so the quick answers come first. Mostly, the first button is enough.
+  const first: Element | null = Element.prototype.querySelector.call(form, "button");
+  if (first && sentForm(first) === form && !opensPage(form, first)) return false;
+  const elements = formElements(form);
+  // Without such an attribute in the page, all buttons do what the form says. This is quicker than to look at many fields.
+  if (elements.length > 500 && !opensPage(form, null) && !document.querySelector("[formaction], [formmethod]")) return false;
+  const submitters = [...Array.from(elements).filter(sentForm), ...imagesOf(form)];
+  return (submitters.length ? submitters : [null]).every((s) => opensPage(form, s));
 }
 
 /** Does the form have a field whose value must stay in the browser? */

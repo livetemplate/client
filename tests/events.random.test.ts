@@ -48,6 +48,8 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
   let stored: Record<string, string> = {};
   let typed: Record<string, string> = {};
   let got: Act[] = [];
+  /** An error in send only goes to the console. */
+  let wrong = "";
 
   /** An update shows a record in the same elements. */
   const show = (next: number) => {
@@ -67,7 +69,9 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
       const value = act.data[name] as string | undefined;
       if (value === undefined) continue;
       const [of, kind] = value.split(" ");
-      if (kind !== name || (act.data.id ?? of) !== of) throw new Error(`${act.action} has ${value} for ${act.data.id}`);
+      if (kind !== name || (act.data.id ?? of) !== of || (act.field && act.key !== of)) {
+        wrong = `${act.action} has ${value} for ${act.data.id} and ${act.key}`;
+      }
       stored[`${of} ${name}`] = value;
     }
     if (act.action === "open") show((record % 3) + 1);
@@ -86,6 +90,7 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
     const pick = random(seed);
     stored = {};
     typed = {};
+    show(1);
     let count = 0;
     const steps: (() => string[])[] = [
       () => (click($("#text")), ["open"]),
@@ -127,6 +132,7 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
     }
     leave();
     wait(1000);
+    if (wrong) throw new Error(`Sequence ${seed}: ${wrong}\n${log.join("\n")}`);
     for (const [key, text] of Object.entries(typed)) {
       if (stored[key] !== text) throw new Error(`Sequence ${seed}: ${key} has ${stored[key]} and not ${text}\n${log.join("\n")}`);
     }
