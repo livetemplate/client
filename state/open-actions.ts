@@ -12,8 +12,11 @@ export interface OpenAction {
   /** Counts up with each action that starts, also with one that waits in the queue. */
   readonly n: number;
   readonly action?: string;
-  /** The queue is for an action that starts while the client connects. */
-  readonly over: "queue" | "socket" | "request";
+  /**
+   * The queue is for an action that starts while the client connects. "posted" is a request
+   * that ended, and its answer comes over the socket.
+   */
+  readonly over: "queue" | "socket" | "request" | "posted";
   /** The number from setActiveSubmission, if a form waits for the answer. */
   readonly submission?: number;
   /**
@@ -35,6 +38,8 @@ export interface OpenAction {
 export interface EndedAction {
   n: number;
   result: ActionResult;
+  /** The server did the action, but its answer is lost with the socket. */
+  withoutAnswer?: boolean;
 }
 
 /** The end of an action, with all that is known about it. */
@@ -51,6 +56,8 @@ interface Entry {
   overtakenBy: number;
   /** The page has a newer answer. */
   late: boolean;
+  /** For a posted action: the end of its request says that it worked. */
+  worked?: boolean;
 }
 
 /** Counts the actions of one client, and knows which of them wait for their answer. */
@@ -125,7 +132,7 @@ export class OpenActions {
   answer(n: number | undefined, name: string | undefined, order?: number, overSocket = false): Readonly<Entry> | undefined {
     const entry = n === undefined ? this.oldest(name) : this.open.get(n);
     if (!entry) return undefined;
-    if (n !== undefined && entry.action.over === "socket") this.numbered = true;
+    if (n !== undefined && entry.action.over !== "request") this.numbered = true;
     entry.answered = true;
     if (entry.action.over === "request" && !overSocket) {
       let isLater = false;
@@ -156,14 +163,16 @@ export class OpenActions {
   }
 
   /**
-   * The server did the action of a request, and its answer comes over the socket. Core puts
-   * it there before it ends the request. So a reply to an action that starts after now comes
-   * later, and the action takes its place at the end of the sequence.
+   * The server did the action of a request, and its answer comes over the socket. The browser
+   * can see the end of the request before or after any message of the socket. So another
+   * reply says nothing about this action, and only a closed socket ends it without an answer.
    */
-  answerOnSocket(n: number, isOpen: boolean): void {
-    if (!this.waits(n)) return;
-    this.sent({ ...this.get(n)!, over: "socket" });
-    if (!isOpen) this.end(n, "lost");
+  answerOnSocket(n: number, worked: boolean, isOpen: boolean): void {
+    const entry = this.open.get(n);
+    if (!entry || entry.answered) return;
+    entry.action = { ...entry.action, over: "posted" };
+    entry.worked = worked;
+    if (!isOpen) this.close([withoutAnswer(entry)]);
   }
 
   /** The answers to the actions of this socket do not come. The next one can be of an older core. */
@@ -201,11 +210,17 @@ export class OpenActions {
   }
 
   private unanswered(before?: number): ActionEnd[] {
-    const lost: ActionEnd[] = [];
-    for (const { action, answered } of this.open.values()) {
+    const ends: ActionEnd[] = [];
+    for (const entry of this.open.values()) {
+      const { action, answered } = entry;
       if (action.n === before) break;
-      if (action.over === "socket" && !answered) lost.push({ ...action, result: "lost" });
+      if (answered) continue;
+      if (action.over === "socket" || (action.over === "posted" && before === undefined)) ends.push(withoutAnswer(entry));
     }
-    return lost;
+    return ends;
   }
+}
+
+function withoutAnswer({ action, worked }: Entry): ActionEnd {
+  return { ...action, ...(worked ? { result: "accepted", withoutAnswer: true } : { result: "lost" }) };
 }

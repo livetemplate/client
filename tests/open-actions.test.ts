@@ -202,6 +202,35 @@ describe("OpenActions", () => {
     expect(actions.answer(form, undefined, undefined, true)!.late).toBe(false);
   });
 
+  describe("a posted action, whose answer comes over the socket", () => {
+    it("ends with no reply to a different action, and ends none", () => {
+      const [before, posted, after] = [send("socket"), send("request"), send("socket")];
+      actions.answerOnSocket(posted, true, true);
+      expect(end(after, "accepted")).toEqual([{ n: before, result: "lost" }, { n: after, result: "accepted" }]);
+      const later = send("socket");
+      actions.answer(posted, undefined, undefined, true);
+      expect(end(posted, "refused")).toEqual([{ n: posted, result: "refused" }]);
+      expect(actions.isOpen(later)).toBe(true);
+    });
+
+    it.each([[true, "accepted"], [false, "lost"]])("ends with a closed socket, worked %s", (worked, result) => {
+      const [open, closed] = [send("request"), send("request")];
+      actions.answerOnSocket(open, worked, true);
+      expect(ends).toEqual([]);
+      actions.socketClosed();
+      actions.answerOnSocket(closed, worked, false);
+      expect(ended()).toEqual([{ n: open, result }, { n: closed, result }]);
+    });
+
+    it("does not change after its answer", () => {
+      const posted = send("request");
+      actions.answer(posted, undefined, undefined, true);
+      actions.answerOnSocket(posted, true, false);
+      expect(ends).toEqual([]);
+      expect(actions.get(posted)!.over).toBe("request");
+    });
+  });
+
   it("forgets an action of the queue, and only of the queue", () => {
     const [queued, onSocket] = [send("queue"), send("socket")];
     actions.socketClosed();

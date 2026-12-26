@@ -57,7 +57,7 @@ import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { PAGE_ATTRIBUTE, PageToken } from "./transport/page-token";
+import { goesOverSocket, PAGE_ATTRIBUTE, PageToken } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -153,6 +153,9 @@ function isAnswer(text: string, action: string): boolean {
 function failed(action: string | undefined, text = "The request failed. Please try again."): ResponseMetadata {
   return { success: false, errors: { _general: text }, action };
 }
+
+/** After this time without a message, the socket that has the answer to a form is dead. */
+const POSTED_ANSWER_MS = 5000;
 
 /** Where a message comes from. */
 interface Origin {
@@ -902,9 +905,11 @@ export class LiveTemplateClient {
   }
 
   /** Hears of the end of each action, one time, the oldest first. */
-  private actionEnded({ n, result, over, submission }: ActionEnd): void {
-    this.uploadEnds.get(n)?.(); // after its answer, this does nothing
-    if (result === "lost" && over === "socket") this.formLifecycleManager.release(submission);
+  private actionEnded({ n, result, over, submission, action, withoutAnswer }: ActionEnd): void {
+    const meta = withoutAnswer ? { success: true, errors: {}, action } : undefined;
+    this.uploadEnds.get(n)?.(meta); // after its answer, this does nothing
+    if (meta && submission) this.formLifecycleManager.handleResponse(meta, submission);
+    if (result === "lost" && (over === "socket" || over === "posted")) this.formLifecycleManager.release(submission);
   }
 
   /** Puts the errors of the answers back that the full page over HTTP does not have. */
@@ -1423,6 +1428,15 @@ export class LiveTemplateClient {
       this.onHeartbeatDead("socket not open");
       return;
     }
+    // Expect a pong within half the interval (min 2s).
+    this.probe(Math.max(2000, Math.floor(this.heartbeatMs / 2)));
+  }
+
+  /**
+   * Sends a ping, and connects again if the socket brings nothing until the deadline. A
+   * zombie socket accepts the send() silently but never delivers the reply.
+   */
+  private probe(deadline: number): void {
     // A still-pending deadline means the previous ping went unanswered; let it
     // fire rather than stacking a second probe.
     if (this.pongDeadlineTimer !== null) return;
@@ -1434,10 +1448,6 @@ export class LiveTemplateClient {
       this.onHeartbeatDead("ping send threw");
       return;
     }
-    // Expect a pong within half the interval (min 2s). A zombie socket accepts
-    // the send() silently but never delivers the reply — that's what this
-    // deadline catches.
-    const deadline = Math.max(2000, Math.floor(this.heartbeatMs / 2));
     this.pongDeadlineTimer = setTimeout(() => {
       this.pongDeadlineTimer = null;
       this.onHeartbeatDead("pong timeout");
@@ -1725,10 +1735,7 @@ export class LiveTemplateClient {
     try {
       const response = await this.post("HTTP request", body(), headers, { n });
       if (page !== this.page) return;
-      if (response.status === 204) {
-        this.actions.answerOnSocket(n, ws !== null && ws === this.ws);
-        return;
-      }
+      if (this.takeFromSocket(response, n, ws)) return;
       const leave = () => {
         this.actions.end(n, "lost"); // the page stays if the address is a download
         this.formLifecycleManager.release(sent.submission);
@@ -1757,6 +1764,16 @@ export class LiveTemplateClient {
       this.logger.error("Failed to send HTTP request:", error);
       this.handleFailedRequest(action, sent);
     }
+  }
+
+  /** Does the answer to the request n come over the socket that was there when it started? */
+  private takeFromSocket(response: Response, n: number, ws: WebSocket | null): boolean {
+    const answer = goesOverSocket(response);
+    if (!answer) return false;
+    this.actions.answerOnSocket(n, answer.worked, ws !== null && ws === this.ws);
+    // The network can take the socket away without a close. The form would wait for minutes.
+    if (this.actions.waits(n)) this.probe(POSTED_ANSWER_MS);
+    return true;
   }
 
   /** Acts on the answer to the request n, and returns it. */
@@ -1906,19 +1923,16 @@ export class LiveTemplateClient {
     try {
       const response = await this.post(what, body, headers, { n, signal });
       this.follow(response, page);
-      if (response.status === 204) {
-        this.actions.answerOnSocket(n, ws !== null && ws === this.ws);
-        const meta = await overSocket;
+      if (this.takeFromSocket(response, n, ws)) {
+        meta = await overSocket;
+        if (!meta && page === this.page) throw new Error("The connection closed before the answer to the upload");
+      } else {
+        const text = await response.text();
         if (page !== this.page) return;
-        if (!meta) throw new Error("The connection closed before the answer to the upload");
-        if (!meta.success) throw new Error(refusalOf(meta));
-        return;
+        const answer = this.actOnAnswer(text, n);
+        if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
+        meta = answer.update.meta;
       }
-      const text = await response.text();
-      if (page !== this.page) return;
-      const answer = this.actOnAnswer(text, n);
-      if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
-      meta = answer.update.meta;
     } catch (error) {
       this.actions.end(n, "lost");
       throw error;

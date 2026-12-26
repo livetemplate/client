@@ -27,6 +27,8 @@ describe("PageToken", () => {
     expect(token(ID).addTo("/a")).toBe(`/a?lvt-page=${ID}`);
     expect(token(ID).addTo("/a?q=a%2Fb&q=c&x=1+2#top")).toBe(`/a?q=a%2Fb&q=c&x=1+2&lvt-page=${ID}#top`);
     expect(token(null).addTo("/a?q=a%2Fb#top")).toBe("/a?q=a%2Fb#top");
+    // A link that somebody copied can have the token of a different page.
+    expect(token(ID).addTo(`/a?lvt-page=${OTHER}&q=1#top`)).toBe(`/a?q=1&lvt-page=${ID}#top`);
   });
 
   it("goes out of an address again", () => {
@@ -79,8 +81,8 @@ describe("the page of a client", () => {
     }
     await connecting;
   };
-  const noContent = async () => {
-    answers.shift()!({ ok: true, status: 204, headers: new Map(), text: async () => "" });
+  const noContent = async (worked = false) => {
+    answers.shift()!({ ok: true, status: 204, headers: new Map(worked ? [["X-Lvt-Done", "1"]] : []), text: async () => "" });
     await tick();
   };
 
@@ -273,6 +275,9 @@ describe("the page of a client", () => {
       await noContent(); // it overtakes both messages of the socket
       receive(click);
       expect(waits()).toBe(true);
+      client.send({ action: "more", data: {} });
+      receive({ ...click, answers: 3 });
+      expect(waits()).toBe(true);
       receive(saved());
       expect(waits()).toBe(false);
       expect(events).toEqual(["lvt:success"]);
@@ -312,6 +317,59 @@ describe("the page of a client", () => {
         expect(form().querySelector("input")!.value).toBe("typed");
       });
 
+    it.each([["before", true], ["after", false]])("succeeds if the action worked and the socket closes %s the 204", async (_, first) => {
+      submit();
+      if (first) socket().close();
+      await noContent(true);
+      if (!first) {
+        expect(waits()).toBe(true);
+        socket().close();
+      }
+      expect(waits()).toBe(false);
+      expect(events).toEqual(["lvt:success"]);
+      expect(form().querySelector("input")!.value).toBe("");
+    });
+
+    describe("on a socket that brings nothing any more", () => {
+      const pings = () => socket().sent.filter((text: string) => text.includes("__ping__")).length;
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+      const over = async () => {
+        submit();
+        answers.shift()!({ ok: true, status: 204, headers: new Map([["X-Lvt-Done", "1"]]), text: async () => "" });
+        await jest.advanceTimersByTimeAsync(2);
+      };
+
+      it("ends the form and connects again", async () => {
+        await over();
+        expect(pings()).toBe(1);
+        await jest.advanceTimersByTimeAsync(4900);
+        expect(waits()).toBe(true);
+        await jest.advanceTimersByTimeAsync(200);
+        expect(waits()).toBe(false);
+        expect(events).toEqual(["lvt:success"]);
+        expect(mockSockets).toHaveLength(2);
+      });
+
+      it("waits for a late update if the socket lives", async () => {
+        await over();
+        receive({ pong: true });
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(waits()).toBe(true);
+        receive(saved());
+        expect(waits()).toBe(false);
+        expect(mockSockets).toHaveLength(1);
+      });
+
+      it("sends no ping if the update is there", async () => {
+        submit();
+        receive(saved());
+        answers.shift()!({ ok: true, status: 204, headers: new Map(), text: async () => "" });
+        await jest.advanceTimersByTimeAsync(2);
+        expect(pings()).toBe(0);
+      });
+    });
+
     it("takes the page in the answer from an older core", async () => {
       submit();
       answers.shift()!({ ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify({ ...saved(), answers: undefined }) });
@@ -350,6 +408,13 @@ describe("the page of a client", () => {
       await noContent();
       socket().close();
       expect(await upload).toMatch("connection closed");
+    });
+
+    it("is done if the socket closes and the action worked", async () => {
+      const upload = start();
+      await noContent(true);
+      socket().close();
+      expect(await upload).toBe("done");
     });
 
     it("does nothing after the page went away", async () => {

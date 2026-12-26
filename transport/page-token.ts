@@ -3,6 +3,8 @@ const PARAM = "lvt-page";
 const HEADER = "X-Lvt-Page";
 /** The number of the action. It says that the client has a WebSocket for the answer. */
 const NUMBER_HEADER = "X-Lvt-N";
+/** In the status 204, if the action worked. */
+const DONE_HEADER = "X-Lvt-Done";
 
 /** The handler writes the name of the page here, on the wrapper. */
 export const PAGE_ATTRIBUTE = "data-lvt-page";
@@ -33,7 +35,7 @@ export class PageToken {
   /** The other parameters stay as they are. URLSearchParams would write some in a new form. */
   addTo(address: string): string {
     if (!this.text) return address;
-    const [url, ...hash] = address.split("#");
+    const [url, ...hash] = withoutToken(address).split("#"); // a copied link can have one
     return [`${url}${url.includes("?") ? "&" : "?"}${PARAM}=${this.text}`, ...hash].join("#");
   }
 
@@ -46,6 +48,11 @@ export class PageToken {
     if (!this.text || new URL(address, location.href).origin !== location.origin) return {};
     return { [HEADER]: this.text, ...(n !== undefined && { [NUMBER_HEADER]: String(n) }) };
   }
+}
+
+/** Core did the action of this request, and its update goes over the WebSocket. */
+export function goesOverSocket({ status, headers }: Response): { worked: boolean } | undefined {
+  return status === 204 ? { worked: headers.get(DONE_HEADER) === "1" } : undefined;
 }
 
 /** An address as the app knows it. */
