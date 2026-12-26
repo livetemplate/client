@@ -54,7 +54,8 @@ export type UpdatedEvent = CustomEvent<{
  * Dispatched on the WRAPPER for an error of the server that has no page, so the page stays as
  * it is. `code` says what happened: `topic_forbidden`, with the `topic`, or `render` if the
  * template failed. `message` is a text for the user. `answers` is the number of the action that
- * caused it. The client itself sends the code `update_failed`, see state/repair.ts.
+ * caused it. The client itself sends the code `update_failed`, see state/repair.ts. `errors`
+ * is always an object, because a listener for the event of a form reads it.
  *
  * Note the name collision, which is load-bearing to know about: `lvt:error` is
  * ALSO the form-lifecycle failure event, with a completely different payload
@@ -68,6 +69,7 @@ export type TopicErrorEvent = CustomEvent<{
   topic?: string;
   message?: string;
   answers?: number;
+  errors: Record<string, string>;
 }>;
 
 /** Transport state, dispatched on the WRAPPER as plain (detail-less) Events. */

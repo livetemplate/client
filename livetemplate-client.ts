@@ -324,7 +324,7 @@ export class LiveTemplateClient {
     gaveUp: () => {
       this.logger.error("The page does not show the state of the server.");
       this.wrapperElement?.dispatchEvent(
-        new CustomEvent("lvt:error", { detail: { code: "update_failed" } })
+        new CustomEvent("lvt:error", { detail: { code: "update_failed", errors: {} } })
       );
     },
   });
@@ -760,10 +760,12 @@ export class LiveTemplateClient {
 
   /**
    * The form lifecycle also has an `lvt:error`, on the form and with the reply. This one
-   * is on the wrapper, and an app reads its code. The page and the connection stay.
+   * is on the wrapper, and an app reads its code. It has errors too, so that one listener can
+   * read both events. The page and the connection stay.
    */
   private actOnError({ code, topic, message, answers }: ErrorMessage, from: Origin): void {
-    this.wrapperElement?.dispatchEvent(new CustomEvent("lvt:error", { detail: { code, topic, message, answers } }));
+    const errors = message ? { _general: message } : {};
+    this.wrapperElement?.dispatchEvent(new CustomEvent("lvt:error", { detail: { code, topic, message, answers, errors } }));
     // Often it is about a later result, and the action ended before.
     if (!from.overSocket || answers === undefined || !this.actions.waits(answers)) return;
     const { action, submission = 0 } = this.actions.get(answers)!;

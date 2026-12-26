@@ -206,7 +206,7 @@ describe("the end of an action", () => {
       let onForm: any;
       form().addEventListener("lvt:error", (e: any) => (onForm = e.detail));
       receive(failure(1));
-      expect(details).toEqual([{ code: "render", message: TEXT, answers: 1 }]);
+      expect(details).toEqual([{ code: "render", message: TEXT, answers: 1, errors: { _general: TEXT } }]);
       expect(result()).toEqual([[1, "refused"]]);
       expect([waits(), note().value, client.loadingIndicator.pendingCount]).toEqual([false, "typed", 0]);
       expect(events).toEqual(["lvt:error", "lvt:done save", "lvt:error save", "lvt:updated save"]);
@@ -231,7 +231,7 @@ describe("the end of an action", () => {
       submit();
       events.length = ends.length = 0;
       receive(failure(answers));
-      expect(details).toEqual([{ code: "render", message: TEXT, answers }]);
+      expect(details).toEqual([{ code: "render", message: TEXT, answers, errors: { _general: TEXT } }]);
       expect([ends, events, waits(), client.loadingIndicator.pendingCount]).toEqual([[], ["lvt:error"], true, 1]);
     });
 

@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`data-confirm="Delete this item?"` asks before a click or a submit.** It uses `window.confirm`, and works on a link, on an element that sends an action, on a submit button and on a form. It also works on a button with `command`, for example one that closes a dialog. After No, nothing goes to the server. The browser does not post the form, follow the link or run the command. It also works before the client is connected, and on a page with a strict Content-Security-Policy.
-- **The page hears of an error in the template that is not in the reply to an action.** `lvt:error` then fires on the element with `data-lvt-id`, with the code `render`. `detail.message` is a text for the user. For the later result of an action, `detail.answers` is the number of this action. The page stays as it is. If an action still waits for this answer, it ends, and its form opens and keeps its text.
+- **The page hears of an error in the template that is not in the reply to an action.** `lvt:error` then fires on the element with `data-lvt-id`, with the code `render`. `detail.message` is a text for the user. For the later result of an action, `detail.answers` is the number of this action. The page stays as it is. If an action still waits for this answer, it ends, and its form opens and keeps its text. `detail.errors` is an object in each `lvt:error` now, so one listener can read `Object.keys(event.detail.errors)` for this event and for the one of a form.
 
 ### Changed
 

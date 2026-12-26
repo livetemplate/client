@@ -30,7 +30,7 @@ describe("a topic error envelope (V14)", () => {
     (client as any).receive(JSON.stringify(payload));
 
   describe("topic_forbidden envelope", () => {
-    it("dispatches lvt:error on the wrapper with the exact { code, topic } detail", () => {
+    it("dispatches lvt:error on the wrapper with { code, topic, errors }", () => {
       const events: CustomEvent[] = [];
       wrapper.addEventListener("lvt:error", (e) =>
         events.push(e as CustomEvent)
@@ -43,6 +43,7 @@ describe("a topic error envelope (V14)", () => {
       expect(events[0].detail).toEqual({
         code: "topic_forbidden",
         topic: "private/admin",
+        errors: {},
       });
     });
 
