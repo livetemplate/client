@@ -55,6 +55,13 @@ describe("the choice of a select, in a full comparison", () => {
     expect(marked()).toEqual([]);
   });
 
+  it.each([[0, "a"], [1, "b"]])("stays without a mark when an option comes first (%d)", (i, want) => {
+    client.updateDOM(wrapper, { s: ["<select>", "<option>a</option><option>b</option></select>"], 0: "" });
+    select().selectedIndex = i;
+    client.updateDOM(wrapper, { 0: { s: ["<option>new</option>"] } });
+    expect(select().value).toBe(want);
+  });
+
   it("takes an option that is left when the chosen one goes", () => {
     client.updateDOM(wrapper, {
       s: ["<select>", "</select>"],

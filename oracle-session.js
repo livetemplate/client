@@ -175,6 +175,7 @@ exports.handle = (request) => {
   const session = sessions.get(request.session);
   if (!session) throw new Error(`no session ${request.session}`);
   if (request.close) {
+    session.client.user.detach();
     session.wrapper.remove();
     sessions.delete(request.session);
     return {};
