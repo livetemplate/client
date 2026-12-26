@@ -5,6 +5,8 @@ import { sentValue } from "../state/sent-value";
 import * as rule from "../state/user-edits";
 import { holdAttributes } from "../state/update-record";
 import { findAll, findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
+import { canHaveFocus, FocusKeeper } from "./focus";
+import { resetControl } from "./form-methods";
 import { OpenState } from "./open-state";
 import { rememberTicks } from "./radio-groups";
 import {
@@ -31,12 +33,16 @@ interface Kept extends Control {
   /** What was chosen before the update. */
   choice?: Choice;
   field: rule.Field;
-  /** The new attributes that wait while the user types a date. */
+  /** The new attributes that wait while the user types. */
   waiting?: Map<string, string | null>;
   /** The form had a reset since the last look, if no script cancelled it. */
   reset?: Event;
 }
 
+/** A write of one of these removes the part of a date that the user typed. */
+const VALUES = rule.HELD_WHILE_PART_TYPED;
+/** A write of one of these stops the user in the middle of a word. */
+const LOCKS: readonly string[] = ["disabled", "readonly"];
 const CLOCKS = new Set(["date", "time", "datetime-local", "month", "week"]);
 const CHOICES = new Set<Kind>(["radio", "one", "many"]);
 
@@ -64,8 +70,7 @@ export class UserState implements FieldRule {
   private wrapper: Element | null = null;
   /** The field that the user is in. It stays when the user goes to a different window. */
   private current: ControlElement | undefined;
-  /** The text field that had the focus before the element that has it now, if this is no field. */
-  cameFrom: HTMLElement | undefined;
+  readonly focus = new FocusKeeper();
   /** The radio groups in `records`, during an update. */
   private groups: Kept[] = [];
   /** Set if an update takes elements away. */
@@ -91,6 +96,7 @@ export class UserState implements FieldRule {
     this.wrapper = wrapper;
     for (const [type, listener] of this.listeners) document.addEventListener(type, listener, true);
     this.open.attach(wrapper);
+    this.focus.attach(wrapper);
     this.isNew = true;
     if (canHaveEdits()) this.findEdits(wrapper);
     this.enter(document.activeElement);
@@ -99,8 +105,9 @@ export class UserState implements FieldRule {
   detach(): void {
     for (const [type, listener] of this.listeners) document.removeEventListener(type, listener, true);
     this.open.detach();
+    this.focus.detach();
     this.wrapper = null;
-    this.current = this.cameFrom = undefined;
+    this.current = undefined;
     this.kept.clear();
     this.records.clear();
     this.saves.clear();
@@ -133,6 +140,7 @@ export class UserState implements FieldRule {
 
   leaving(root: Element): void {
     this.restoreTicks ??= rememberTicks(root);
+    this.focus.leaving();
   }
 
   update(live: Element, to: Element, write: () => void): void {
@@ -144,7 +152,8 @@ export class UserState implements FieldRule {
     const known =
       this.kept.get(el) ?? (kind === "text" && el === this.current && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
     if (known) {
-      if (known.field.part || this.isTyping(el)) holdBack(known, to);
+      if (known.field.part || this.isTyping(el)) holdBack(known, to, VALUES);
+      if (kind === "text" && el === this.current) holdBack(known, to, LOCKS);
       write();
     } else if (kind === "text" || kind === "file") {
       writeWithValue(el as HTMLInputElement, to as HTMLInputElement, write);
@@ -249,12 +258,12 @@ export class UserState implements FieldRule {
     for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end));
   }
 
-  /** The user changed the field after action n started, or composes a character in it now. */
+  /** The user changed the field after action n started. */
   isNewer(el: Element, n: number): boolean {
     this.look();
     if ((this.chosen.get(el) ?? -1) >= n) return true;
     const field = this.kept.get(el)?.field;
-    return !!field && (!!field.waiting || (!!field.edit && !field.edit.made && field.edit.after >= n));
+    return !!field?.edit && !field.edit.made && field.edit.after >= n;
   }
 
   private readonly listeners = new Map<string, (e: Event) => void>([
@@ -264,7 +273,7 @@ export class UserState implements FieldRule {
     ["keyup", (e) => this.typedPart(e as KeyboardEvent)],
     ["compositionstart", (e) => this.on(e, (k) => rule.compositionStarts(k.field))],
     ["compositionend", (e) => this.composed(e)],
-    ["focus", (e) => this.enter(e.target, (e as FocusEvent).relatedTarget)],
+    ["focus", (e) => this.enter(e.target)],
     ["blur", (e) => this.leave(e.target)],
   ]);
 
@@ -275,8 +284,22 @@ export class UserState implements FieldRule {
     });
   }
 
+  /** The browser takes the value of the attributes after this event. */
   private wasReset(e: Event): void {
-    for (const k of this.records) if (k.el.form === e.target) k.reset = e;
+    if (!e.isTrusted) return; // the client itself says which fields go back
+    for (const k of this.records) {
+      if (k.el.form !== e.target) continue;
+      this.writeWaiting(k, VALUES);
+      k.reset = e;
+    }
+  }
+
+  /** Shows the value of the server again, as the reset of a form does. */
+  reset(el: Element): void {
+    const k = this.kept.get(el);
+    if (k) this.writeWaiting(k, VALUES);
+    resetControl(el);
+    if (k) this.carryOut(k, rule.pageShows(k.field, shownValue(k)));
   }
 
   /** The browser sends no input event for a part of a date. */
@@ -298,19 +321,19 @@ export class UserState implements FieldRule {
     this.carryOut(k, decide(k));
   }
 
-  private enter(target: EventTarget | null, from?: EventTarget | null): void {
-    if (this.changing || !(target instanceof Element) || target === this.current) return;
-    this.cameFrom = from instanceof HTMLElement && kindOf(from) === "text" && !kindOf(target) ? from : undefined;
-    if (this.current) this.left(this.current);
+  private enter(target: EventTarget | null): void {
+    const { current: before } = this;
+    if (this.changing || !(target instanceof Element) || target === before) return;
     const isField = this.wrapper?.contains(target) && kindOf(target);
     this.current = isField ? (target as ControlElement) : undefined;
+    if (before) this.left(before);
   }
 
-  /** A change of the window or of the tab sends `blur` too, and a form that locks its fields. */
+  /** A change of the window or of the tab sends `blur` too, and an update that locks or hides the field. */
   private leave(target: EventTarget | null): void {
     const { current } = this;
     if (this.changing || !current || target !== current) return;
-    if (document.activeElement === current || current.matches(":disabled")) return;
+    if (document.activeElement === current || !canHaveFocus(current)) return;
     this.current = undefined;
     this.left(current);
   }
@@ -388,13 +411,22 @@ export class UserState implements FieldRule {
     this.carryOut(k, rule.lookAtPart(field, isPart(k.el), this.host.newest()));
   }
 
+  /** The attributes with these names that waited come in the page. True if there was one. */
+  private writeWaiting(k: Kept, names: readonly string[]): boolean {
+    const now = new Map([...(k.waiting ?? [])].filter(([name]) => names.includes(name)));
+    if (!now.size) return false;
+    now.forEach((_, name) => k.waiting!.delete(name));
+    setAttributes(k.el, now);
+    holdAttributes(k.el, k.waiting!.keys());
+    if (!k.waiting!.size) k.waiting = undefined;
+    return true;
+  }
+
   private carryOut(k: Kept, { field, write, hold }: rule.Decision): void {
     k.field = field;
+    if (k.waiting && k.el !== this.current) this.writeWaiting(k, LOCKS);
     if (k.waiting && !hold.length && (write !== undefined || !this.isTyping(k.el))) {
-      setAttributes(k.el, k.waiting);
-      k.waiting = undefined;
-      holdAttributes(k.el);
-      if (write === undefined) showValue(k, field.shown);
+      if (this.writeWaiting(k, VALUES) && write === undefined) showValue(k, field.shown);
     }
     if (write !== undefined) {
       if (k.kind === "tick") tick(k.el as HTMLInputElement, write as boolean);
@@ -441,11 +473,11 @@ export class UserState implements FieldRule {
 /** The user typed only a part of a date, a time or a number. The browser gives no text for it. */
 const isPart = (el: ControlElement): boolean => el.validity.badInput;
 
-/** Leaves these attributes as they are, because a write removes the part that the user typed. */
-function holdBack(k: Kept, to: Element): void {
+/** Leaves these attributes as they are until the user is ready. */
+function holdBack(k: Kept, to: Element, names: readonly string[]): void {
   k.waiting ??= new Map();
   const back = new Map<string, string | null>();
-  for (const name of rule.HELD_WHILE_PART_TYPED) {
+  for (const name of names) {
     const now = getAttribute(k.el, name);
     const wanted = getAttribute(to, name);
     if (now === wanted) {
@@ -457,6 +489,7 @@ function holdBack(k: Kept, to: Element): void {
   }
   setAttributes(to, back);
   holdAttributes(k.el, [...k.waiting.keys()]);
+  if (!k.waiting.size) k.waiting = undefined;
 }
 
 /** A field without anything of the user takes a changed value, and keeps one that a script set. */

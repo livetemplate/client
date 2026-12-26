@@ -1,6 +1,7 @@
 import { cssEscape } from "../utils/css-escape";
-import { findAll, getAttribute, isInPage, nameOf } from "../utils/read-node";
+import { findAll, getAttribute, isInPage, matches, nameOf } from "../utils/read-node";
 import { mapCaret } from "./caret";
+import { kindOf } from "./controls";
 
 /** What the user marked in a text field. */
 interface Marked {
@@ -16,41 +17,94 @@ interface Focused {
   /** The caret in an element with contenteditable. */
   caret?: [Node, number, Node, number];
   scroll?: [number, number];
+  /** All fields with its name, before an update that takes elements away. */
+  sameName?: readonly Element[];
 }
 
 /** Such a browser moves an element with its focus and its scroll position. */
 const movesFocus = typeof Element !== "undefined" && "moveBefore" in Element.prototype;
 
 /**
- * Keeps the focus during an update. An update can move the element with the focus, and
- * then some browsers take the focus away. It gets it back if nothing else has it now.
+ * Keeps the focus where the user is. An update can move the element with the focus, or
+ * lock it or hide it for some time, and then the browser takes the focus away. The
+ * element gets it back as soon as it can have it, if the user went nowhere else.
  */
 export class FocusKeeper {
+  private root: Element | undefined;
+  /** During an update: the element that had the focus before it. */
   private before: Focused | undefined;
+  /** This element cannot have the focus now. The user did not leave it. */
+  private waits: Focused | undefined;
+  /** The text field that had the focus before the element that has it now, if this is no field. */
+  private cameFrom: HTMLElement | undefined;
+
+  private readonly listeners = new Map<string, (e: Event) => void>([
+    ["focus", (e) => this.entered(e as FocusEvent)],
+    ["blur", (e) => this.left(e.target)],
+    ["pointerdown", () => (this.waits = undefined)],
+  ]);
+
+  attach(root: Element): void {
+    this.root = root;
+    for (const [type, listener] of this.listeners) document.addEventListener(type, listener, true);
+  }
+
+  detach(): void {
+    for (const [type, listener] of this.listeners) document.removeEventListener(type, listener, true);
+    this.root = this.before = this.waits = this.cameFrom = undefined;
+  }
+
+  private entered({ target, relatedTarget: from }: FocusEvent): void {
+    if (this.before || !(target instanceof Element)) return;
+    this.waits = undefined;
+    this.cameFrom = from instanceof HTMLElement && kindOf(from) === "text" && !kindOf(target) ? from : undefined;
+  }
+
+  private left(target: EventTarget | null): void {
+    if (this.before || !(target instanceof HTMLElement) || !this.root?.contains(target)) return;
+    this.waits = canHaveFocus(target) ? undefined : stateOf(target);
+  }
 
   /** Before an update of what is in `root`. */
   remember(root: Element): void {
+    this.root = root;
     const el = document.activeElement as HTMLElement | null;
     this.before = el && el !== document.body && root.contains(el) ? stateOf(el) : undefined;
   }
 
+  /** The update takes elements away. */
+  leaving(): void {
+    const { before, root } = this;
+    if (before && root) before.sameName = fieldsLike(root, before.el);
+  }
+
   /**
-   * After it. If the element with the focus is gone, the field gets it from which the user
-   * came to this element, for example to a list of suggestions.
+   * After an update, or after something unlocked an element. If the element with the focus
+   * is gone, the field gets it from which the user came to this element, for example to a
+   * list of suggestions.
    */
-  giveBack(root: Element, cameFrom?: HTMLElement): void {
-    const { before } = this;
+  giveBack(): void {
+    const { before = this.waits, root } = this;
     this.before = undefined;
     const { activeElement, body } = document;
-    if (!before || (activeElement && activeElement !== body)) return;
-    const el = isInPage(before.el) ? before.el : (sameField(root, before.el) ?? cameFrom);
+    if (!root || !before || (activeElement && activeElement !== body)) return;
+    this.waits = undefined;
+    const el = isInPage(before.el) ? before.el : (sameField(root, before) ?? this.cameFrom);
     if (!el || !isInPage(el)) return;
     el.focus({ preventScroll: true });
-    if (el !== document.activeElement) return;
+    if (el !== document.activeElement) {
+      if (!canHaveFocus(el)) this.waits = { ...before, el };
+      return;
+    }
     if (before.marked) mark(el as HTMLInputElement, before.marked);
     if (before.caret) putCaret(el, before.caret);
     if (before.scroll) [el.scrollLeft, el.scrollTop] = before.scroll;
   }
+}
+
+/** False for an element that is locked or hidden. The browser takes the focus away from it. */
+export function canHaveFocus(el: Element): boolean {
+  return !matches(el, ":disabled,[inert],[inert] *") && el.checkVisibility?.({ visibilityProperty: true }) !== false;
 }
 
 function stateOf(el: HTMLElement): Focused {
@@ -80,11 +134,24 @@ function putCaret(el: HTMLElement, [anchor, anchorAt, focus, focusAt]: [Node, nu
   document.getSelection()?.setBaseAndExtent(anchor, inside(anchor, anchorAt), focus, inside(focus, focusAt));
 }
 
-/** The field that took the place of one that is gone: with its id, or the only one with its name. */
-function sameField(root: Element, gone: HTMLElement): HTMLElement | undefined {
-  const name = getAttribute(gone, "name");
-  const selector = gone.id ? `[id="${cssEscape(gone.id)}"]` : name ? `[name="${cssEscape(name)}"]` : undefined;
-  if (!selector || !/^(INPUT|TEXTAREA|SELECT)$/.test(nameOf(gone))) return undefined;
-  const found = Array.from(findAll(root, selector)).filter((el) => nameOf(el) === nameOf(gone));
-  return found.length === 1 ? (found[0] as HTMLElement) : undefined;
+const FIELD = /^(INPUT|TEXTAREA|SELECT)$/;
+
+/** The fields with the id of this one, or with its name. */
+function fieldsLike(root: Element, el: HTMLElement): Element[] {
+  const name = getAttribute(el, "name");
+  const selector = el.id ? `[id="${cssEscape(el.id)}"]` : name ? `[name="${cssEscape(name)}"]` : undefined;
+  if (!selector || !FIELD.test(nameOf(el))) return [];
+  return Array.from(findAll(root, selector)).filter((found) => FIELD.test(nameOf(found)));
+}
+
+/**
+ * The field that took the place of one that is gone. If more fields have its name, for
+ * example one in each row, it is the one at the same place among them. But then each of
+ * the others must have kept its place too, or must have a new field at its place.
+ */
+function sameField(root: Element, { el: gone, sameName: old = [] }: Focused): HTMLElement | undefined {
+  const now = fieldsLike(root, gone);
+  if (now.length === 1) return now[0] as HTMLElement;
+  const isSame = now.length === old.length && old.every((el, i) => el === now[i] || !isInPage(el));
+  return isSame ? (now[old.indexOf(gone)] as HTMLElement | undefined) : undefined;
 }

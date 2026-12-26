@@ -106,7 +106,7 @@ it.each([1, 100])("a script in the second comparison after an error, with %i mor
 it("a script that runs when the field gets the focus back", () => {
   wrapper.innerHTML = PAGE;
   wrapper.querySelector<HTMLInputElement>("#f")!.focus();
-  jest.spyOn(client.focus, "giveBack").mockImplementationOnce(reorder);
+  jest.spyOn(client.user.focus, "giveBack").mockImplementationOnce(reorder);
   first();
   expect(keys()).toBe("bcda");
   isRight();

@@ -73,8 +73,8 @@ describe("the focus after an update", () => {
     form("1", "q");
     const button = document.getElementById("outside")!;
     find("input").focus();
-    const { giveBack } = client.focus;
-    client.focus.giveBack = function (...args: unknown[]) {
+    const { giveBack } = client.user.focus;
+    client.user.focus.giveBack = function (...args: unknown[]) {
       button.focus();
       giveBack.apply(this, args);
     };
@@ -91,6 +91,106 @@ describe("the focus after an update", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  /** Chrome takes the focus away some time after the lock. Jsdom only does it for an open element. */
+  const losesFocus = (el: HTMLElement) => {
+    const locked = el.closest("[disabled]")!;
+    window.addEventListener("blur", () => locked.setAttribute("disabled", ""), { capture: true, once: true });
+    locked.removeAttribute("disabled");
+    el.blur();
+  };
+
+  describe("a button that the server locks during its work", () => {
+    const button = (attribute = "") => show(`<button ${attribute}>Save</button><p></p>`);
+    const lock = () => {
+      button();
+      find("button").focus();
+      button("disabled");
+      losesFocus(find("button"));
+      show(`<button disabled>Save</button><p>works</p>`);
+      expect(document.activeElement).toBe(document.body);
+    };
+
+    it("gets the focus back when it opens", () => {
+      lock();
+      button();
+      expect(document.activeElement).toBe(find("button"));
+      find("button").blur(); // now the user leaves it
+      show(`<button>Save</button><p>new</p>`);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("does not get it if the user went to a different element or clicked on the page", () => {
+      lock();
+      document.getElementById("outside")!.focus();
+      document.getElementById("outside")!.blur();
+      button();
+      expect(document.activeElement).toBe(document.body);
+      lock();
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      button();
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
+  it("comes back to a field in a fieldset that the server locks while the client locks it too", () => {
+    const fieldset = (attribute = "") => show(`<form name="save" lvt-form:preserve><fieldset ${attribute}><input name="q"></fieldset></form>`);
+    fieldset();
+    find("input").focus();
+    const submission = client.formLifecycleManager.setActiveSubmission(find("form"), null, null);
+    losesFocus(find("input"));
+    fieldset("disabled");
+    client.formLifecycleManager.handleResponse({ success: true, errors: {} }, submission);
+    expect(document.activeElement).toBe(document.body);
+    fieldset();
+    expect(document.activeElement).toBe(find("input"));
+  });
+
+  it("stays in a text field that the server locks, and the lock comes when the user leaves", () => {
+    const field = (attributes = "") => show(`<input name="q" value="" ${attributes}>`);
+    field();
+    find("input").focus();
+    field("disabled");
+    expect(find("input").disabled).toBe(false);
+    field();
+    field("readonly");
+    find("input").blur();
+    expect([find("input").readOnly, find("input").disabled]).toEqual([true, false]);
+  });
+
+  describe("in one of many fields with the same name", () => {
+    const list = (keys: string, wrapper = "div") =>
+      show([...keys].map((key) => `<${wrapper} data-key="${key}"><input name="q"></${wrapper}>`).join(""));
+    const place = () => Array.from(wrapper.querySelectorAll("input")).indexOf(document.activeElement as HTMLInputElement);
+    const start = (keys: string, i: number) => {
+      list(keys);
+      wrapper.querySelectorAll("input")[i].focus();
+    };
+
+    it("goes to the new field at the same place", () => {
+      start("abc", 1);
+      list("aBc");
+      expect(place()).toBe(1);
+      list("aBc", "p"); // each of them is new
+      expect(place()).toBe(1);
+    });
+
+    it("goes to none if a different one is at its place", () => {
+      start("abc", 1);
+      list("acd");
+      expect(place()).toBe(-1);
+      start("abc", 1);
+      list("ac");
+      expect(place()).toBe(-1);
+    });
+  });
+
+  it("goes to a field of a different kind, if it is the only one with the name", () => {
+    form("1", "q", "one two");
+    find("input").focus();
+    show(`<p data-key="2"><textarea name="q">one two</textarea></p>`);
+    expect(document.activeElement).toBe(find("textarea"));
+  });
+
   /** As in a browser that takes the focus and the scroll position from an element that moves. */
   const move = (el: HTMLElement) => {
     const keeper = new FocusKeeper();
@@ -99,7 +199,7 @@ describe("the focus after an update", () => {
     el.scrollTop = 0;
     document.getSelection()!.removeAllRanges();
     wrapper.append(el);
-    keeper.giveBack(wrapper);
+    keeper.giveBack();
   };
 
   it("keeps the scroll position of a long text", () => {

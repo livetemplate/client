@@ -272,6 +272,25 @@ describe("a chat, whose form is empty after each message", () => {
     expect(shows("note")).toBe("hello again");
   });
 
+  it("empties a text that was composed when the submit came", () => {
+    page.compose("note", "hello");
+    const n = page.act("submit", ["note", "title", "day"]);
+    page.endComposition("note");
+    reply(n);
+    expect(shows("note")).toBe("");
+  });
+
+  it.each(["alone", "beside a newer text"])("shows the date that the server stored, not the one from before: %s", (how) => {
+    user("day", "2020-10-10");
+    const n = page.act("submit", ["note", "title", "day"]);
+    if (how !== "alone") {
+      user("note", "newer");
+      page.enter("day");
+    }
+    reply(n, { day: "2020-10-10" });
+    expect([shows("day"), el("day").defaultValue]).toEqual(["2020-10-10", "2020-10-10"]);
+  });
+
   it("does not bring the text back with a slow answer to an earlier save", () => {
     user("note", "hello");
     const save = page.act("automatic", ["note"]);

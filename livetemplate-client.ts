@@ -10,7 +10,6 @@ import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
 import { parsePage } from "./utils/parse-page";
 import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
-import { FocusKeeper } from "./dom/focus";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
 import { LinkInterceptor } from "./dom/link-interceptor";
@@ -183,7 +182,6 @@ export class LiveTemplateClient {
   private changes: Changes | undefined;
   /** The changes of the update that runs now, for the look after it. */
   private lookAt: Changes | undefined;
-  private readonly focus = new FocusKeeper();
   /** What the user made in the page, and the rule for it. */
   private readonly user = new UserState({
     newest: () => this.actions.newest,
@@ -433,6 +431,8 @@ export class LiveTemplateClient {
     this.formLifecycleManager = new FormLifecycleManager({
       newest: () => this.actions.newest,
       isNewer: (control, n) => this.user.isNewer(control, n),
+      reset: (control) => this.user.reset(control),
+      unlocked: () => this.user.focus.giveBack(),
     });
     this.loadingIndicator = new LoadingIndicator();
     this.formDisabler = new FormDisabler();
@@ -2240,13 +2240,13 @@ export class LiveTemplateClient {
       this.domBehindState = true;
       if (this.stage === "patch") this.memory.broke(element);
       this.forgetChanges();
-      this.focus.giveBack(element, this.user.cameFrom);
+      this.user.focus.giveBack();
       this.user.end();
       return rules;
     } finally {
       this.record?.endOfMorph();
     }
-    if (changed) this.focus.giveBack(element, this.user.cameFrom);
+    if (changed) this.user.focus.giveBack();
     this.user.end(cause);
     if (changed) this.afterChange(element);
     if (meta) {
@@ -2298,7 +2298,7 @@ export class LiveTemplateClient {
     memory.touch(changes?.takeParents()?.keys());
     watch.patch();
     this.nodeKeys.update(rowIdsOf(tree, lists));
-    this.focus.remember(element);
+    this.user.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
     this.lookAt = changes;
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
