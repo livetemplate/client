@@ -90,3 +90,10 @@ it("a form without a text field, for example a disabled one, says nothing about 
   document.body.innerHTML = PAGE;
   expect(sentValue(document.querySelector<HTMLInputElement>("[name=note]")!, {}, "", true)).toBeUndefined();
 });
+
+it("a field of a private form counts as sent, because the server knows only that there is a value", () => {
+  document.body.innerHTML = PAGE;
+  document.querySelector("form")!.setAttribute("data-lvt-redact", "");
+  const sent = { note: { redacted: true, field: "note" } };
+  expect(sentValue(document.querySelector<HTMLInputElement>("[name=note]")!, sent, "a", true)).toBe("a");
+});

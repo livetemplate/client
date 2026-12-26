@@ -3,6 +3,7 @@ import { describe, expect, it, beforeEach } from "@jest/globals";
 import {
   redactActionData,
   redactFormData,
+  isRedacted,
   redactOutgoingMessage,
   hydrateRedactedTokens,
   type RedactSentinel,
@@ -485,5 +486,57 @@ describe("hydrateRedactedTokens", () => {
 
     // Focused element keeps the user's in-progress value, not the stored one.
     expect(input.value).toBe("typing");
+  });
+});
+
+describe("data-lvt-redact on a <form>", () => {
+  let storage: FakeStorage;
+  const $ = <T extends HTMLElement = HTMLInputElement>(selector: string) => document.querySelector<T>(selector)!;
+  const mark = (field: string) => ({ redacted: true, field });
+
+  beforeEach(() => {
+    storage = new FakeStorage();
+    document.body.innerHTML = `<main><form id="f" name="health" data-lvt-redact>
+        <input name="getAttribute" type="hidden">
+        <input name="diag" value="D"><input type="checkbox" name="ill" checked><input type="hidden" name="id" value="7">
+        <input type="password" name="pin" value="P"><input data-lvt-redact="tax" name="ssn" value="S"><input value="N">
+        <button name="save" value="3">x</button><input type="submit" name="go">
+      </form><input form="f" name="far" value="F"><input name="other" value="O"></main>`;
+  });
+
+  it("counts for each field of the form, but not for its buttons and for other fields", () => {
+    const names = (is: boolean) =>
+      Array.from(document.querySelectorAll<HTMLInputElement>("input[name], button")).filter((el) => isRedacted(el) === is).map((el) => el.name);
+    expect(names(true)).toEqual(["getAttribute", "diag", "ill", "id", "pin", "ssn", "far"]);
+    expect(names(false)).toEqual(["save", "go", "other"]);
+  });
+
+  it("the submit has no value, and the browser keeps what it can show again", () => {
+    const data = { diag: "D", ill: true, id: "7", pin: "P", ssn: "S", far: "F", value: "3" };
+    redactActionData($("form"), data, { storage, scope: "s" });
+    expect(data).toMatchObject({ diag: mark("diag"), ill: mark("ill"), id: mark("id"), pin: mark("pin"), far: mark("far"), value: "3" });
+    expect(JSON.stringify(data)).not.toMatch(/"[DPSF]"/);
+    const kept = Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i)!));
+    expect(kept.sort()).toEqual(["D", "F", "S"]);
+  });
+
+  it("the save of one field has no value", () => {
+    const data = { far: "F" };
+    redactActionData($("[name=far]"), data, { storage, scope: "s" });
+    expect(data).toEqual({ far: mark("far") });
+  });
+
+  it("a different action keeps its data, also with the same names", () => {
+    const data = { id: "9", diag: "x" };
+    redactActionData($("[name=other]"), data, { storage, scope: "s" });
+    expect(data).toEqual({ id: "9", diag: "x" });
+  });
+
+  it("an update fills the texts again, and leaves the form and its choices as they are", () => {
+    for (const name of ["diag", "far", "id", "ill", "value", "health"]) storage.setItem(`lvt-redact:s:${name}`, "kept");
+    hydrateRedactedTokens($("main"), { storage, scope: "s" });
+    expect(["diag", "far", "id", "ill"].map((name) => $(`[name=${name}]`).value)).toEqual(["kept", "kept", "7", "on"]);
+    expect($("[name=ill]").checked).toBe(true);
+    expect($("button").textContent).toBe("x");
   });
 });

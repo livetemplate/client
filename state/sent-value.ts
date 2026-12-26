@@ -1,3 +1,4 @@
+import { isRedacted } from "../dom/redact";
 import type { Value } from "./user-edits";
 
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -21,7 +22,7 @@ export function sentValue(
   const isThere = Object.prototype.hasOwnProperty.call(data, key);
   if (!isThere && !wholeForm) return undefined;
   // The text never leaves the browser, and the server knows only that there is one.
-  if (isThere && control.hasAttribute("data-lvt-redact")) return shown;
+  if (isThere && isRedacted(control)) return shown;
 
   // A name with one value has no list, also for a select with `multiple`.
   const sent = isThere ? data[key] : [];

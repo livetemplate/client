@@ -1,4 +1,5 @@
 import { closest, formElements, matches } from "../dom/form-methods";
+import { isRedacted } from "../dom/redact";
 import type { Act, Submitter } from "./act";
 
 /** These two also work for a form with a control named "getAttribute" or "hasAttribute". */
@@ -16,8 +17,9 @@ export const isChoice = (el: Element): el is HTMLInputElement | HTMLSelectElemen
 
 /** The form that this button sends, or null. */
 export function sentForm(el: Element): HTMLFormElement | null {
+  // With `commandfor` or `popovertarget` too: a button with type="submit" sends its form, and does nothing else.
   const sends =
-    (el instanceof HTMLButtonElement && el.type === "submit" && !el.hasAttribute("commandfor")) ||
+    (el instanceof HTMLButtonElement && el.type === "submit") ||
     (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image"));
   return sends ? el.form : null;
 }
@@ -92,6 +94,7 @@ export function opensPage(form: HTMLFormElement, submitter: Element | null): boo
   } catch {
     // The browser does not send this form.
   }
+  if (url.protocol === "javascript:") return false; // it says that the browser does nothing
   if (url.origin !== location.origin) return true;
   return !submitName(form, submitter) && (methodOf(form, submitter) === "get" || url.pathname !== location.pathname);
 }
@@ -111,7 +114,7 @@ export function isOfBrowser(form: HTMLFormElement): boolean {
 
 /** Does the form have a field whose value must stay in the browser? */
 export const isPrivate = (form: HTMLFormElement): boolean =>
-  Array.from(formElements(form)).some((el) => has(el, "data-lvt-redact"));
+  Array.from(formElements(form)).some(isRedacted);
 
 /** An element that listens to the window can also have the event `submit`. */
 export const isSubmit = ({ event, element }: Pick<Act, "event" | "element">): boolean =>

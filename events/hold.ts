@@ -11,6 +11,8 @@ export interface Held {
   flushes: boolean;
   /** The dialog that its form closes. */
   dialog?: HTMLDialogElement;
+  /** The browser still needs the button for the form, so it is locked after that. */
+  locksLate?: boolean;
   /** It waited for a pause. */
   isLate?: boolean;
   /** The same act with the values of now. */

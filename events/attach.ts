@@ -3,11 +3,11 @@ import { formElements, matches, parentElementOf, queryAll } from "../dom/form-me
 import { lvtSelector } from "../utils/lvt-selector";
 import type { Page } from "./act";
 import { collect, fieldOf } from "./collect";
-import { decide, warnPrivate } from "./decide";
+import { decide, isWorkOfBrowser, warnPrivate } from "./decide";
 import { prepareDrag } from "./drag";
-import { changeEvent, find, findForWindow, type Named, type Saves } from "./find";
-import { attr, isPrivate, isSubmit, keyAround, methodOf } from "./forms";
-import { Gestures, type Gesture } from "./gesture";
+import { changeEvent, find, findForWindow, isRelease, type Named, type Saves } from "./find";
+import { attr, isPrivate, isSubmit, keyAround, methodOf, sentForm } from "./forms";
+import { Gestures, type ForBrowser, type Gesture } from "./gesture";
 import { Hold, isEqual, type Held } from "./hold";
 import { isCombo } from "./keys";
 import { Marks, type End, type Forms } from "./mark";
@@ -60,6 +60,7 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   /** The names of all password fields. A page can show such a field as text, and Change() does not get it then either. */
   const passwords = new Set<string>();
   let isAnswer = false;
+  let lastSubmit: Event | undefined;
 
   const saves: Saves = (field) =>
     page.hasChange?.() && !passwords.has(attr(field, "name") ?? "") ? changeEvent(field) : null;
@@ -79,11 +80,13 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   }
 
   function onWindowEvent(e: Event): void {
-    if (isKey(e) && taken.has(e)) return;
+    const isTaken = isKey(e) && taken.has(e);
     const selector = lvtSelector(`lvt-on:window:${e.type}`);
     const elements = [root, ...Array.from(root.querySelectorAll(selector))].filter(isMine);
     const gesture = isKey(e) ? gestures.of(e, []) : { done: false };
-    for (const named of findForWindow(e, elements)) take(e, [], named, gesture);
+    for (const named of findForWindow(e, elements, gesture)) {
+      if (!isTaken || isRelease(e, named.element, gesture)) take(e, [], named, gesture);
+    }
   }
 
   /** The fields get their old values after the event. During an answer, the client resets the form, and not the user. */
@@ -125,19 +128,32 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     });
     page.decided?.(rule, e, named?.element);
 
+    const { forBrowser } = gesture;
+    if (isOfForm) gesture.forBrowser = undefined;
     if (next === "browser") {
+      if (isOfForm) forBrowser?.run?.();
       if (e.type === "submit") hold.flush();
       return;
     }
+    if (isOfForm && forBrowser && rule === "g1") gestures.submitIsCancelled(e as SubmitEvent, forBrowser);
     // The browser can still make a submit or a keyup from this act.
     if (next === "nothing" && !named?.beside && !comesWithKeyup) gesture.done = true;
     if (rule === "g5") {
       if (named) hold.drop(named);
       e.preventDefault();
     }
+    // The throttle drops the action, but the button still closes its dialog, as a link still opens its page.
+    if (rule === "g4" && named && isBeforeWorkOfBrowser(e, path)) gesture.forBrowser = { element: named.element };
     if (named && (next === "now" || next === "later")) {
-      const held = { ...heldFor(e, named), throttle };
+      const held: Held = { ...heldFor(e, named), throttle };
       if (!named.beside) gesture.done = true;
+      if (e.type === "keydown") (gesture.pressed ??= new Set()).add(named.element);
+      if (throttle && isRelease(e, named.element, gesture)) dropKeydown(named);
+      if (isBeforeWorkOfBrowser(e, path)) {
+        held.locksLate = true;
+        runWithSubmit(e, gesture, named.element, () => (next === "later" ? hold.add(held, wait) : void send(held)));
+        return;
+      }
       if (next === "later") hold.add(held, wait);
       else if (!send(held)) {
         gesture.done = false;
@@ -146,6 +162,27 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
       if (isOfForm) taken.add(e);
     }
     if (isOfForm) e.preventDefault();
+  }
+
+  /**
+   * After this click, the browser sends the form or closes the dialog of the button. The action
+   * goes out with the submit, because the page or the user can still cancel both there.
+   */
+  function runWithSubmit(click: Event, gesture: Gesture, element: Element, run: () => void): void {
+    const forBrowser: ForBrowser = (gesture.forBrowser = { element, run });
+    lastSubmit = undefined;
+    setTimeout(() => {
+      // No submit came to the document, for example because a field is not valid.
+      if (gesture.forBrowser !== forBrowser) return;
+      gesture.forBrowser = undefined;
+      if (!click.defaultPrevented && !lastSubmit?.defaultPrevented) run();
+    });
+  }
+
+  /** With a throttle, a held key leaves a last action for later. It must not go out after the one for keyup. */
+  function dropKeydown({ element, onWindow }: Named): void {
+    const action = attr(element, `lvt-on:${onWindow ? WINDOW : ""}keydown`);
+    if (action) hold.drop({ element, action });
   }
 
   /** False if the browser does it. */
@@ -167,7 +204,8 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
       console.error(`LiveTemplate: the action ${action} did not go out:`, error); // the saves behind it still go
       covered.forEach(send);
     }
-    if (answer === true && !act.automatic && !signal.aborted && marks.isOpen(id)) marks.lock(id, act);
+    const lock = () => !signal.aborted && marks.isOpen(id) && marks.lock(id, act);
+    if (answer === true && !act.automatic) held.locksLate ? setTimeout(lock) : lock();
     if (answer !== true) marks.end(id, "lost");
     if (answer === false) {
       const isLeft = !isSubmit(act) || leaveToBrowser(held);
@@ -233,6 +271,7 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
   for (const name of ["focusin", "input"]) {
     window.addEventListener(name, (e) => e.target instanceof Element && notePassword(e.target), { signal, capture: true });
   }
+  window.addEventListener("submit", (e) => (lastSubmit = e), { signal, capture: true });
   document.addEventListener("reset", onReset, { signal });
   ["click", "submit", "input", "change"].forEach(listen);
   scan(root);
@@ -271,6 +310,12 @@ function heldFor(e: Event, named: Named): Held {
     dialog: isSubmit(act) && isDialog(act) ? elementPath(e).find((el) => el instanceof HTMLDialogElement) : undefined,
     again: () => heldFor(e, named),
   };
+}
+
+/** Is the click on a button that then lets the browser do something with its form? */
+function isBeforeWorkOfBrowser(e: Event, path: Element[]): boolean {
+  const button = e.type === "click" && path.find(sentForm);
+  return !!button && isWorkOfBrowser(sentForm(button)!, button);
 }
 
 const isDialog = ({ element, submitter }: Held["act"]): boolean =>

@@ -2,9 +2,9 @@ import { isCancelled } from "../dom/cancelled";
 import { matches } from "../dom/form-methods";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import { staysInside } from "./drag";
-import type { Named } from "./find";
+import { isRelease, type Named } from "./find";
 import { attr, has, isChoice, isField, isPrivate, methodOf, opensPage } from "./forms";
-import type { Gesture } from "./gesture";
+import { isOfKeyboard, type Gesture } from "./gesture";
 
 /** What occurs with an act, and the rule that said it. The rules are the list g of the tool. */
 export interface Decision {
@@ -40,8 +40,13 @@ export function decide(e: Event, path: Element[], named: Named | undefined, earl
 
   // Without an element, the action of the submit comes with the keyup of its Enter.
   if ((isPress && !earlier.isOurs && isCancelledByPage(e)) || (form && !named)) return say("g1", "nothing");
+  if (form && gesture.forBrowser) {
+    const asks = questionOfSubmit(form, submitter);
+    const isAsked = asks === gesture.forBrowser.element; // at the click
+    return !isAsked && isRefused(asks) ? say("g5", "nothing") : say("g6", "browser");
+  }
   if (named) {
-    if (gesture.done && !named.beside) return say("g1", "nothing");
+    if (gesture.done && !named.beside && !isRelease(e, named.element, gesture)) return say("g1", "nothing");
     if (named.action === "" || staysInside(e as DragEvent, named.element)) return say("g2", "nothing");
     if (isPartOfHeldKey(e, named, gesture)) return say("g3", "nothing");
     if (isPress && (rest > 0 || earlier.isLocked(form, submitter ?? named.element))) return say("g4", "nothing");
@@ -58,11 +63,17 @@ export function decide(e: Event, path: Element[], named: Named | undefined, earl
 /** The client can have cancelled the event itself, to follow a link. */
 const isCancelledByPage = (e: Event): boolean => e.defaultPrevented && isCancelled(e);
 
-/** A character in Japanese takes more than one key. A held Enter acts one time, but an arrow key repeats. */
-function isPartOfHeldKey(e: Event, { element }: Named, { key }: Gesture): boolean {
+/**
+ * A character in Japanese takes more than one key. A held Enter acts one time, but an arrow key
+ * repeats. An element without `lvt-key` asks for no key, so it gets each event: a phone sends
+ * most letters as a part of a character.
+ */
+function isPartOfHeldKey(e: Event, { element }: Named, gesture: Gesture): boolean {
+  const { key } = gesture;
   if (e.type === "keydown" || e.type === "keyup") {
-    const { isComposing, keyCode, repeat, key: name } = e as KeyboardEvent;
-    if (isComposing || keyCode === 229 || key?.composing) return true;
+    if (!attr(element, "lvt-key") || isRelease(e, element, gesture)) return false;
+    if (isOfKeyboard(e as KeyboardEvent) || key?.composing) return true;
+    const { repeat, key: name } = e as KeyboardEvent;
     return e.type === "keydown" && repeat && (name === "Enter" || element instanceof HTMLFormElement);
   }
   return key?.name === "Enter" && key.repeat; // Space clicks one time, at its keyup
@@ -94,9 +105,16 @@ function isForBrowser(form: HTMLFormElement, submitter: Element | null, isReady:
   return false;
 }
 
+/**
+ * Does the browser do something for this button that is no action of the server? It closes a
+ * dialog, or sends a form that belongs to it.
+ */
+export const isWorkOfBrowser = (form: HTMLFormElement, submitter: Element): boolean =>
+  methodOf(form, submitter) === "dialog" || isForBrowser(form, submitter, true);
+
 /** The browser would send the private value, so the form stays with the client. */
 export const warnPrivate = (form: Element): void =>
-  console.warn("LiveTemplate: the browser does not send this form, because a field in it has data-lvt-redact.", form);
+  console.warn("LiveTemplate: the browser does not send this form, because data-lvt-redact keeps a value of it in the browser.", form);
 
 /** A pause in ms, or undefined. */
 function msOf(el: Element, name: string): number | undefined {

@@ -1,6 +1,6 @@
 import { buttonAction } from "../dom/cancelled";
 import { matches } from "../dom/form-methods";
-import { redactedKeys } from "../dom/redact";
+import { isRedacted, redactedKeys } from "../dom/redact";
 import { actionNamesMatch } from "../utils/action-name";
 import { attr, has, isChoice, isField, isOfBrowser, opensPage, sentByEnter, sentForm, submitName } from "./forms";
 import { isClickOfEnter, type Gesture } from "./gesture";
@@ -39,7 +39,7 @@ export function find(e: Event, path: Element[], gesture: Gesture, saves: Saves):
       return findForSubmit(e as SubmitEvent, path, gesture);
     case "keydown":
     case "keyup":
-      return findForKey(e as KeyboardEvent, path, saves);
+      return findForKey(e as KeyboardEvent, path, gesture, saves);
   }
   const name = `lvt-on:${e.type}`;
   const isDrag = /^(drag|drop)/.test(e.type);
@@ -54,11 +54,14 @@ export function find(e: Event, path: Element[], gesture: Gesture, saves: Saves):
 }
 
 /** The elements that listen to the window, in the sequence of the page. */
-export function findForWindow(e: Event, elements: Element[]): Named[] {
+export function findForWindow(e: Event, elements: Element[], gesture: Gesture): Named[] {
   const isKey = e.type === "keydown" || e.type === "keyup";
   return elements.flatMap((element) => {
     const action = attr(element, `lvt-on:window:${e.type}`);
-    const fits = !isKey || (!isSkipped(element) && keyFits(e as KeyboardEvent, attr(element, "lvt-key")));
+    const fits =
+      !isKey ||
+      isRelease(e, element, gesture) ||
+      (!isSkipped(element) && keyFits(e as KeyboardEvent, attr(element, "lvt-key")));
     return action && fits ? [{ element, action, beside: true, onWindow: true }] : [];
   });
 }
@@ -95,18 +98,27 @@ function namesKeyup(field: Element, form: HTMLFormElement): string | null {
   return null;
 }
 
-function findForKey(e: KeyboardEvent, path: Element[], saves: Saves): Found {
+/**
+ * Does this keyup end a keydown whose action ran at the same element? Then its action goes too,
+ * also if the focus moved or a modifier went up first. A push-to-talk button must switch off again.
+ */
+export const isRelease = (e: Event, element: Element, { pressed }: Gesture): boolean =>
+  e.type === "keyup" && !!pressed?.has(element);
+
+function findForKey(e: KeyboardEvent, path: Element[], gesture: Gesture, saves: Saves): Found {
   const names: Named[] = [];
   for (const [i, element] of path.entries()) {
     const action = attr(element, `lvt-on:${e.type}`);
-    if (!action || isSkipped(element)) continue;
+    if (!action) continue;
     const filter = attr(element, "lvt-key");
+    const ends = isRelease(e, element, gesture);
     if (!filter) {
-      names.push({ element, action, beside: true });
-    } else if (keyFits(e, filter)) {
+      // Of the elements that listen to all keys, the nearest one gets it. One around it can still name the key.
+      if (!names.length) names.push({ element, action, beside: true });
+    } else if (ends || keyFits(e, filter)) {
       // The browser clicks for Enter at its keydown, and for Space after its keyup.
       const clicksLater = e.type === "keydown" || e.key === " ";
-      const isNext = clicksLater && !isCombo(filter) && hasNextAction(e, path, i, action, saves);
+      const isNext = !ends && clicksLater && !isCombo(filter) && hasNextAction(e, path, i, action, saves);
       if (!isNext) names.push({ element, action });
       break;
     }
@@ -134,6 +146,7 @@ function hasNextAction(e: KeyboardEvent, path: Element[], i: number, action: str
   return i > 0 && !!clicked && matches(target, clicked) && findForClick(e, below, saves).rule !== "e8";
 }
 
+/** Only a shortcut on the window has this. */
 const isSkipped = (element: Element): boolean => has(element, "lvt-mod:skip-when-typing") && isTyping();
 
 /** Does the submit of this form send this action? */
@@ -164,6 +177,7 @@ export const changeEvent: Saves = (field) => {
   if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change")) return null;
   if (SECRET.test(attr(field, "autocomplete") ?? "")) return null;
   if (field.form && isOfBrowser(field.form)) return null;
+  if (isRedacted(field)) return null;
   // A date that is typed only in part has no value yet. If a private field has the same name, the server gets no text.
   if (field.validity.badInput || redactedKeys(field.ownerDocument).has(field.name)) return null;
   return isChoice(field) ? "change" : "input";

@@ -61,7 +61,10 @@ const TEXTS = `input:not([type]), input[type=text], input[type=search], input[ty
 export const key = (el: Element, type: "keydown" | "keyup", init: KeyboardEventInit): Event =>
   fire(el, new KeyboardEvent(type, { ...bubbles, code: init.key, ...init }));
 
-/** A key goes down, `times` times if the user holds it, and up again. */
+/** The keyboard takes the key for a character, as for Japanese. The browser then does nothing with it. */
+export const composing = { isComposing: true, keyCode: 229 };
+
+/** A key goes down, `times` times if the user holds it, and up again. An action can move the focus while it is down. */
 export function press(el: Element, key: string, more: KeyboardEventInit & { times?: number } = {}): void {
   const { times = 1, ...init } = more;
   if (document.activeElement !== el) {
@@ -69,12 +72,20 @@ export function press(el: Element, key: string, more: KeyboardEventInit & { time
     (el as HTMLElement).focus?.();
   }
   for (let i = 0; i < times; i++) {
-    const down = fire(el, new KeyboardEvent("keydown", { ...bubbles, code: key, ...init, key, repeat: i > 0 }));
-    if (key === "Enter" && !down.defaultPrevented && !init.isComposing) enter(el);
+    const down = fire(focused(el), new KeyboardEvent("keydown", { ...bubbles, code: key, ...init, key, repeat: i > 0 }));
+    if (key !== "Enter" || down.defaultPrevented || init.keyCode === 229) continue;
+    const next = focused(el);
+    if (!fire(next, new KeyboardEvent("keypress", { ...bubbles, code: key, ...init, key })).defaultPrevented) enter(next);
   }
-  fire(el, new KeyboardEvent("keyup", { ...bubbles, code: key, ...init, key, isComposing: false }));
+  fire(focused(el), new KeyboardEvent("keyup", { ...bubbles, code: key, ...init, key, isComposing: false, keyCode: 0 }));
   if (key === " " && el.matches(`${BUTTONS}, input[type=checkbox], input[type=radio]`)) clickByKey(el);
 }
+
+/** A key goes to the element with the focus, or to this one if it cannot have the focus. */
+const focused = (el: Element): Element => {
+  const now = document.activeElement;
+  return now && now !== document.body ? now : el;
+};
 
 const clickByKey = (el: Element) => fire(el, new MouseEvent("click", { ...bubbles, detail: 0 }));
 

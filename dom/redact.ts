@@ -8,6 +8,8 @@
  *
  *   <input name="passport" data-lvt-redact="passport">
  *
+ * On a <form>, the attribute counts for each field of the form (isRedacted).
+ *
  * Two halves make the round-trip work:
  *
  *   1. Outgoing: before an action payload is sent, the raw value is written to
@@ -29,7 +31,7 @@
  * pages in the same origin don't collide.
  */
 
-import { formElements } from "./form-methods";
+import { formElements, queryAll } from "./form-methods";
 
 const STORAGE_PREFIX = "lvt-redact";
 const NAVIGATE_ACTION = "__navigate__";
@@ -87,6 +89,30 @@ function hasValue(el: Element): el is ValueElement {
   );
 }
 
+/** These have a label or the server's own value, so the mark on a form does not count for them. */
+const BUTTONS = new Set(["submit", "button", "reset", "image"]);
+
+/**
+ * Does the value of this element stay in the browser? The mark is on it, or on the form that it
+ * belongs to, also through `form="..."`. On a form, the mark counts for each of its fields.
+ */
+export function isRedacted(el: Element): boolean {
+  if (Element.prototype.hasAttribute.call(el, "data-lvt-redact")) return true;
+  return hasValue(el) && !BUTTONS.has(el.type) && !!el.form && isMarkedForm(el.form);
+}
+
+const isMarkedForm = (el: Element): boolean =>
+  el instanceof HTMLFormElement && Element.prototype.hasAttribute.call(el, "data-lvt-redact");
+
+/** The mark on the form counts for this field, and it has none of its own. */
+const isOfMarkedForm = (el: Element): boolean => !el.hasAttribute("data-lvt-redact") && isRedacted(el);
+
+/** With the mark only on the form, the browser does not store these: a choice, a value of the server and a password. */
+const NOT_KEPT = new Set(["checkbox", "radio", "hidden", "password", "file", "select-multiple"]);
+
+/** Can the browser keep the value, and show it again after an update? */
+const isKept = (el: ValueElement): boolean => !isOfMarkedForm(el) || !NOT_KEPT.has(el.type);
+
 /** The redact field of a tagged element; an empty `data-lvt-redact` uses the `name`. */
 function redactField(el: Element): string | null {
   return el.getAttribute("data-lvt-redact") || el.getAttribute("name");
@@ -134,14 +160,13 @@ export function redactedKeys(doc: Document | null | undefined): Set<string> {
  */
 function collectRedactElements(root: Element): Element[] {
   const found = new Set<Element>();
-  if (root.hasAttribute("data-lvt-redact")) {
-    found.add(root);
-  }
-  root.querySelectorAll?.("[data-lvt-redact]").forEach((el) => found.add(el));
-  if (root instanceof HTMLFormElement) {
-    for (const el of Array.from(formElements(root))) {
-      if (el.hasAttribute("data-lvt-redact")) found.add(el);
-    }
+  if (isRedacted(root)) found.add(root);
+  queryAll(root, "[data-lvt-redact]").forEach((el) => found.add(el));
+  const forms = Array.from(found).filter(isMarkedForm) as HTMLFormElement[];
+  if (root instanceof HTMLFormElement && !forms.includes(root)) forms.push(root);
+  for (const form of forms) {
+    found.delete(form);
+    for (const el of Array.from(formElements(form))) if (isRedacted(el)) found.add(el);
   }
   return Array.from(found);
 }
@@ -189,8 +214,10 @@ function applyOutgoingRedaction(
 
   for (const el of candidates) {
     if (!hasValue(el) || (!redactField(el) && !own.has(el))) continue;
+    // A field without a name is not in the data of its form.
+    if (isOfMarkedForm(el) && !redactField(el) && el !== scoped) continue;
     const { field, name, keys } = redactTarget(el);
-    let persisted = false;
+    let persisted = !isKept(el);
     for (const key of keys) {
       const state = keyState(key, field);
       if (state === "redacted") continue;
@@ -335,6 +362,7 @@ export function hydrateRedactedTokens(root: Element, opts?: RedactOptions): void
     const v = read(field);
     if (v === null) continue;
     if (hasValue(el)) {
+      if (!isKept(el)) continue;
       // For file inputs, el.value is the fake C:\fakepath string, not file
       // contents — redacting file fields is out of scope for this helper.
       el.value = v;

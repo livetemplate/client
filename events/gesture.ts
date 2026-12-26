@@ -6,20 +6,39 @@ export interface Gesture {
   /** Its action went out or waits, or the user answered No. */
   done: boolean;
   key?: Key;
+  /** The elements whose action for `keydown` ran. Their keyup is an act of its own, for example for push-to-talk. */
+  pressed?: Set<Element>;
+  /** The click was on a submit button with an action of its own. The submit is then only for the browser. */
+  forBrowser?: ForBrowser;
+}
+
+export interface ForBrowser {
+  /** The element with the action. */
+  element: Element;
+  /** Runs the action. Without it, the throttle dropped the click. */
+  run?(): void;
 }
 
 /** A key that went down. The browser makes clicks and submits from Enter and Space. */
 interface Key {
   name: string;
+  /** The browser clicks here for Enter. An action for `keydown` can move the focus first. */
   target: Element | null;
   /** The user holds it. */
   repeat: boolean;
-  /** It is a part of a character, for example in Japanese. */
+  /** The keyboard took it for a character, for example in Japanese. */
   composing: boolean;
 }
 
 /** Two keys can be down at the same time. While the user composes, the name can differ between down and up. */
 const idOf = ({ code, key }: KeyboardEvent): string => code || key;
+
+/**
+ * Did the keyboard take this key for a character? `isComposing` does not say it: on Android, each
+ * word is a composition while the user types it, and the Enter after it is a real one. The
+ * browser also sends the form for such an Enter.
+ */
+export const isOfKeyboard = (e: KeyboardEvent): boolean => e.keyCode === 229;
 
 /** Did the browser make this click from the key? A script can also click, and its click is not from the browser. */
 export function isClickOfKey(click: Pick<MouseEvent, "isTrusted" | "detail" | "target">, key: Key): boolean {
@@ -52,6 +71,8 @@ export class Gestures {
   private readonly down = new Map<string, Gesture & { key: Key }>();
   /** The last one of them, until the browser made its click or submit. */
   private byKey?: Gesture & { key: Key };
+  /** The page cancelled the submit. It can check something, and then send the form with this button itself. */
+  private readonly cancelled = new WeakMap<Element, ForBrowser>();
   /** The last click, until its task ends. */
   private click?: { gesture: Gesture; path: Element[] };
 
@@ -60,12 +81,19 @@ export class Gestures {
     const on = (type: string, listener: (e: Event) => void) =>
       window.addEventListener(type, listener, { capture: true, signal });
     on("keydown", (e) => this.keyGoesDown(e as KeyboardEvent));
+    // It goes to the element that has the focus after keydown, and the browser clicks for Enter after it.
+    on("keypress", (e) => {
+      if (this.byKey) this.byKey.key.target = elementPath(e)[0] ?? null;
+    });
     on("keyup", (e) => this.keyGoesUp(e as KeyboardEvent));
     on("pointerdown", () => (this.byKey = undefined));
     on("blur", (e) => {
       if (e.target !== window) return;
       this.byKey = undefined;
-      this.down.clear(); // the keyup goes to a different window
+      // The keyup can go to a different window. If it comes here, it still ends its keydown.
+      for (const [id, { key, pressed }] of this.down) {
+        this.down.set(id, { done: false, key: { ...key, composing: false }, pressed });
+      }
     });
   }
 
@@ -90,6 +118,10 @@ export class Gestures {
     this.click = undefined;
   }
 
+  submitIsCancelled({ submitter }: SubmitEvent, forBrowser: ForBrowser): void {
+    if (submitter) this.cancelled.set(submitter, forBrowser);
+  }
+
   /** Does Enter in this field send its form now? The browser first sends `change`, if the text is new. */
   isSending(field: Element): boolean {
     const key = this.byKey?.key;
@@ -97,9 +129,8 @@ export class Gestures {
   }
 
   private keyGoesDown(e: KeyboardEvent): void {
-    // Safari can end the composition before the key, and then only 229 is left of it.
-    const composing = e.isComposing || e.keyCode === 229;
-    this.byKey = { done: false, key: { name: e.key, target: elementPath(e)[0] ?? null, repeat: e.repeat, composing } };
+    const key = { name: e.key, target: elementPath(e)[0] ?? null, repeat: e.repeat, composing: isOfKeyboard(e) };
+    this.byKey = { done: false, key, pressed: e.repeat ? this.down.get(idOf(e))?.pressed : undefined };
     this.down.set(idOf(e), this.byKey);
   }
 
@@ -129,13 +160,17 @@ export class Gestures {
   /** The browser makes one submit from a click or a key. The next one comes from a script. */
   private ofSubmit({ submitter, target }: SubmitEvent): Gesture {
     const { byKey, click } = this;
+    const forBrowser = submitter ? this.cancelled.get(submitter) : undefined;
+    if (submitter) this.cancelled.delete(submitter);
     if (submitter && click?.path.includes(submitter)) {
       this.click = undefined;
       return click.gesture;
     }
     // An element around the form can stop the click, so that only the submit comes.
-    if (!byKey || !(submitter ? clicks(byKey.key, submitter) : sendsWithoutClick(byKey.key, target))) return { done: false };
-    this.byKey = undefined;
-    return byKey;
+    if (byKey && (submitter ? clicks(byKey.key, submitter) : sendsWithoutClick(byKey.key, target))) {
+      this.byKey = undefined;
+      return byKey;
+    }
+    return { done: !!forBrowser, forBrowser };
   }
 }

@@ -1,5 +1,5 @@
 import { attachEvents, type Act } from "../events/attach";
-import { choose, click, leave, press, type } from "./helpers/user";
+import { choose, click, composing, leave, press, type } from "./helpers/user";
 
 const RUNS = Number(process.env.EVENTS_RUNS ?? 1000);
 
@@ -28,6 +28,8 @@ const html = `
     <input name="title" lvt-on:change="rename" lvt-on:keydown="look">
     <textarea name="body" lvt-on:input="draft" lvt-mod:debounce="150"></textarea>
   </form>
+  <form lvt-form:no-intercept><button id="out" lvt-on:click="bye">o</button></form>
+  <b id="talk" tabindex="0" lvt-on:keydown="start" lvt-on:keyup="stop" lvt-key=" ">t</b>
   <input name="note">
   <input name="size" lvt-on:input="size" lvt-mod:throttle="100">
   <input name="tag" lvt-on:input="tag" lvt-on:keydown="add" lvt-key="Enter">`;
@@ -84,6 +86,12 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
   };
   document.body.innerHTML = `<main>${html}</main>`;
   const end = new AbortController();
+  let posts = 0; // the forms that the browser gets
+  const browser = (e: Event) => {
+    if (!e.defaultPrevented) posts++;
+    e.preventDefault(); // jsdom cannot load a page
+  };
+  window.addEventListener("submit", browser, { signal: end.signal });
   attachEvents($("main"), { send: receive, hasChange: () => true, signal: end.signal });
 
   for (let seed = 0; seed < RUNS; seed++) {
@@ -104,8 +112,11 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
       () => save(() => click($("#save"))),
       () => (click($("#preview")), ["preview"]),
       () => (press($("#preview"), " "), ["preview"]),
+      () => (click($("#out")), ["bye"]),
+      () => (press($("#out"), "Enter"), ["bye"]),
+      () => (press($("#talk"), " ", { times: 2 }), ["start", "start", "stop"]),
       () => save(() => press(field("title"), "Enter", { times: 1 + pick(3) })),
-      () => (press(field("title"), "Enter", { isComposing: true }), []),
+      () => (press(field("title"), "Enter", composing), []),
       () => (press(field("tag"), "Enter"), ["add"]),
       () => (press(field(FIELDS[pick(FIELDS.length)]), "Escape"), ["close"]),
       () => (press(field(FIELDS[pick(FIELDS.length)]), "a"), []),
@@ -123,12 +134,14 @@ it(`${RUNS} sequences: one act has one action, and no text goes away or into a d
     const log: string[] = [];
     for (let i = 0; i < 9; i++) {
       got = [];
+      posts = 0;
       const step = pick(2) ? typeText : steps[pick(steps.length)];
       // Saves and the action that listens to all keys come beside the action of the act.
       const expected = step();
       const own = got.filter((act) => !act.automatic && act.action !== "rename" && act.action !== "look").map((act) => act.action);
       log.push(step.toString().slice(6, 60) + ": " + got.map((act) => JSON.stringify([act.action, act.data])));
       if (`${own}` !== `${expected}`) throw new Error(`Sequence ${seed}: ${own} and not ${expected}\n${log.join("\n")}`);
+      if (posts !== (expected[0] === "bye" ? 1 : 0)) throw new Error(`Sequence ${seed}: the browser got ${posts} forms\n${log.join("\n")}`);
     }
     leave();
     wait(1000);
