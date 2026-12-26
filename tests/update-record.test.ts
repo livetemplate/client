@@ -104,21 +104,6 @@ describe("updateDOM returns the rules that decided", () => {
     expect(said(rules)).toBe(want);
   });
 
-  it("the page is behind, because the focus is in a field with suggestions", () => {
-    const first = { s: [`<input list="l"><datalist id="l"><option>x</option></datalist><ul>`, "</ul>"], 0: listOf("a", "b") };
-    client.updateDOM(wrapper, first);
-    const input = wrapper.querySelector("input")!;
-    Object.defineProperty(input, "list", { value: wrapper.querySelector("datalist") }); // jsdom has no list
-    (globalThis as any).HTMLDataListElement ??= input.list!.constructor;
-    input.focus();
-    expect(said(client.updateDOM(wrapper, change("a")))).toBe("y8@0 z2@Page");
-    expect(said(client.updateDOM(wrapper, {}))).toBe("z2@Page"); // it still waits
-    expect(said(client.updateDOM(wrapper, change("b")))).toBe("y2@0 z2@Page");
-    input.blur();
-    expect(said(client.updateDOM(wrapper, {}))).toBe("z3@Page");
-    expect(wrapper.querySelectorAll("li")[1].textContent).toBe("new");
-  });
-
   it("an element that lost its place makes a second comparison", () => {
     const first = {
       s: ["<div>", "</div><div>", "</div>"],

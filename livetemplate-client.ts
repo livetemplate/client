@@ -50,7 +50,6 @@ import { ChangeAutoWirer } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
-import { UserFields } from "./dom/field-rule";
 import { UserState, type Cause } from "./dom/user-state";
 import { originOf, type Origin as SentFrom } from "./state/origins";
 import { PageHooks } from "./state/page-hooks";
@@ -144,12 +143,6 @@ function hasStatics(node: any): boolean {
   return Array.isArray(node.s) || Object.values(node).some(hasStatics);
 }
 
-/** Whether the user can see the list of suggestions of a field now. */
-function showsSuggestions(): boolean {
-  const { activeElement } = document;
-  return activeElement instanceof HTMLInputElement && activeElement.list instanceof HTMLDataListElement;
-}
-
 /** The fields of a form that goes as multipart. A name with more than one value has a list. */
 function fieldsOf(form: FormData): Record<string, unknown> {
   const fields = new Map<string, unknown[]>();
@@ -203,7 +196,6 @@ export class LiveTemplateClient {
     },
     unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
   });
-  private readonly fields = new UserFields(this.user);
   /** The next first tree is of a new connection. */
   private awaitsFirstTree = false;
   /** The replies that ended while the page did not show them. The next full page can have their values. */
@@ -445,7 +437,7 @@ export class LiveTemplateClient {
       renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
       renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
       onNodeAdded: (row) => {
-        this.fields.added(row);
+        this.user.added(row);
         this.changes?.add(row);
       },
     });
@@ -2289,8 +2281,8 @@ export class LiveTemplateClient {
         this.stage = "render";
         record?.merged(tree);
       },
-      // An in-place update touches only the rows it names, so it can't show
-      // what an earlier, deferred update changed.
+      // An in-place update touches only the rows it names, so it can't repair
+      // what an earlier, failed update left.
       canApplyTargeted: (range, path, alone, listsWith) =>
         domBehindState
           ? { ok: false, rule: "y2" }
@@ -2301,20 +2293,10 @@ export class LiveTemplateClient {
     // The action still completed, so updateDOM uses its reply. Without it, an action
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
-    if (!result.changed && !hasStatics(update) && !domBehindState && !this.isPageBehind()) {
+    if (!result.changed && !hasStatics(update) && !domBehindState && !this.memory.isBehind()) {
       decide(rules, "z1");
       return false;
     }
-    // Each change on the page closes the list of suggestions of a field, and no script
-    // can ask if the list is open. So the update waits until the next one after the
-    // user left the field.
-    if (showsSuggestions()) {
-      this.treeRenderer.keep(result.tree);
-      this.domBehindState = true;
-      decide(rules, "z2");
-      return false;
-    }
-
     try {
       this.show(element, result, rules);
     } finally {
@@ -2326,10 +2308,6 @@ export class LiveTemplateClient {
     this.shown = { element, tree: result.tree };
     this.domBehindState = false;
     return true;
-  }
-
-  private isPageBehind(): boolean {
-    return this.memory.isBehind((el) => this.fields.keeps(el) !== undefined);
   }
 
   /** Render and Patch. */
@@ -2347,7 +2325,7 @@ export class LiveTemplateClient {
     this.nodeKeys.update(rowIdsOf(tree));
     this.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
-    const hooks = new PageHooks(this.fields, this.changes);
+    const hooks = new PageHooks(this.user, this.changes);
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
     try {
       if (!onlyRows) {

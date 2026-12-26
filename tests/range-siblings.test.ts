@@ -702,20 +702,6 @@ describe("rows that need care", () => {
     expect(page.hits()).toBe(1);
     expect(row(page, "b").namespaceURI).toBe("http://www.w3.org/2000/svg");
   });
-
-  it("shows an update that was deferred while a datalist input had focus", () => {
-    const page = open({
-      s: ['<input list="l"><datalist id="l"><option value="q"></datalist><ul>', "</ul>"],
-      "0": range("a", "b"),
-    });
-    const input = page.wrapper.querySelector("input")!;
-    input.focus();
-    expect(() => page.update({ "0": [["u", "a", { "1": "new" }]] })).toThrow();
-    input.blur();
-    page.update({ "0": append("c") });
-    page.update({ "0": append("d") });
-    expect(page.hits()).toBe(1);
-  });
 });
 
 describe("the whitespace between rows", () => {

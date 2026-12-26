@@ -455,100 +455,19 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(cbAfter.indeterminate).toBe(true);
   });
 
-  it("preserves datalist when its connected input is focused", () => {
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts" data-key="inp">` +
-         `<datalist id="opts"><option value="alpha"><option value="bravo"></datalist>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const input = wrapper.querySelector('input[list="opts"]') as HTMLInputElement;
+  it("changes the suggestions of the field with the focus, and what is beside it", () => {
+    const page = (time: string, options: string) => ({
+      s: [`<p>${time}</p><input list="opts"><datalist id="opts">${options}</datalist>`],
+    });
+    client.updateDOM(wrapper, page("12:00", `<option value="a">`));
+    const input = wrapper.querySelector("input")!;
     input.focus();
+    input.value = "typed";
+    client.updateDOM(wrapper, page("12:01", `<option value="a"><option value="b">`));
+    expect(wrapper.querySelectorAll("option")).toHaveLength(2);
+    expect(wrapper.querySelector("p")!.textContent).toBe("12:01");
     expect(document.activeElement).toBe(input);
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts" data-key="inp">` +
-         `<datalist id="opts"><option value="alpha"><option value="bravo"><option value="charlie"></datalist>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const datalist = wrapper.querySelector('#opts') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(2);
-
-    input.blur();
-    client.updateDOM(wrapper, updateTree);
-
-    const datalistAfter = wrapper.querySelector('#opts') as HTMLDataListElement;
-    expect(datalistAfter.querySelectorAll('option').length).toBe(3);
-  });
-
-  it("updates datalist when its connected input is not focused", () => {
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts2" data-key="inp2">` +
-         `<datalist id="opts2"><option value="one"><option value="two"></datalist>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts2" data-key="inp2">` +
-         `<datalist id="opts2"><option value="one"><option value="two"><option value="three"></datalist>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const datalist = wrapper.querySelector('#opts2') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(3);
-  });
-
-  it("defers entire morphdom pass when datalist input is focused", () => {
-    const initialTree = {
-      s: [`<div>`, `</div>`],
-      0: `<span data-key="ts">12:00:00</span>` +
-         `<dialog id="dlg" data-key="dlg">` +
-           `<form data-key="frm">` +
-             `<input type="text" list="dl-opts" data-key="dl-inp">` +
-             `<datalist id="dl-opts"><option value="foo"><option value="bar"></datalist>` +
-           `</form>` +
-         `</dialog>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const input = wrapper.querySelector('input[list="dl-opts"]') as HTMLInputElement;
-    input.focus();
-    expect(document.activeElement).toBe(input);
-
-    const updateTree = {
-      s: [`<div>`, `</div>`],
-      0: `<span data-key="ts">12:00:02</span>` +
-         `<dialog id="dlg" data-key="dlg">` +
-           `<form data-key="frm">` +
-             `<input type="text" list="dl-opts" data-key="dl-inp">` +
-             `<datalist id="dl-opts"><option value="foo"><option value="bar"><option value="baz"></datalist>` +
-           `</form>` +
-         `</dialog>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    // Full-pass deferral: NOTHING updates while datalist input is focused —
-    // any DOM mutation (even to siblings) dismisses the native dropdown.
-    const datalist = wrapper.querySelector('#dl-opts') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(2);
-
-    const ts = wrapper.querySelector('[data-key="ts"]') as HTMLElement;
-    expect(ts.textContent).toBe("12:00:00");
-
-    // After blur, the next update applies all pending changes.
-    input.blur();
-    client.updateDOM(wrapper, updateTree);
-
-    const datalistAfter = wrapper.querySelector('#dl-opts') as HTMLDataListElement;
-    expect(datalistAfter.querySelectorAll('option').length).toBe(3);
-
-    const tsAfter = wrapper.querySelector('[data-key="ts"]') as HTMLElement;
-    expect(tsAfter.textContent).toBe("12:00:02");
+    expect(input.value).toBe("typed");
   });
 
   it("updates children of open dialog while preserving open state", () => {

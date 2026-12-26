@@ -197,21 +197,6 @@ it("compares the page again with all of the HTML when the browser dropped a mark
   expect(find("input")).toBe(input);
 });
 
-it("a change waits for the field with suggestions, and Render then starts from what the page shows", () => {
-  const fields = `<input list="l"><datalist id="l"></datalist>`;
-  client.updateDOM(wrapper, { s: [fields, "", "<input class=q>"], 0: "", 1: html("<i>1</i>") });
-  const [first, q] = Array.from(wrapper.querySelectorAll("input"));
-  Object.defineProperty(first, "list", { value: find("datalist") }); // jsdom has no list
-  first.focus();
-  expect(ruleOf(client.updateDOM(wrapper, { 0: html("<b>new</b>") }))).toBe("z2");
-  first.blur();
-  const render = jest.spyOn(rendering, "render");
-  client.updateDOM(wrapper, { 1: html("<u>2</u>") });
-  expect(render.mock.calls[0][1]).toMatchObject({ 0: "", 1: html("<i>1</i>") });
-  expect(wrapper.innerHTML).toContain("<b>new</b><u>2</u>");
-  expect(Array.from(wrapper.querySelectorAll("input"))).toEqual([first, q]);
-});
-
 it("tells a listener of a guard all rows of the server", () => {
   const rows = ["a", "b", "c"].map((k) => ({ 0: k, 1: k }));
   const list = { s: [`<li data-key="`, `">`, "</li>"], d: rows, m: { idKey: "0" } };

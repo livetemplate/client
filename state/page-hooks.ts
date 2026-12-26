@@ -1,12 +1,11 @@
 import { preserveOneShotGuards, reapplyClientOwnedState, recordedIn } from "../dom/client-owned-state";
-import type { UserFields } from "../dom/field-rule";
+import type { UserState } from "../dom/user-state";
 import {
   attributesOf,
   dispatch,
   getAttribute,
   hasAttribute,
   hasAttributeNS,
-  isEqual,
   matches,
   nameOf,
   setAttributeNode,
@@ -22,7 +21,7 @@ export class PageHooks implements PatchHooks {
   private readonly answers = new Map<Element, boolean>();
 
   constructor(
-    readonly fields: UserFields,
+    readonly fields: UserState,
     private readonly changes: Changes | undefined
   ) {}
 
@@ -32,9 +31,7 @@ export class PageHooks implements PatchHooks {
   }
 
   guard(live: Element, to: () => Element): boolean {
-    if (hasAttribute(live, "lvt-guard") && !this.ask(live, to)) return keepElement(live, "guard");
-    const because = this.fields.keeps(live);
-    return !because || isEqual(live, to()) || keepElement(live, because);
+    return !hasAttribute(live, "lvt-guard") || this.ask(live, to) || keepElement(live, "guard");
   }
 
   /**

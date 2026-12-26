@@ -19,12 +19,9 @@ export class PageMemory {
 
   constructor(readonly keys: NodeKeys) {}
 
-  /**
-   * True if an element did not take its last update, so an equal tree must run Patch too.
-   * `waits`: the reason still holds, so Patch would leave the element as it is again.
-   */
-  isBehind(waits: (el: Element) => boolean = () => false): boolean {
-    return [...this.broken].some(isInPage) || [...this.refused].some((el) => isInPage(el) && !waits(el));
+  /** True if an element did not take its last update, so an equal tree must run Patch too. */
+  isBehind(): boolean {
+    return [...this.broken, ...this.refused].some(isInPage);
   }
 
   /**

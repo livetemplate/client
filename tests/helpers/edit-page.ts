@@ -46,10 +46,10 @@ export class ClientPage implements EditPage {
     document.body.replaceChildren(this.wrapper);
     this.client = new LiveTemplateClient({ logLevel: "silent" } as any);
     this.client.heartbeatMs = 0;
-    const { update } = this.client.fields;
-    this.client.fields.update = (live: Element, to: Element, write: () => void) => {
+    const { update } = this.client.user;
+    this.client.user.update = (live: Element, to: Element, write: () => void) => {
       if (this.fails && (live as HTMLInputElement).name === "day") throw new Error("on purpose");
-      return update.call(this.client.fields, live, to, write);
+      return update.call(this.client.user, live, to, write);
     };
   }
 
