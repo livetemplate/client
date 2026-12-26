@@ -94,6 +94,8 @@ export interface UpdateResponse {
    * Its data can still be older, see OpenActions.answer. An older core sends none.
    */
   order?: number;
+  /** The name and the id of the page, only in the first message. See PageToken. */
+  page?: string;
 }
 
 import type { Logger, LogLevel } from "./utils/logger";

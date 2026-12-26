@@ -195,6 +195,13 @@ describe("OpenActions", () => {
     expect(actions.answer(send("request"), undefined, 2)!.late).toBe(false);
   });
 
+  it("is never late if the answer to a request comes over the socket", () => {
+    const [form, upload] = [send("request"), actions.next()];
+    actions.sent({ n: upload, over: "request", data: {}, upload: true });
+    actions.answer(upload, undefined, 9);
+    expect(actions.answer(form, undefined, undefined, true)!.late).toBe(false);
+  });
+
   it("forgets an action of the queue, and only of the queue", () => {
     const [queued, onSocket] = [send("queue"), send("socket")];
     actions.socketClosed();

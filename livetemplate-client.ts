@@ -57,6 +57,7 @@ import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
+import { PAGE_ATTRIBUTE, PageToken } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -221,6 +222,7 @@ export class LiveTemplateClient {
   private readonly logger: Logger;
 
   // Transport properties
+  private readonly pageToken = new PageToken();
   private webSocketManager: WebSocketManager;
   public ws: WebSocket | null = null;
   private wrapperElement: Element | null = null;
@@ -272,6 +274,8 @@ export class LiveTemplateClient {
   private passed: Passed | undefined;
 
   private readonly actions = new OpenActions((end) => this.actionEnded(end));
+  /** The uploads whose answer can come over the socket. Each gets it, or nothing if it is lost. */
+  private readonly uploadEnds = new Map<number, (meta?: ResponseMetadata) => void>();
 
   /** The answers over HTTP that the page shows and that a full page can lack, while a late one can come. */
   private shownAnswers: Reply[] = [];
@@ -574,6 +578,7 @@ export class LiveTemplateClient {
 
     this.webSocketManager = new WebSocketManager({
       options: this.options,
+      pageToken: this.pageToken,
       logger: this.logger.child("Transport"),
       onConnected: () => {
         this.ws = this.webSocketManager.getSocket();
@@ -790,6 +795,7 @@ export class LiveTemplateClient {
       // fired before server content existed in the DOM.
       openFromHash();
     }
+    if (update.page) this.pageToken.opened(update.page);
     const element = this.wrapperElement;
     if (!element) return;
     const reply = this.replyIn(message, from);
@@ -863,7 +869,7 @@ export class LiveTemplateClient {
   private replyIn(message: PageMessage, from: Origin): Reply {
     const { meta, answers, reset } = message.update;
     const { actions, formLifecycleManager: forms } = this;
-    const found = meta && actions.answer(answers, meta.action, message.update.order);
+    const found = meta && actions.answer(answers, meta.action, message.update.order, from.overSocket);
     let submission = found ? (found.action.submission ?? 0) : forms.named(meta?.action);
     // An older core refuses an action without its name, as it refuses a ping.
     if (meta && !meta.success && !meta.action && answers === undefined && !actions.hasNumbers) {
@@ -887,6 +893,7 @@ export class LiveTemplateClient {
     for (const { meta, answers, submission, used } of replies) {
       if (!meta || used) continue;
       if (answers !== undefined) {
+        this.uploadEnds.get(answers)?.(meta);
         this.actions.end(answers, meta.success ? "accepted" : "refused");
         if (!submission) this.formLifecycleManager.releaseUnsent();
       }
@@ -895,7 +902,8 @@ export class LiveTemplateClient {
   }
 
   /** Hears of the end of each action, one time, the oldest first. */
-  private actionEnded({ result, over, submission }: ActionEnd): void {
+  private actionEnded({ n, result, over, submission }: ActionEnd): void {
+    this.uploadEnds.get(n)?.(); // after its answer, this does nothing
     if (result === "lost" && over === "socket") this.formLifecycleManager.release(submission);
   }
 
@@ -932,7 +940,7 @@ export class LiveTemplateClient {
     const request = ++this.fullPageRequest;
     const { page } = this;
     let movedTo: string | undefined;
-    void fetchInitialState(this.getLiveUrl(), this.logger, (url) => (movedTo = url)).then((message) => {
+    void fetchInitialState(this.getLiveUrl(), this.logger, this.pageToken, (url) => (movedTo = url)).then((message) => {
       // Another answer or a new connection brought the page, or a later request asks for it.
       if (!this.repair.waits || request !== this.fullPageRequest || page !== this.page) return;
       if (movedTo) {
@@ -995,6 +1003,7 @@ export class LiveTemplateClient {
     }
 
     this.pageTags ??= new PageTags(this.wrapperElement);
+    this.pageToken.connectTo(this.wrapperElement.getAttribute(PAGE_ATTRIBUTE));
     this.webSocketManager.disconnect();
 
     // Arm everything that sends before the handshake, not after it: on a
@@ -1161,6 +1170,7 @@ export class LiveTemplateClient {
     this.formLifecycleManager.reset();
     this.repair.reset();
     this.actions.reset();
+    this.uploadEnds.forEach((end) => end());
     this.resetSessionState();
   }
 
@@ -1711,10 +1721,14 @@ export class LiveTemplateClient {
     headers: Record<string, string> = {}
   ): Promise<void> {
     const { n } = sent;
-    const { page } = this;
+    const { page, ws } = this;
     try {
-      const response = await this.post("HTTP request", body(), headers);
+      const response = await this.post("HTTP request", body(), headers, { n });
       if (page !== this.page) return;
+      if (response.status === 204) {
+        this.actions.answerOnSocket(n, ws !== null && ws === this.ws);
+        return;
+      }
       const leave = () => {
         this.actions.end(n, "lost"); // the page stays if the address is a download
         this.formLifecycleManager.release(sent.submission);
@@ -1753,17 +1767,22 @@ export class LiveTemplateClient {
     return message;
   }
 
-  /** Posts to the page. It throws when the server refuses, with the reason. */
+  /**
+   * Posts to the page. It throws when the server refuses, with the reason. For the action n,
+   * the answer is the status 204 if its update goes over the open socket.
+   */
   private async post(
     what: string,
     body: BodyInit,
     headers: Record<string, string>,
-    signal?: AbortSignal
+    { n, signal }: { n?: number; signal?: AbortSignal } = {}
   ): Promise<Response> {
-    const response = await fetch(this.getLiveUrl(), {
+    const url = this.getLiveUrl();
+    const isOpen = !this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN;
+    const response = await fetch(url, {
       method: "POST",
       credentials: "include", // Include cookies for session
-      headers: { ...headers, Accept: "application/json" },
+      headers: { ...headers, ...this.pageToken.headers(url, isOpen ? n : undefined), Accept: "application/json" },
       body,
       signal,
     });
@@ -1843,7 +1862,7 @@ export class LiveTemplateClient {
   ): Promise<UploadStartResponse> {
     const headers = { "Content-Type": "application/json", "X-Lvt-Upload": "start" };
     const { page } = this;
-    const response = await this.post("upload_start handshake", JSON.stringify(message), headers, signal);
+    const response = await this.post("upload_start handshake", JSON.stringify(message), headers, { signal });
     this.follow(response, page);
     const answer = decode(await response.text());
     if (answer.kind === "upload" && answer.step === "start") return answer.reply;
@@ -1880,12 +1899,21 @@ export class LiveTemplateClient {
     signal?: AbortSignal
   ): Promise<void> {
     const n = this.actions.next();
-    const { page } = this;
+    const { page, ws } = this;
     this.startWaiting("request", { n, automatic: true, upload: true });
     let meta: ResponseMetadata | undefined;
+    const overSocket = new Promise<ResponseMetadata | undefined>((resolve) => this.uploadEnds.set(n, resolve));
     try {
-      const response = await this.post(what, body, headers, signal);
+      const response = await this.post(what, body, headers, { n, signal });
       this.follow(response, page);
+      if (response.status === 204) {
+        this.actions.answerOnSocket(n, ws !== null && ws === this.ws);
+        const meta = await overSocket;
+        if (page !== this.page) return;
+        if (!meta) throw new Error("The connection closed before the answer to the upload");
+        if (!meta.success) throw new Error(refusalOf(meta));
+        return;
+      }
       const text = await response.text();
       if (page !== this.page) return;
       const answer = this.actOnAnswer(text, n);
@@ -1894,6 +1922,8 @@ export class LiveTemplateClient {
     } catch (error) {
       this.actions.end(n, "lost");
       throw error;
+    } finally {
+      this.uploadEnds.delete(n);
     }
     if (meta?.success === false) throw new Error(refusalOf(meta));
   }
@@ -2037,6 +2067,7 @@ export class LiveTemplateClient {
 
       this.disconnect();
       this.wrapperElement.setAttribute("data-lvt-id", newId);
+      this.goToPage(newWrapper.getAttribute(PAGE_ATTRIBUTE));
       this.wrapperElement.replaceChildren(
         ...Array.from(newWrapper.childNodes).map((n) => n.cloneNode(true))
       );
@@ -2128,6 +2159,7 @@ export class LiveTemplateClient {
     this.linkInterceptor.teardownForWrapper(oldId);
     this.eventDelegator.teardownForWrapper(oldId);
     this.disconnect();
+    this.goToPage(null);
     const body = doc.querySelector("body");
     if (body) {
       this.wrapperElement.replaceChildren(
@@ -2136,6 +2168,13 @@ export class LiveTemplateClient {
     }
     this.eventDelegator.setupEventDelegation();
     this.linkInterceptor.setup(this.wrapperElement);
+  }
+
+  /** The wrapper now has a different page. An older core gives it no name. */
+  private goToPage(name: string | null): void {
+    if (name === null) this.wrapperElement?.removeAttribute(PAGE_ATTRIBUTE);
+    else this.wrapperElement?.setAttribute(PAGE_ATTRIBUTE, name);
+    this.pageToken.newPage(name);
   }
 
   /**

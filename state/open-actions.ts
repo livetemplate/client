@@ -118,13 +118,16 @@ export class OpenActions {
    * it before the later action changed them. For the end of an upload, the order of core
    * decides. An older core gives none, and then the answer that arrives last wins. The full
    * page would hide the results of the form and of its file.
+   *
+   * The answer to a request can also come over the socket. It is then in the sequence of the
+   * other messages, and never late.
    */
-  answer(n: number | undefined, name: string | undefined, order?: number): Readonly<Entry> | undefined {
+  answer(n: number | undefined, name: string | undefined, order?: number, overSocket = false): Readonly<Entry> | undefined {
     const entry = n === undefined ? this.oldest(name) : this.open.get(n);
     if (!entry) return undefined;
     if (n !== undefined && entry.action.over === "socket") this.numbered = true;
     entry.answered = true;
-    if (entry.action.over === "request") {
+    if (entry.action.over === "request" && !overSocket) {
       let isLater = false;
       for (const other of this.open.values()) {
         if (other === entry) isLater = true;
@@ -150,6 +153,17 @@ export class OpenActions {
 
   end(n: number, result: ActionResult): void {
     this.close(this.ending(n, result));
+  }
+
+  /**
+   * The server did the action of a request, and its answer comes over the socket. Core puts
+   * it there before it ends the request. So a reply to an action that starts after now comes
+   * later, and the action takes its place at the end of the sequence.
+   */
+  answerOnSocket(n: number, isOpen: boolean): void {
+    if (!this.waits(n)) return;
+    this.sent({ ...this.get(n)!, over: "socket" });
+    if (!isOpen) this.end(n, "lost");
   }
 
   /** The answers to the actions of this socket do not come. The next one can be of an older core. */

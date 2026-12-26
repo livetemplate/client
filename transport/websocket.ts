@@ -1,9 +1,11 @@
 import type { LiveTemplateClientOptions } from "../types";
 import { decode, type Message } from "../state/decode";
 import type { Logger } from "../utils/logger";
+import { type PageToken, withoutToken } from "./page-token";
 
 export interface WebSocketTransportOptions {
-  url: string;
+  /** A function runs again for each connection, because the address can change. */
+  url: string | (() => string);
   autoReconnect?: boolean;
   reconnectDelay?: number;
   maxReconnectDelay?: number; // Maximum delay between reconnect attempts (default: 16000ms)
@@ -32,7 +34,7 @@ export class WebSocketTransport {
     this.manuallyClosed = false;
     this.clearReconnectTimer();
 
-    this.socket = new WebSocket(this.options.url);
+    this.socket = new WebSocket(typeof this.options.url === "string" ? this.options.url : this.options.url());
     const socket = this.socket;
 
     socket.onopen = () => {
@@ -128,6 +130,7 @@ export class WebSocketTransport {
 
 export interface WebSocketManagerConfig {
   options: LiveTemplateClientOptions;
+  pageToken?: PageToken;
   onConnected: () => void;
   onDisconnected: () => void;
   onMessage: (text: string) => void;
@@ -173,7 +176,7 @@ export class WebSocketManager {
       this.config.logger
     );
     if (!wsAvailable) {
-      const initialState = await fetchInitialState(liveUrl, this.config.logger);
+      const initialState = await fetchInitialState(liveUrl, this.config.logger, this.config.pageToken);
       return { usingWebSocket: false, initialState, reason: "unavailable" };
     }
 
@@ -218,7 +221,7 @@ export class WebSocketManager {
     }, 10000);
 
     this.transport = new WebSocketTransport({
-      url: this.getWebSocketUrl(),
+      url: () => this.getWebSocketUrl(),
       autoReconnect: this.config.options.autoReconnect,
       reconnectDelay: this.config.options.reconnectDelay,
       maxReconnectDelay: 16000, // 16 seconds maximum
@@ -281,7 +284,7 @@ export class WebSocketManager {
       // against a client that has already committed to HTTP mode.
       this.transport?.disconnect();
       this.transport = null;
-      const initialState = await fetchInitialState(liveUrl, this.config.logger);
+      const initialState = await fetchInitialState(liveUrl, this.config.logger, this.config.pageToken);
       return { usingWebSocket: false, initialState, reason: "failed" };
     }
   }
@@ -305,12 +308,9 @@ export class WebSocketManager {
 
   private getWebSocketUrl(): string {
     const liveUrl = this.liveUrlOverride || this.config.options.liveUrl || "/live";
-    const baseUrl = this.config.options.wsUrl;
-    if (baseUrl) {
-      return baseUrl;
-    }
     const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-    return `${wsScheme}//${window.location.host}${liveUrl}`;
+    const url = this.config.options.wsUrl || `${wsScheme}//${window.location.host}${liveUrl}`;
+    return this.config.pageToken?.addTo(url) ?? url;
   }
 
   private getLiveUrl(): string {
@@ -347,10 +347,11 @@ export async function checkWebSocketAvailability(
 export async function fetchInitialState(
   liveUrl: string,
   logger?: Logger,
+  pageToken?: PageToken,
   moved?: (url: string) => void
 ): Promise<Message | null> {
   try {
-    const response = await fetch(liveUrl, {
+    const response = await fetch(pageToken?.addTo(liveUrl) ?? liveUrl, {
       method: "GET",
       credentials: "include",
       headers: {
@@ -361,8 +362,9 @@ export async function fetchInitialState(
     if (!response.ok) {
       throw new Error(`Failed to fetch initial state: ${response.status}`);
     }
-    if (moved && response.redirected && new URL(liveUrl, location.href).href !== response.url) {
-      moved(response.url);
+    const url = response.redirected && withoutToken(response.url);
+    if (moved && url && new URL(liveUrl, location.href).href !== url) {
+      moved(url);
       return null;
     }
 

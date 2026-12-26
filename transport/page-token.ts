@@ -1,0 +1,54 @@
+const PARAM = "lvt-page";
+/** In each POST, so that core finds the page of an action. */
+const HEADER = "X-Lvt-Page";
+/** The number of the action. It says that the client has a WebSocket for the answer. */
+const NUMBER_HEADER = "X-Lvt-N";
+
+/** The handler writes the name of the page here, on the wrapper. */
+export const PAGE_ATTRIBUTE = "data-lvt-page";
+
+/**
+ * Says to core which page of which browser sends a request. The name comes with the HTML,
+ * and the first message brings `<name>.<id>`. The client gives back what it got last. An
+ * older core gives no name, and then the client sends nothing.
+ */
+export class PageToken {
+  private text = "";
+
+  /** The client connects to a page that is in the document. It keeps the id of the same page. */
+  connectTo(name: string | null): void {
+    if (this.text.split(".")[0] !== (name ?? "")) this.newPage(name);
+  }
+
+  /** Also for the same address: it is a new page, so its id is not known yet. */
+  newPage(name: string | null): void {
+    this.text = name ?? "";
+  }
+
+  /** Core gave the page an id. */
+  opened(token: string): void {
+    this.text = token;
+  }
+
+  /** The other parameters stay as they are. URLSearchParams would write some in a new form. */
+  addTo(address: string): string {
+    if (!this.text) return address;
+    const [url, ...hash] = address.split("#");
+    return [`${url}${url.includes("?") ? "&" : "?"}${PARAM}=${this.text}`, ...hash].join("#");
+  }
+
+  /**
+   * For a POST to `address`. A different origin gets none, because a new header needs its
+   * permission, and an older server there can refuse. `n` is for an action whose answer can
+   * come on the WebSocket.
+   */
+  headers(address: string, n?: number): Record<string, string> {
+    if (!this.text || new URL(address, location.href).origin !== location.origin) return {};
+    return { [HEADER]: this.text, ...(n !== undefined && { [NUMBER_HEADER]: String(n) }) };
+  }
+}
+
+/** An address as the app knows it. */
+export function withoutToken(address: string): string {
+  return address.replace(new RegExp(`([?&])${PARAM}=[^&#]*(&?)`), (_, before, after) => (after ? before : ""));
+}
