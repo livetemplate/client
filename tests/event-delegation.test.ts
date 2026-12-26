@@ -1779,7 +1779,7 @@ describe("EventDelegator", () => {
       it("starts the upload of an input outside it with form=", () => {
         const { context, submit } = submitWithFile("");
         submit();
-        expect((context.triggerPendingUploads as jest.Mock).mock.calls).toEqual([["doc"]]);
+        expect((context.triggerPendingUploads as jest.Mock).mock.calls.map(([name, input]) => [name, input.getAttribute("lvt-upload")])).toEqual([["doc", "doc"]]);
       });
 
       it("leaves out an input inside it that belongs to a different form", () => {

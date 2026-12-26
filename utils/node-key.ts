@@ -1,3 +1,5 @@
+import { parentOf } from "../dom/form-methods";
+
 /**
  * The attributes that can hold the key of a row, the best one first. Core has
  * the same list: testdata/key-attributes.json.
@@ -79,7 +81,7 @@ export class NodeKeys {
    * key from above would differ between the trees.
    */
   around(node: Node | null): string | undefined {
-    for (let n = node; n; n = n.parentNode) {
+    for (let n = node; n; n = parentOf(n)) {
       if (n.nodeType !== Node.ELEMENT_NODE) continue;
       const el = n as Element;
       if (el.hasAttribute("data-lvt-id")) return undefined;

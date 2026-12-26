@@ -144,6 +144,10 @@ export interface UploadEntry {
   // into the multipart POST, so the server can associate the streamed bytes with
   // a record inside OnUpload.
   sourceInput?: HTMLInputElement;
+  /** sourceInput showed the file when the upload began, so it must still do so when the bytes go. */
+  isShown?: boolean;
+  /** The connection closed while it waited for the submit, and core forgot it. */
+  isLost?: boolean;
 }
 
 export type UploadProgressCallback = (entry: UploadEntry) => void;

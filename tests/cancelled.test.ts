@@ -698,3 +698,11 @@ it("a torn down client listens no more", () => {
   expect(confirm).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each(["matches", "getRootNode", "parentElement", "closest"])("a click works in a form with a field named %s", (name) => {
+  page(`<form name="save"><input name="${name}"><p lvt-on:click="open">Open</p><a href="/other">Other</a><button name="save">Save</button></form>`);
+  click("p");
+  click("a");
+  click("[name=save]:not(form)");
+  expect(actions()).toEqual(["open", "save"]);
+});

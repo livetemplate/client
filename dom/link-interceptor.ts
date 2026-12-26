@@ -1,3 +1,4 @@
+import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
 import { isHashLinkTarget, activateHashTarget } from "./hash-link";
 
@@ -85,7 +86,7 @@ export class LinkInterceptor {
       const currentWrapper = this.context.getWrapperElement();
       if (!currentWrapper) return;
 
-      const target = elementPath(e, currentWrapper).find((el) => el.matches("a[href]")) as HTMLAnchorElement | undefined;
+      const target = elementPath(e, currentWrapper).find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
       if (!target) return;
 
       if (isCancelled(e)) return;

@@ -1,5 +1,6 @@
 import { DEFAULT_CHUNK_SIZE, UploadHandler } from "../upload/upload-handler";
 import type { UploadEntry, UploadStartResponse } from "../upload/types";
+import { choose } from "./helpers/choose-file";
 
 // Mock FileReader to simulate async file reading behavior.
 // The UploadHandler uses FileReader.readAsDataURL() to convert file chunks
@@ -1074,12 +1075,10 @@ describe("UploadHandler", () => {
     const accepted = { entry_id: "1", client_name: "a.txt", valid: true, auto_upload: true };
     const fail = () => Promise.reject(new Error("503"));
 
-    /** An input that shows the files. In jsdom a script cannot select them. */
     const inputWith = (...files: File[]) => {
       const input = document.createElement("input");
       input.type = "file";
-      Object.defineProperty(input, "files", { get: () => files });
-      Object.defineProperty(input, "value", { set: () => (files = []) });
+      choose(input, ...files);
       return input;
     };
     const start = async (input: HTMLInputElement, entry: object, options = {}) => {

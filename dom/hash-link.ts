@@ -10,6 +10,7 @@
  * hashchange events that could cause double-activation errors.
  */
 
+import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
 
 /** @internal */
@@ -68,7 +69,7 @@ const SHOW_COMMANDS = new Set(["show-modal", "show-popover"]);
 
 function handleClick(e: Event): void {
   const button = elementPath(e).find((el) =>
-    el.matches("button[command][commandfor]")
+    matches(el, "button[command][commandfor]")
   ) as HTMLButtonElement | undefined;
   if (!button || button.disabled || isCancelled(e)) return;
 

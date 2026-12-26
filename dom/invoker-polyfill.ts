@@ -7,12 +7,13 @@
  * Spec: https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/command
  */
 
+import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
 
 let removeClick: (() => void) | null = null;
 
 function handleClick(e: Event): void {
-  const button = elementPath(e).find((el) => el.matches("button[commandfor]")) as HTMLButtonElement | undefined;
+  const button = elementPath(e).find((el) => matches(el, "button[commandfor]")) as HTMLButtonElement | undefined;
   if (!button || button.disabled || isCancelled(e)) return;
 
   const targetId = button.getAttribute("commandfor");

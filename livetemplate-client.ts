@@ -8,7 +8,8 @@
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { keepChoice, unpickDefault } from "./utils/select-choice";
 import { NodeKeys } from "./utils/node-key";
-import { ControlKeys } from "./utils/control-key";
+import { rememberRows } from "./utils/chosen-files";
+import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
 import { decode, WIRE, type Message, type PageMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
@@ -145,6 +146,14 @@ interface Origin {
   submission?: number;
   /** An answer over HTTP comes again, after the full page of the socket. */
   again?: boolean;
+}
+
+const UPLOAD_REFUSED = "The server refused the upload";
+
+/** Why the app refused an upload. Its action is upload_<field>_complete. */
+function refusalOf({ errors, action }: ResponseMetadata): string {
+  const field = /^upload_(.*)_complete$/.exec(action ?? "")?.[1] ?? "";
+  return errors?.[field] ?? Object.values(errors ?? {})[0] ?? UPLOAD_REFUSED;
 }
 
 /**
@@ -484,8 +493,8 @@ export class LiveTemplateClient {
             originalButtonText
           ),
         getWebSocketReadyState: () => this.webSocketManager.getReadyState(),
-        triggerPendingUploads: (uploadName: string) =>
-          this.uploadHandler.triggerPendingUploads(uploadName),
+        triggerPendingUploads: (uploadName: string, input: HTMLInputElement) =>
+          this.uploadHandler.triggerPendingUploads(uploadName, input),
         hasTransport: () => this.transportChosen,
       },
       this.logger.child("EventDelegator")
@@ -542,6 +551,7 @@ export class LiveTemplateClient {
       },
       onDisconnected: () => {
         this.actions.socketClosed();
+        this.uploadHandler.connectionLost();
         this.ws = null;
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
@@ -1524,19 +1534,19 @@ export class LiveTemplateClient {
         return;
       }
       // Only a page has the reply for which a form waits.
-      if (!this.actOnAnswer(text, sent)) this.handleFailedRequest(action, sent);
+      if (this.actOnAnswer(text, sent).kind !== "page") this.handleFailedRequest(action, sent);
     } catch (error) {
       this.logger.error("Failed to send HTTP request:", error);
       this.handleFailedRequest(action, sent);
     }
   }
 
-  /** Acts on the answer to the request n. It returns false when the answer is no page. */
-  private actOnAnswer(text: string, { n, submission }: Sent): boolean {
+  /** Acts on the answer to the request n, and returns it. */
+  private actOnAnswer(text: string, { n, submission }: Sent): Message {
     const message = decode(text);
     if (message.kind === "page") message.update.answers = n;
     this.act(message, { submission });
-    return message.kind === "page";
+    return message;
   }
 
   /** Posts to the page. It throws when the server refuses, with the reason. */
@@ -1648,7 +1658,7 @@ export class LiveTemplateClient {
     await this.postUpload("upload_complete handshake", JSON.stringify(message), headers, signal);
   }
 
-  /** Posts a finished upload. Its answer is an update of the page. */
+  /** Posts a finished upload. Its answer is an update of the page, also if the app refused the file. */
   private async postUpload(
     what: string,
     body: BodyInit,
@@ -1657,13 +1667,17 @@ export class LiveTemplateClient {
   ): Promise<void> {
     const n = this.actions.next();
     this.actions.sent(n, "request");
+    let meta: ResponseMetadata | undefined;
     try {
       const response = await this.post(what, body, headers, signal);
-      if (!this.actOnAnswer(await response.text(), { n })) throw new Error("The server refused the upload");
+      const answer = this.actOnAnswer(await response.text(), { n });
+      if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
+      meta = answer.update.meta;
     } catch (error) {
       this.actions.end(n, "lost");
       throw error;
     }
+    if (meta?.success === false) throw new Error(refusalOf(meta));
   }
 
   /**
@@ -2204,8 +2218,8 @@ export class LiveTemplateClient {
     // The targeted row morphs below use these counts; keys are scoped by
     // the row's key, so a row's controls rarely share one. The main
     // morph counts again after them.
-    const controlKeys = new ControlKeys(this.nodeKeys);
-    controlKeys.read(element, tempWrapper);
+    let controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
+    const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
     const guardAnswers = new Map<Node, boolean>();
     const morphdomOptions: any = {
       childrenOnly: true, // Only update children, preserve the wrapper element itself
@@ -2214,10 +2228,10 @@ export class LiveTemplateClient {
         if (node.nodeType === 1) {
           const key = this.nodeKeys.of(node);
           if (key) return key;
-          return controlKeys.of(node);
+          const control = controlKey(node, this.nodeKeys);
+          if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
         }
       },
-      beforeMorph: (to: Element) => controlKeys.readRow(to), // for morphByKey
       onBeforeElUpdated: (fromEl: any, toEl: any) => {
         // lvt-guard: ask the page before replacing this element. A handler that holds
         // state the server has not seen yet (text typed into the element, say) cancels
@@ -2457,18 +2471,14 @@ export class LiveTemplateClient {
         // onto the live field, so give toEl the user's value. A changed value
         // attribute still takes the server's. For a
         // textarea, see onBeforeElChildrenUpdated.
-        if (fromEl instanceof HTMLInputElement && toEl instanceof HTMLInputElement) {
-          if (
-            !UNTYPED_INPUTS.has(fromEl.type) &&
-            !UNTYPED_INPUTS.has(toEl.type) &&
-            fromEl.getAttribute("value") === toEl.getAttribute("value")
-          ) {
-            toEl.value = fromEl.value;
-          } else if (controlKeys.keepsFile(fromEl, toEl)) {
-            // A script cannot give toEl the files, and with another value
-            // morphdom empties the live input. So toEl only shows the value.
-            Object.defineProperty(toEl, "value", { value: fromEl.value });
-          }
+        if (
+          fromEl instanceof HTMLInputElement &&
+          toEl instanceof HTMLInputElement &&
+          !UNTYPED_INPUTS.has(fromEl.type) &&
+          !UNTYPED_INPUTS.has(toEl.type) &&
+          fromEl.getAttribute("value") === toEl.getAttribute("value")
+        ) {
+          toEl.value = fromEl.value;
         }
 
         if (fromEl.isEqualNode(toEl)) return false;
@@ -2542,7 +2552,7 @@ export class LiveTemplateClient {
         );
       if (applied) {
         // The ops changed the live DOM and tempWrapper, so count again.
-        controlKeys.read(element, tempWrapper);
+        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
         morphAroundRows = applier.planMorph(
           element,
           tempWrapper,
@@ -2559,7 +2569,7 @@ export class LiveTemplateClient {
         }
         applier.endUpdate();
         fill(tempWrapper, this.treeRenderer.render(result.tree));
-        controlKeys.read(element, tempWrapper);
+        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
       }
     }
 
@@ -2596,7 +2606,7 @@ export class LiveTemplateClient {
           decide("z8");
         }
         fill(tempWrapper, this.treeRenderer.render(result.tree));
-        controlKeys.read(element, tempWrapper);
+        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
         morph = morphAll;
       }
       this.rangeDomApplier.pruneEmptied();
@@ -2605,6 +2615,7 @@ export class LiveTemplateClient {
     } finally {
       // Also when morphdom threw: the next update must not see these pairs.
       this.rangeDomApplier.endUpdate();
+      emptyMovedFiles();
     }
     return true;
   }

@@ -1,3 +1,5 @@
+import { matches } from "./form-methods";
+
 /**
  * Adds a listener to the document that runs after those of the page, so a page can cancel an
  * event also with a listener that it adds later. The capture phase comes first, and there each
@@ -41,7 +43,7 @@ export function elementPath(e: Event, root?: Element): Element[] {
   const from = path.indexOf(e.target!);
   return path
     .slice(from, root ? path.indexOf(root) + 1 : undefined)
-    .filter((el): el is Element => el instanceof Element && !(el.getRootNode() instanceof ShadowRoot));
+    .filter((el): el is Element => el instanceof Element && !(Node.prototype.getRootNode.call(el) instanceof ShadowRoot));
 }
 
 // Decided one time for each event, because the client itself cancels it later: a click on a link
@@ -94,7 +96,7 @@ function clickQuestion(e: Event): Element | null {
   let action: Element | null = null;
   for (const el of elementPath(e)) {
     if (!action && (el.hasAttribute("lvt-on:click") || buttonAction(el, e))) action = el;
-    if ((el === action || el.matches("a[href], button[commandfor]:enabled")) && el.hasAttribute("data-confirm")) return el;
+    if ((el === action || matches(el, "a[href], button[commandfor]:enabled")) && el.hasAttribute("data-confirm")) return el;
   }
   return null;
 }

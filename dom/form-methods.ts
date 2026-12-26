@@ -15,6 +15,17 @@ export function formElements(form: HTMLFormElement): HTMLFormControlsCollection 
   return getter.call(form) as HTMLFormControlsCollection;
 }
 
+let parentNode: ((this: Node) => Node | null) | undefined;
+
+/** The parent of a node, also of a form with a control named "parentNode". */
+export function parentOf(node: Node): Node | null {
+  parentNode ??= Object.getOwnPropertyDescriptor(Node.prototype, "parentNode")!.get!;
+  return parentNode.call(node);
+}
+
+/** Like `el.matches`, also for a form with a control named "matches". */
+export const matches = (el: Element, selector: string): boolean => Element.prototype.matches.call(el, selector);
+
 /** The file inputs of a form, also one outside it with form="...". */
 export function fileInputs(form: HTMLFormElement): HTMLInputElement[] {
   return Array.from(formElements(form)).filter(

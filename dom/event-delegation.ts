@@ -157,7 +157,7 @@ export interface EventDelegationContext {
     originalButtonText: string | null
   ): number;
   getWebSocketReadyState(): number | undefined;
-  triggerPendingUploads(uploadName: string): void;
+  triggerPendingUploads(uploadName: string, input: HTMLInputElement): void;
   /**
    * False until the client's first connect() has chosen WebSocket or HTTP.
    * Until then a form submit is left to the browser, so it reaches the server
@@ -550,6 +550,16 @@ export class EventDelegator {
                 eventType === "submit" &&
                 targetElement instanceof HTMLFormElement
               ) {
+                // Before setActiveSubmission: a field in a locked fieldset does not
+                // travel with an upload.
+                fileInputs(targetElement).forEach((input) => {
+                  const uploadName = input.getAttribute("lvt-upload");
+                  if (uploadName) {
+                    this.logger.debug("Triggering pending uploads for:", uploadName);
+                    this.context.triggerPendingUploads(uploadName, input);
+                  }
+                });
+
                 const submitEvent = e as SubmitEvent;
                 const submitButton =
                   submitEvent.submitter as HTMLButtonElement | null;
@@ -572,15 +582,6 @@ export class EventDelegator {
                   submitButton || null,
                   originalButtonText
                 );
-
-                // Trigger pending uploads for any file inputs in the form
-                fileInputs(targetElement).forEach((input) => {
-                  const uploadName = input.getAttribute("lvt-upload");
-                  if (uploadName) {
-                    this.logger.debug("Triggering pending uploads for:", uploadName);
-                    this.context.triggerPendingUploads(uploadName);
-                  }
-                });
 
                 targetElement.dispatchEvent(
                   new CustomEvent("lvt:pending", { detail: message })
