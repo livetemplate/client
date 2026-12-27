@@ -217,6 +217,17 @@ describe("the page of a client", () => {
       ]);
       expect(wrapper.textContent).toContain("one");
     });
+
+    it("gets no second request over HTTP after a fault of the network", async () => {
+      hasWebSocket = "disabled";
+      const fetchPage = (globalThis.fetch as jest.Mock).getMockImplementation()!;
+      (globalThis.fetch as jest.Mock).mockImplementation((url: string, init: any) => {
+        const answer = fetchPage(url, init);
+        return init.method === "GET" ? Promise.reject(new TypeError("Failed to fetch")) : answer;
+      });
+      await connect(NAME);
+      expect(requests.map(({ method }) => method)).toEqual(["HEAD", "GET"]);
+    });
   });
 
   it("is in the requests of a client without a WebSocket", async () => {
