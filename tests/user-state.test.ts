@@ -250,6 +250,19 @@ describe("a save that waits for a pause in the typing", () => {
     expect(sent().map(([action]) => action)).toEqual(["change", "search"]);
   });
 
+  it("that Change() reads and does not store leaves the text, until a different person changed it and the user left", () => {
+    const answer = (n: number) => page.client.receive(JSON.stringify({ tree: {}, meta: { success: true, errors: {}, action: "change" }, answers: n, read: ["note"] }));
+    user("note", "mine");
+    push({ note: "theirs" });
+    answer(page.act("automatic", ["note"]));
+    push({ title: "b" });
+    expect(shows("note")).toBe("mine");
+    page.enter("title");
+    expect(shows("note")).toBe("mine");
+    push({ title: "c" });
+    expect(shows("note")).toBe("theirs");
+  });
+
   it("goes out again, but only one time, if the socket closes before its answer", () => {
     wait("note", "mine");
     page.act("automatic", ["note"]);

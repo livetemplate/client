@@ -69,6 +69,7 @@ interface Edit {
   /**
    * The last automatic save that the app read, without a proof that it stored the text. A
    * value from anyone else can replace the text, but not while the user is in the field.
+   * After a refused save it counts as lost, because the user needs the text to correct the error.
    */
   read?: Save;
   /** A different person changed the value of the server after the last input of the user. */
@@ -102,6 +103,8 @@ export interface Field {
   readonly part: boolean;
   /** The click on this checkbox or radio button that started an action. */
   readonly clicked?: number;
+  /** The value of the server is from a different person, or from an action without this field. */
+  readonly isForeign?: boolean;
   /** The template never writes the tick or the choice, so its value says nothing about it. */
   readonly isUnknown?: boolean;
   /** The updates that arrived while the user composes a character. */
@@ -203,8 +206,8 @@ export function isIdle({ edit, open, lost, kept, part, waiting, clicked }: Field
 }
 
 /** An action ended without an update, for example because the socket closed. */
-export function saveEnds(field: Field, ended: EndedAction): Decision {
-  return update(field, { from: "push", ended: [ended] });
+export function saveEnds(field: Field, ended: EndedAction, focused?: boolean): Decision {
+  return update(field, { from: "push", ended: [ended], focused });
 }
 
 export function compositionStarts(field: Field): Decision {
@@ -278,7 +281,7 @@ export function update(field: Field, u: Update): Decision {
   }
   // 3
   if (isSaveReply && accepted && !f.open.length && !changed && f.kept) return writeUnlessItWaits();
-  const canGo = isRead(f) && !u.focused && !f.open.length;
+  const canGo = isRead(f) && !u.focused;
   // 4
   if (!changed) return f.kept === "save" && canGo ? write(f) : stay(f);
   // 5
@@ -305,19 +308,26 @@ function takeValue(f: Field, { from, value, ended, held }: Update): Field {
   const saves = [...f.lost, ...f.open, f.edit?.accepted, f.edit?.read];
   const isOwn = fromSave || (!!f.edit && sameValue(f.edit.before, value)) || saves.some((s) => s && (sameValue(s.value, value) || (s.before !== undefined && sameValue(s.before, value))));
   const edit = f.edit && (isOwn ? f.edit : { ...f.edit, overtaken: true });
-  return { ...f, edit, server: value, fromSave, isStored: isAnswer && fromSave && !!automatic };
+  return { ...f, edit, server: value, isForeign: !isOwn, fromSave, isStored: isAnswer && fromSave && !!automatic };
 }
 
-/** The app read the text that the field shows, and no other save can have replaced it. */
+/** The app read the text that the field shows, and a different person then changed the value. */
 function isRead(f: Field): boolean {
   const save = f.edit?.read;
-  return !f.part && !!save && save.n > (f.edit!.accepted?.n ?? 0) && sameValue(save.value, f.shown) && !f.lost.some((s) => s.n > save.n);
+  if (f.part || !f.isForeign || !save || !sameValue(save.value, f.shown)) return false;
+  return save.n > (f.edit!.accepted?.n ?? 0) && !hasLater(f, save);
 }
 
-/** The server has the text of the user, and no lost save after it has a different one. */
+/** Nobody knows yet, or ever, what the server did with a later save. */
+function hasLater({ open, lost }: Field, save: Save): boolean {
+  return [...lost, ...open].some((s) => s.n > save.n);
+}
+
+/** The server has the text of the user, and no later save, lost or read, has a different one. */
 function isAccepted(f: Field): boolean {
-  const save = f.edit?.accepted;
-  return !f.part && !!save && sameValue(save.value, f.shown) && !hasOther(f, f.lost);
+  const { accepted: save, read } = f.edit ?? {};
+  if (f.part || !save || !sameValue(save.value, f.shown)) return false;
+  return !hasOther(f, read ? [...f.lost, read] : f.lost);
 }
 
 /** `known` says that the server had the text of the user before the connection stopped. */
@@ -335,9 +345,10 @@ function firstTree(f: Field, known: boolean, changed: boolean): Decision {
   // From now on, the text counts as not sent, because the server does not have it.
   const isNew = !sameValue(f.server, edit.before);
   const isStateLost = changed && !isNew;
+  const read = !isStateLost && edit.read && !hasLater(f, edit.read) ? edit.read : undefined;
   return stay({
     ...next,
-    edit: { ...edit, accepted: undefined, read: isStateLost ? undefined : edit.read, sentBack: false, made: false },
+    edit: { ...edit, accepted: undefined, read, sentBack: false, made: false },
     kept: isNew ? "save" : undefined,
   });
 }
@@ -357,7 +368,10 @@ function endSaves(field: Field, u: Update): Field {
     if (!save) continue;
     open = open.filter((s) => s !== save);
     const isTaken = result === "accepted" && hasTaken(field, save, u);
-    if (result === "refused" && !save.automatic && edit?.read) edit = { ...edit, read: undefined };
+    if (result === "refused" && edit?.read) {
+      lost = newestOf([edit.read, ...lost]);
+      edit = { ...edit, read: undefined };
+    }
     if (!isTaken && result === "accepted" && u.read && edit && n > edit.first) {
       edit = { ...edit, read: save };
       lost = lost.filter((s) => s.n > n);

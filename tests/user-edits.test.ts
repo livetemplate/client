@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { EditWorld } from "./helpers/edit-world";
 import * as rule from "../state/user-edits";
+import type { EndedAction } from "../state/open-actions";
 import type { Action, Decision, Field, Update, Value } from "../state/user-edits";
 
 const click = (n: number): Action => ({ n, automatic: false });
@@ -268,6 +269,51 @@ describe("an automatic save whose field the app read", () => {
   it("writes nothing itself, so a refused text stays for the user", () => {
     expect(after("ok", ...isSaved).write).toBeUndefined();
     expect(after("ok", ...isSaved, gets(push("ok"))).write).toBeUndefined();
+  });
+
+  it("the end of the save, which comes without an update, writes nothing in the field with the focus", () => {
+    const { field } = after("ok", edits("bad"), gets({ ...push("theirs"), focused: true }), saves(automatic(1), "bad"),
+      gets({ ...read(1), focused: true }));
+    const end: EndedAction = { n: 1, result: "accepted" };
+    expect(rule.saveEnds(field, end, true).write).toBeUndefined();
+    expect(rule.saveEnds(field, end, false).write).toBe("theirs");
+  });
+
+  it("nor does a value that comes after the first tree, if the submit was lost before it", () => {
+    const steps = [edits("mine"), saves(automatic(1), "mine"), gets(read(1)), saves(click(2), "mine")];
+    const lost: EndedAction[] = [{ n: 2, result: "lost" }];
+    expect(after("ok", ...steps, gets({ from: "connect", value: "ok", ended: lost }), gets(push("theirs"))).write).toBeUndefined();
+  });
+
+  it("a refused save of an earlier text does not bring the value back that a different person set", () => {
+    // The server stored "a1", Change() read "a2", and refused "a1" when the user typed it again.
+    const steps = [edits("a1"), saves(automatic(1), "a1"), gets(reply(automatic(1), "a1")), edits("a2", 1), saves(automatic(2), "a2"),
+      edits("a1", 2), saves(automatic(3), "a1"), gets(push("theirs")), gets(read(2))];
+    const refused = { from: automatic(3), ended: [{ n: 3, result: "refused" as const }], read: true };
+    expect(after("", ...steps, gets(refused)).write).toBeUndefined();
+  });
+
+  it("an earlier submit of the same text is no promise after Change() read a different text", () => {
+    // Enter saves "abc", Change() gets "abcd", and the user goes back to "abc". A full update comes first.
+    const steps = [edits("abc"), saves(click(1), "abc"), edits("abcd", 1), saves(automatic(2), "abcd"), edits("abc", 2)];
+    const full = { from: "full" as const, value: "ABCD", held: [{ n: 1, result: "accepted" as const }, { n: 2, result: "accepted" as const }] };
+    expect(after("a", ...steps, gets(full), gets(reply(click(1))), gets(read(2))).write).toBeUndefined();
+  });
+
+  it("the text of a submit that the closed socket lost stays", () => {
+    const tree = { from: "connect" as const, value: "ok" };
+    const steps = [edits("mine"), saves(automatic(1), "mine"), gets(read(1)), gets(tree), saves(click(2), "mine")];
+    const lost: EndedAction[] = [{ n: 2, result: "lost" }];
+    expect(after("ok", ...steps, gets({ from: "connect", value: "theirs", ended: lost })).write).toBeUndefined();
+    expect(after("ok", ...steps.slice(0, -1), gets({ from: "connect", value: "theirs" })).write).toBe("theirs");
+  });
+
+  it("does not take the place of an earlier save of the user, because nobody else changed the value", () => {
+    // Enter saves "ab". The user types on, and Change() reads "abc" and does not store it.
+    const steps = [edits("ab"), saves(click(1), "ab"), edits("abc", 1), saves(automatic(2), "abc"), gets(reply(click(1), "ab"))];
+    expect(after("a", ...steps, gets(read(2))).write).toBeUndefined();
+    expect(after("a", ...steps, gets(read(2)), gets({ from: "push" }), gets({ from: "connect", value: "ab" })).write).toBeUndefined();
+    expect(after("a", ...steps, gets(read(2)), gets(push("theirs"))).write).toBe("theirs");
   });
 
   it("without `read`, as from an older core, the text stays", () => {

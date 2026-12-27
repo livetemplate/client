@@ -325,7 +325,7 @@ export class UserState implements FieldRule {
 
   saveEnds(end: ActionEnd): void {
     this.saves.delete(end.n);
-    for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end));
+    for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end, k.el === this.current));
   }
 
   /** The server does not have the text of the field, and nobody else changed it there. */

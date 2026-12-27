@@ -29,6 +29,7 @@ export const LOSSES = [
   "answer to its own save",
   "answer to its own save, which the server refused",
   "replaced after the save",
+  "read by the app, and a different person changed it",
   "third value after a reconnect",
   "equal to the server before",
   "refused click on a box",
@@ -53,6 +54,8 @@ export interface Answer {
   values: Values;
   result?: ActionResult;
   reset: string[];
+  /** The fields that the app read in an automatic action. */
+  read?: string[];
   /** The attribute min of the dates changed too. */
   min?: boolean;
 }
@@ -98,6 +101,8 @@ interface Sent {
   took?: Set<string>;
   /** The fields for which the client could see it. */
   told: Set<string>;
+  /** The client heard that the app read the fields. */
+  read?: boolean;
 }
 
 /** Why the client looks at a field. */
@@ -180,7 +185,7 @@ export class EditWorld {
 
   constructor(
     readonly first: Values,
-    readonly o: { http?: boolean; onlyLastChoice?: boolean; page?: EditPage } = {}
+    readonly o: { http?: boolean; onlyLastChoice?: boolean; reads?: boolean; page?: EditPage } = {}
   ) {
     this.shown = { ...first };
     this.server = { ...first };
@@ -342,7 +347,8 @@ export class EditWorld {
       const isPromise = s.by !== "automatic" || store !== "not";
       s.took = new Set(Object.keys(m.fields).filter((name) => isPromise || same(this.server[name], m.fields[name])));
     }
-    this.answer({ from: m.n, t: ++this.t, seq: m.seq, result: answer, reset, values: {} });
+    const isRead = this.o.reads && this.sent.get(m.n)!.by === "automatic";
+    this.answer({ from: m.n, t: ++this.t, seq: m.seq, result: answer, reset, read: isRead ? Object.keys(m.fields) : undefined, values: {} });
   }
 
   /** A change that no action of this browser caused. */
@@ -518,6 +524,7 @@ export class EditWorld {
       }
     }
     ended.push({ n: a.from, result: a.result });
+    if (a.read && a.result === "accepted") this.sent.get(a.from)!.read = true;
     for (const { n, result } of ended) this.sent.get(n)!.ended = { result, t: ++this.t };
     return ended;
   }
@@ -525,7 +532,7 @@ export class EditWorld {
   private lose(n: number): void {
     this.sent.get(n)!.ended = { result: "lost", t: ++this.t };
     for (const name of Object.keys(this.first)) {
-      this.decided(name, () => rule.saveEnds(this.fields[name], { n, result: "lost" }), { at: "event" });
+      this.decided(name, () => rule.saveEnds(this.fields[name], { n, result: "lost" }, this.focus === name), { at: "event" });
     }
   }
 
@@ -554,6 +561,7 @@ export class EditWorld {
         value,
         ended,
         held: a.from === "full" ? this.heldBefore : undefined,
+        read: !!a.read?.includes(name),
         reset: a.reset.includes(name),
         focused: this.focus === name,
       };
@@ -726,6 +734,8 @@ export class EditWorld {
     ) {
       return undefined;
     }
+    // Each end of an action, also of a different field, shows a value that waits.
+    if (cause.at === "event" && this.isReadOnly(name, typed)) return "read by the app, and a different person changed it";
     if (cause.at !== "update") return undefined;
 
     const { before, wasOpen } = cause;
@@ -734,6 +744,7 @@ export class EditWorld {
     const startedLater = !!action && action.t > typed.t;
     if (isReset) return !action || startedLater || typed.made ? "ResetField" : undefined;
     if (from === "connect") {
+      if (this.isReadOnly(name, typed) && !same(got.value, typed.before)) return "read by the app, and a different person changed it";
       if (typed.made === "other") return "replaced after the save";
       if (same(got.value, typed.before)) return undefined;
       if (typed.made) return "third value after a reconnect";
@@ -752,7 +763,23 @@ export class EditWorld {
     }
     if (typed.part) return undefined;
     if (isSaved || wasInTree) return "replaced after the save";
+    if (this.isReadOnly(name, typed)) return "read by the app, and a different person changed it";
     return same(typed.value, before) && !wasOpen ? "equal to the server before" : undefined;
+  }
+
+  /**
+   * The app read the text in an automatic save, and nobody knows if it stored it. Then the
+   * value of a different person can replace it, but not a text that the user saved before
+   * in the same edit. A save counts no more if the server refused it or answered a later one.
+   */
+  private isReadOnly(name: string, typed: Typed): boolean {
+    if (this.focus === name) return false;
+    const saves = this.saves(name);
+    const last = saves[saves.length - 1];
+    if (!last?.read || !same(last.fields[name], typed.value)) return false;
+    const answered = saves.map((s) => s.ended?.result === "accepted").lastIndexOf(true);
+    const counting = saves.slice(Math.max(answered, 0)).filter((s) => s.t > typed.since && s.ended?.result !== "refused");
+    return !counting.some((s) => same(s.fields[name], this.received[name].value));
   }
 
   private permitsAnswer(name: string, typed: Typed, s: Sent): Loss | undefined {

@@ -16,7 +16,7 @@ it(`keeps each text of a random user in ${RUNS} runs, except where the plan perm
   for (let seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed++) {
     const page = await ClientPage.open(FIRST);
     try {
-      await user.run(numbers(seed), new EditWorld(FIRST, { page, onlyLastChoice: true }));
+      await user.run(numbers(seed), new EditWorld(FIRST, { page, onlyLastChoice: true, reads: seed % 2 === 0 }));
     } catch (e) {
       throw new Error(`seed ${seed}: ${(e as Error).message}`);
     } finally {

@@ -186,7 +186,7 @@ export class ClientPage implements EditPage {
     mockSockets[mockSockets.length - 1].simulateOpen();
   }
 
-  receive({ from, values, reset, result, min }: Answer, fails: boolean): void {
+  receive({ from, values, reset, read, result, min }: Answer, fails: boolean): void {
     Object.assign(this.server, values);
     if (min) this.min++;
     const now = slots(this.server, `${this.min}-01-01`, String(++this.messages));
@@ -200,6 +200,7 @@ export class ClientPage implements EditPage {
       meta: isWhole || result ? meta : undefined,
       answers: typeof from === "number" ? from : undefined,
       reset: reset.length ? reset : undefined,
+      read,
     };
     this.fails = fails;
     const socket = mockSockets[mockSockets.length - 1];

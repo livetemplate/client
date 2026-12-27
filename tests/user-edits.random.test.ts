@@ -9,7 +9,7 @@ it(`keeps each text of a random user in ${RUNS} runs, except where the plan perm
   const user = new RandomUser();
   for (let seed = 1; seed <= RUNS; seed++) {
     const r = numbers(seed);
-    const world = new EditWorld(FIRST, { http: r.chance(0.25), onlyLastChoice: r.chance(0.5) });
+    const world = new EditWorld(FIRST, { http: r.chance(0.25), onlyLastChoice: r.chance(0.5), reads: r.chance(0.5) });
     try {
       await user.run(r, world);
     } catch (e) {
