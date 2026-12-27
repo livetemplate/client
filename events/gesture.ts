@@ -13,7 +13,7 @@ export interface Gesture {
   pressed?: Map<Element, boolean>;
   /** The click was on a submit button with an action of its own. The submit is then only for the browser. */
   forBrowser?: ForBrowser;
-  /** Runs if the browser makes no submit from the Enter, or no change from the click on a radio button. */
+  /** Runs if no click and no submit of the key comes, or no change from the click on a radio button. */
   ifNothingFollows?(): void;
   /** Sends the form that waited for the keyup of its Enter, if the keyup had no action. */
   ifNoKeyup?(): void;
@@ -107,7 +107,8 @@ export class Gestures {
       const { byKey } = this;
       if (!byKey) return;
       byKey.key.target = elementPath(e)[0] ?? null;
-      if (byKey.ifNothingFollows) setTimeout(() => nothingFollows(byKey)); // a submit comes in the same task
+      // The click or the submit of Enter comes in the same task. Space clicks after its keyup.
+      if (byKey.ifNothingFollows && byKey.key.name === "Enter") setTimeout(() => nothingFollows(byKey));
     });
     on("keyup", (e) => this.keyGoesUp(e as KeyboardEvent));
     on("pointerdown", () => (this.byKey = undefined));
@@ -134,6 +135,7 @@ export class Gestures {
         return this.ofSubmit(e as SubmitEvent);
       case "input":
       case "change": // of a checkbox or a radio button. That of a select comes later than its click
+        if (this.byKey?.key.target === path[0]) this.byKey.ifNothingFollows = undefined;
         if (path[0] instanceof HTMLInputElement && isChoice(path[0]) && this.click?.path[0] === path[0]) {
           this.click.gesture.ifNothingFollows = undefined;
           return this.click.gesture;
@@ -188,7 +190,7 @@ export class Gestures {
     );
     const isOfKey = this.byKey && isClickOfKey(e, this.byKey.key);
     const gesture = isOfLabel ? this.click!.gesture : isOfKey ? this.byKey! : { done: false };
-    if (isOfKey) this.byKey = undefined;
+    if (isOfKey) this.byKey = gesture.ifNothingFollows = undefined;
     const click = (this.click = { gesture, path });
     setTimeout(() => this.click === click && (this.click = undefined));
     return gesture;

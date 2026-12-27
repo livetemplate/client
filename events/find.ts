@@ -16,8 +16,8 @@ export interface Named {
   onWindow?: boolean;
   /** The field saves itself with Change(). */
   change?: boolean;
-  /** Only if the browser does not send the form for this Enter. Browsers differ there. */
-  unlessSent?: boolean;
+  /** Only if no click and no submit of this key comes. Browsers differ, and the page can stop the click. */
+  unlessFollowed?: boolean;
 }
 
 /** The rule that ended the search, and what it found. Only a key can have more than one. */
@@ -142,7 +142,7 @@ function findForKey(e: KeyboardEvent, path: Element[], gesture: Gesture, saves: 
       // The browser clicks for Enter at its keydown, and for Space after its keyup.
       const clicksLater = e.type === "keydown" || (e.key === " " && !isOwnKeyup(e, gesture));
       const isNext = !ends && clicksLater && !isCombo(filter) && hasNextAction(e, path, i, action, saves);
-      if (isNext !== true) names.push({ element, action, ...(isNext === "possibly" && { unlessSent: true }) });
+      if (isNext !== true) names.push({ element, action, ...(isNext === "possibly" && { unlessFollowed: true }) });
       break;
     }
   }
@@ -168,7 +168,8 @@ function hasNextAction(e: KeyboardEvent, path: Element[], i: number, action: str
   if (sent && below.includes(sent.form)) return sent.isSure || "possibly";
   if (sent) return sent.isSure && submitHas(action, sent.form, sent.button);
   const clicked = CLICKED_BY[e.key];
-  return i > 0 && !!clicked && matches(target, clicked) && findForClick(e, below, saves).rule !== "e8";
+  const isNearer = i > 0 && !!clicked && matches(target, clicked) && findForClick(e, below, saves).rule !== "e8";
+  return isNearer && "possibly";
 }
 
 /** Only a shortcut on the window has this. */

@@ -270,6 +270,77 @@ describe("in a part of the page that stops each click, such as a dialog", () => 
     expect([actions(), posted]).toEqual([["add"], []]);
   });
 
+  describe("and an element around it names the key of a button", () => {
+    const step = (key: string, html: string, stops = "", on = "keydown") =>
+      page(`<div lvt-on:${on}="next" lvt-key="${key}"><p ${stops}>${html}</p></div>`);
+    const stops = `onclick="event.stopPropagation()"`;
+    const details = `<button type="button" name="details">x</button>`;
+
+    it.each([["Enter"], [" "]])("key %p: the element around it, one time", (name) => {
+      step(name, details, stops);
+      press($("button"), name);
+      wait(0);
+      expect(actions()).toEqual(["next"]);
+    });
+
+    it("Space with a keyup action around it", () => {
+      step(" ", details, stops, "keyup");
+      press($("button"), " ");
+      wait(0);
+      expect(actions()).toEqual(["next"]);
+    });
+
+    it.each([["Enter"], [" "]])("key %p, and the page lets the click through: only the button", (name) => {
+      step(name, details);
+      press($("button"), name, { times: 2 });
+      wait(0);
+      expect(actions()).toEqual(["details"]);
+    });
+
+    it("the browser does what the button says, because send gives it back: nobody gets the key", () => {
+      const send = jest.fn(() => false);
+      page(`<div lvt-on:keydown="next" lvt-key="Enter">${details}</div>`, { send });
+      press($("button"), "Enter");
+      wait(0);
+      expect(send.mock.calls).toMatchObject([[{ action: "details" }]]);
+    });
+
+    it("a submit button whose form stays: only the browser says what is missing", () => {
+      step("Enter", `<form name="save"><input required><button>x</button></form>`);
+      press($("button"), "Enter");
+      wait(0);
+      expect(actions()).toEqual([]);
+    });
+
+    it("Space that stays down does nothing before its keyup", () => {
+      step(" ", details);
+      key($("button"), "keydown", { key: " " });
+      fire($("button"), new KeyboardEvent("keypress", { key: " ", bubbles: true }));
+      wait(1000);
+      expect(actions()).toEqual([]);
+    });
+
+    it("a checkbox that sends its change: only the checkbox", () => {
+      step(" ", `<input type="checkbox" name="c" lvt-on:change="tick">`, stops);
+      const box = $<HTMLInputElement>("input");
+      key(box, "keydown", { key: " " });
+      key(box, "keyup", { key: " " });
+      box.checked = true;
+      fire(box, new Event("input", { bubbles: true }));
+      fire(box, new Event("change", { bubbles: true }));
+      wait(0);
+      expect(actions()).toEqual(["tick"]);
+    });
+
+    it("the button waits for an answer: a second Enter goes to nobody", () => {
+      step("Enter", `<button type="button" name="pay" lvt-mod:throttle="1000">x</button>`);
+      press($("button"), "Enter");
+      press($("button"), "Enter");
+      wait(0);
+      expect(actions()).toEqual(["pay"]);
+    });
+  });
+
   it("Enter with a Preview button first saves", () => {
     inside(`<form name="save"><input name="a"><button lvt-on:click="preview">x</button></form>`);
     press($("input"), "Enter");
@@ -1826,6 +1897,25 @@ describe("saves that wait", () => {
 });
 
 describe("lvt-mod:debounce and lvt-mod:throttle", () => {
+  it("a form with lvt-on:input sends only the last text of a field, and a different field for itself", () => {
+    page(`<form lvt-on:input="filter" lvt-mod:debounce="80" data-q="x"><input name="q"><input name="tag"><input name="only" type="checkbox"></form>`);
+    for (const text of ["a", "ab", "abc"]) {
+      type($("[name=q]"), text);
+      wait(20);
+    }
+    expect(actions()).toEqual([]);
+    wait(80);
+    expect(sent.map((act) => act.data)).toEqual([{ q: "abc", tag: "", only: false }]);
+    type($("[name=q]"), "abcd");
+    type($("[name=tag]"), "t");
+    type($("[name=tag]"), "tt");
+    wait(80);
+    expect(sent.slice(1).map((act) => act.data)).toEqual([
+      { q: "abcd", tag: "", only: false },
+      { q: "abcd", tag: "tt", only: false },
+    ]);
+  });
+
   it("a throttled slider sends the first value and the last one", () => {
     page(`<input type="range" name="v" lvt-on:input="set" lvt-mod:throttle="100">`);
     for (const value of ["10", "50", "70", "90"]) {

@@ -33,8 +33,8 @@ export function collect(e: Event, named: Named): Collected {
 
   if (!named.change) addAttributes(values, element);
   if (form) addForm(values, form);
-  else if (field && !hasOwnData(named, nameOf(field))) {
-    values.set(nameOf(field), valueOf(field, named));
+  if (field && (form || !hasOwnData(named, nameOf(field)))) {
+    if (!form) values.set(nameOf(field), valueOf(field, named));
     if (!isEntry(field, named)) valueName = nameOf(field);
   }
   const button = submitter ?? (e.type === "click" && element instanceof HTMLButtonElement ? element : null);

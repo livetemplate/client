@@ -73,7 +73,7 @@ export function attachEvents(root: Element, page: Page, forms?: Forms): Events {
     page.decided?.(rule, e, names[0]?.element);
     for (const named of names) {
       if (isKey(e) && !named.beside) taken.add(e);
-      if (named.unlessSent) gesture.ifNothingFollows = () => void take(e, path, named, gesture);
+      if (named.unlessFollowed) gesture.ifNothingFollows = () => void take(e, path, named, gesture);
       else take(e, path, named, gesture);
     }
     if (!names.length) take(e, path, undefined, gesture);
