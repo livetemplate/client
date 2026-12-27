@@ -292,7 +292,7 @@ describe("a listener of the page on the document that changes the page first", (
     const close = (($("dialog") as any).close = jest.fn());
     change("submit", "form");
     click("button");
-    expect(send.mock.calls).toEqual([[{ action: "post", data: { title: "a" } }]]);
+    expect(send.mock.calls).toEqual([[{ action: "post", data: { title: "a" }, dialog: true }]]);
     expect(leftToBrowser).toBe(false);
     expect(close).toHaveBeenCalledTimes(1);
   });

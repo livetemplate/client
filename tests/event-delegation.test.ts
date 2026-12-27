@@ -1758,11 +1758,11 @@ describe("EventDelegator", () => {
         ["without a dialog", true, `<form method="dialog"><button name="cancel">x</button></form>`],
         ["with formmethod=dialog", true, `<dialog><form method="post"><button name="cancel" formmethod="dialog">x</button></form></dialog>`],
         ["with a field that has the name method", true, `<form method="dialog"><input name="method"><button name="cancel">x</button></form>`],
+        ["with the name on the form", true, `<dialog><form method="dialog" name="cancel"><button>x</button></form></dialog>`],
         ["with formmethod=post", false, `<dialog><form method="dialog"><button name="cancel" formmethod="post">x</button></form></dialog>`],
         ["of an ordinary form in a dialog", false, `<dialog><form method="post"><button name="cancel" formnovalidate>x</button></form></dialog>`],
         ["of an ordinary form with form=", false, `<form id="f"></form><dialog><form method="dialog"><button name="cancel" form="f">x</button></form></dialog>`],
-        ["of a form with lvt-form:action", false, `<form method="dialog" lvt-form:action="cancel"><button name="other">x</button></form>`],
-        ["without a name, in a form with one", false, `<form method="dialog" name="cancel"><button>x</button></form>`],
+        ["of a form with lvt-form:action", true, `<form method="dialog" lvt-form:action="cancel"><button name="other">x</button></form>`],
       ])("%s: %s", (_, dialog, page) => {
         const { wrapper, context } = setupForm(page, "wrapper-dialog-button");
         const button = [...wrapper.querySelectorAll("button")].pop()!;

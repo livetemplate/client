@@ -303,15 +303,15 @@ export class EventDelegator {
               // Empty string ("") falls through to submitter/form name resolution.
               const explicitAction = element.getAttribute("lvt-form:action");
               const submitter = (e as SubmitEvent).submitter;
+              // The browser never sends a form of a dialog, so core gives no error if no method
+              // has the name of its action.
+              const method = submitter?.getAttribute("formmethod") ?? element.getAttribute("method");
+              isDialogButton = method?.toLowerCase() === "dialog";
               if (explicitAction) {
                 action = explicitAction;
               } else {
                 if (submitter instanceof HTMLButtonElement && submitter.name) {
                   action = submitter.name;
-                  // The browser never sends such a form, so core gives no error if the
-                  // button has no method.
-                  const method = submitter.getAttribute("formmethod") ?? element.getAttribute("method");
-                  isDialogButton = method?.toLowerCase() === "dialog";
                 } else if (element.getAttribute("name")) {
                   action = element.getAttribute("name")!;
                 } else {

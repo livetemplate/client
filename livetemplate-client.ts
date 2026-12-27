@@ -58,7 +58,7 @@ import { errorParts, FULL_PAGE, Repair, type Reply, withoutLists } from "./state
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { goesOverSocket, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, withoutToken } from "./transport/page-token";
+import { goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -1014,7 +1014,7 @@ export class LiveTemplateClient {
       submission = forms.waiting;
     }
     const late = !from.again && found?.late;
-    if (late && found!.overtakenBy < Infinity) this.inOrder.addLate(message.update);
+    if (late && !found!.needsPage) this.inOrder.addLate(message.update);
     else if (late) this.inOrder.forget();
     const isOld = late && found!.action.n <= this.beforeSocket;
     return {
@@ -1910,6 +1910,7 @@ export class LiveTemplateClient {
       const response = await this.post("HTTP request", body(), headers, { n });
       if (page !== this.page) return;
       let other = otherPage(response);
+      const hasWorked = other !== undefined && worked(response);
       if (placeOf(response)) {
         const text = await this.read(response, n);
         if (page === this.page) this.takeUpdate(response, text);
@@ -1918,11 +1919,15 @@ export class LiveTemplateClient {
       if (!other && this.takeFromSocket(response, n, ws)) return;
       const text = other ? "" : await response.text();
       if (page !== this.page) return;
+      const redirect = locationIn(text, response.url); // a proxy can remove the header
       const shown = response.redirected ? decodePage(text) : undefined;
       if (response.redirected && !this.canShow(response.url, shown)) other ??= withoutToken(response.url);
-      if (other) {
-        this.actions.end(n, "lost"); // the page stays if the address is a download
-        this.formLifecycleManager.release(sent.submission);
+      other ??= redirect?.address;
+      if (other) { // the page stays if the address is a download
+        const isDone = hasWorked || redirect?.worked === true;
+        this.actions.end(n, isDone ? "accepted" : "lost");
+        if (isDone && sent.submission) this.formLifecycleManager.handleResponse({ success: true, errors: {}, action }, sent.submission);
+        else this.formLifecycleManager.release(sent.submission);
         this.performFullNavigation(other);
         return;
       }

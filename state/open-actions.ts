@@ -56,6 +56,8 @@ interface Entry {
   overtakenBy: number;
   /** The page has a newer answer. */
   late: boolean;
+  /** If it is late, only the full page of the server is right. */
+  needsPage?: boolean;
   /** For a posted action: the end of its request says that it worked. */
   worked?: boolean;
 }
@@ -122,9 +124,10 @@ export class OpenActions {
    * then the name decides. The action stays open until `end`.
    *
    * Over HTTP, an answer is late after the answer to a later action: core read the data for
-   * it before the later action changed them. For the end of an upload, the order of core
-   * decides. An older core gives none, and then the answer that arrives last wins. The full
-   * page would hide the results of the form and of its file.
+   * it before the later action changed them. It is also late if core made it before one that
+   * the page shows, because the network can change the order of two requests. For the end of an
+   * upload, only the order of core decides. An older core gives none, and then the answer that
+   * arrives last wins. The full page would hide the results of the form and of its file.
    *
    * The answer to a request can also come over the socket. It is then in the sequence of the
    * other messages, and never late.
@@ -139,8 +142,9 @@ export class OpenActions {
       for (const other of this.open.values()) {
         if (other === entry) isLater = true;
         if (other.action.over !== "request" || other.answered) continue;
-        if (entry.action.upload || other.action.upload) other.overtakenBy = Math.max(other.overtakenBy, order ?? 0);
-        else if (!isLater) other.overtakenBy = Infinity;
+        const isUpload = entry.action.upload || other.action.upload;
+        other.overtakenBy = !isUpload && !isLater ? Infinity : Math.max(other.overtakenBy, order ?? 0);
+        other.needsPage ||= !isUpload;
       }
       entry.late = (order ?? 0) < entry.overtakenBy;
     }

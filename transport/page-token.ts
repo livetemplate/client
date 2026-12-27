@@ -5,9 +5,9 @@ const HEADER = "X-Lvt-Page";
 const NUMBER_HEADER = "X-Lvt-N";
 /** For a form with a file: the same as `dialog` in a message. */
 const DIALOG_HEADER = "X-Lvt-Dialog";
-/** In the status 204, if the action worked. */
+/** In an answer without an update, if the action worked. */
 const DONE_HEADER = "X-Lvt-Done";
-/** In the status 204: the action redirects to this different page. */
+/** The action redirects to this different page. The body has the address too. */
 const LOCATION_HEADER = "X-Lvt-Location";
 /** The action redirects to this query of its own page. */
 const ADDRESS_HEADER = "X-Lvt-Address";
@@ -81,6 +81,17 @@ export function goesOverSocket({ status, headers }: Response): { worked: boolean
   return status === 204 ? { worked: headers.get(DONE_HEADER) === "1" } : undefined;
 }
 
+export function worked({ headers }: Response): boolean {
+  return headers.get(DONE_HEADER) === "1";
+}
+
+/** The page to which core sends the browser, if the body of an answer says it. */
+export function locationIn(text: string, address: string): { address: string; worked: boolean } | undefined {
+  if (!text.startsWith('{"location":')) return undefined;
+  const { location, done } = JSON.parse(text) as { location: string; done?: boolean };
+  return { address: new URL(location, address).href, worked: done === true };
+}
+
 /** The action redirected to this query of its own page, and its update shows this page. */
 export function newAddress({ headers }: Response): string | null {
   return headers.get(ADDRESS_HEADER);
@@ -92,10 +103,9 @@ export function newAddress({ headers }: Response): string | null {
  * is no message.
  */
 export function otherPage({ status, headers, redirected, url }: Response): string | undefined {
-  if (status === 204) { // also after a status 307, whose next step core did
-    const location = headers.get(LOCATION_HEADER);
-    return location ? new URL(location, url).href : undefined;
-  }
+  const location = headers?.get(LOCATION_HEADER); // also after a status 307, whose next step core did
+  if (location) return new URL(location, url).href;
+  if (status === 204) return undefined;
   return redirected && !headers.get("Content-Type")?.includes("json") ? withoutToken(url) : undefined;
 }
 

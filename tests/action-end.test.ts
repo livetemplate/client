@@ -777,6 +777,30 @@ describe("the end of an action", () => {
         expect([waits(), result()]).toEqual([false, [[1, "lost"]]]);
       });
 
+      it.each([
+        ["a header", { headers: new Map([["X-Lvt-Location", "/two"], ["X-Lvt-Done", "1"]]), text: async () => "" }],
+        ["the body, because a proxy removed the header", { headers: new Map(), text: async () => '{"location":"/two","done":true}' }],
+      ])("ends the form with success before the new page, with the address in %s", async (_, response) => {
+        const events: string[] = [];
+        const listen = (e: Event) => events.push(`${e.type} ${leave.mock.calls.length}`);
+        for (const type of ["lvt:success", "lvt:done"]) document.addEventListener(type, listen, true);
+        answer(response);
+        send();
+        await tick();
+        for (const type of ["lvt:success", "lvt:done"]) document.removeEventListener(type, listen, true);
+        expect(events).toEqual(["lvt:done 0", "lvt:success 0"]);
+        expect(leave.mock.calls).toEqual([["http://localhost/two"]]);
+        expect([waits(), result()]).toEqual([false, [[1, "accepted"]]]);
+      });
+
+      it("by a guard that refuses the form keeps its text", async () => {
+        note().value = "typed";
+        answer({ headers: new Map(), text: async () => '{"location":"/login","done":false}' });
+        send();
+        await tick();
+        expect([leave.mock.calls, note().value, result()]).toEqual([[["http://localhost/login"]], "typed", [[1, "lost"]]]);
+      });
+
       it("to a query of its own page gets the page over the socket", async () => {
         const before = [socket(), history.length];
         note().value = "typed";

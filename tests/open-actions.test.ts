@@ -190,6 +190,13 @@ describe("OpenActions", () => {
     expect(actions.answer(file, undefined)!.late).toBe(false);
   });
 
+  it("an answer is late if core made it before one that the page shows, and only the full page is right", () => {
+    const [first, second] = [send("request"), send("request")]; // the network gives core the second one first
+    expect(actions.answer(first, undefined, 5)!.late).toBe(false);
+    const late = actions.answer(second, undefined, 4)!;
+    expect([late.late, late.needsPage]).toEqual([true, true]);
+  });
+
   it("the clock of a different server makes no answer late", () => {
     expect(actions.answer(send("request"), undefined, 9)!.late).toBe(false);
     expect(actions.answer(send("request"), undefined, 2)!.late).toBe(false);
