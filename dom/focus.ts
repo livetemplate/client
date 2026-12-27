@@ -1,7 +1,7 @@
 import { cssEscape } from "../utils/css-escape";
 import { findAll, getAttribute, isInPage, matches, nameOf } from "../utils/read-node";
 import { mapCaret } from "./caret";
-import { kindOf } from "./controls";
+import { kindOf, type Kind } from "./controls";
 
 /** What the user marked in a text field. */
 interface Marked {
@@ -21,6 +21,11 @@ interface Focused {
   sameName?: readonly Element[];
 }
 
+/** A button of a form, and no checkbox. */
+const isButton = (el: Element | null): el is HTMLButtonElement => !!el && (nameOf(el) === "BUTTON" || (nameOf(el) === "INPUT" && !kindOf(el)));
+/** The kinds of fields to which the focus goes back. */
+const GOES_BACK = new Set<Kind | undefined>(["text", "one", "many"]);
+
 /** Such a browser moves an element with its focus and its scroll position. */
 const movesFocus = typeof Element !== "undefined" && "moveBefore" in Element.prototype;
 
@@ -35,13 +40,19 @@ export class FocusKeeper {
   private before: Focused | undefined;
   /** This element cannot have the focus now. The user did not leave it. */
   private waits: Focused | undefined;
+  /** The last text field or select with the focus, as the user left it. */
+  private field: Focused | undefined;
+  /** The last button that the user pressed. Safari gives it no focus. */
+  private pressed: Element | null = null;
+  /** The user sent the form of this field with a button, and did nothing else since then. */
+  private sent: { n: number; field: Focused; button: Element; isAnswered?: boolean } | undefined;
   /** The text field that had the focus before the element that has it now, if this is no field. */
   private cameFrom: Focused | undefined;
 
   private readonly listeners = new Map<string, (e: Event) => void>([
     ["focus", (e) => this.entered(e as FocusEvent)],
     ["blur", (e) => this.left(e.target)],
-    ["pointerdown", () => (this.waits = undefined)],
+    ["pointerdown", (e) => this.presses(e.target)],
   ]);
 
   attach(root: Element): void {
@@ -51,11 +62,59 @@ export class FocusKeeper {
 
   detach(): void {
     for (const [type, listener] of this.listeners) document.removeEventListener(type, listener, true);
-    this.root = this.before = this.waits = this.cameFrom = undefined;
+    this.root = this.before = this.waits = this.cameFrom = this.field = this.sent = undefined;
+    this.pressed = null;
+  }
+
+  private presses(target: EventTarget | null): void {
+    this.waits = undefined;
+    this.pressed = target instanceof Element ? target.closest("button,input") : null;
+    if (this.sent?.button !== this.pressed) this.sent = undefined;
+  }
+
+  /** The user sent a form, and the action has the number `n`. */
+  sends(form: HTMLFormElement, n: number): void {
+    this.sent = undefined;
+    const { field, root } = this;
+    const { activeElement: at, body } = document;
+    const button = at && at !== body ? at : this.pressed;
+    if (!field || !root?.contains(field.el) || !isButton(button) || button.form !== form) return;
+    if ((field.el as HTMLInputElement).form === form) this.sent = { n, field, button };
+  }
+
+  /** The action with this number is over. Its form can still be locked. */
+  answered(n: number, result: string): void {
+    if (this.sent?.n !== n) return;
+    if (result === "lost") this.sent = undefined;
+    else {
+      this.sent.isAnswered = true;
+      this.backToField();
+    }
+  }
+
+  /** A form is open again. */
+  unlocked(): void {
+    this.backToField();
+    if (this.sent?.isAnswered) this.sent = undefined;
+    this.giveBack();
+  }
+
+  /** After a click on Send, the user goes on in the text field, for example of a chat. */
+  private backToField(): void {
+    const { sent, root } = this;
+    if (!sent?.isAnswered || !root) return;
+    const { activeElement: at, body } = document;
+    if (at && at !== body && at !== sent.button) return void (this.sent = undefined);
+    const el = sameElement(root, sent.field);
+    if (!el || !canHaveFocus(el)) return;
+    this.sent = this.waits = undefined;
+    el.focus();
+    if (sent.field.marked && el === document.activeElement) mark(el as HTMLInputElement, sent.field.marked);
   }
 
   private entered({ target, relatedTarget: from }: FocusEvent): void {
     if (this.before || !(target instanceof Element)) return;
+    if (target !== this.sent?.button) this.sent = undefined;
     this.waits = undefined;
     if (kindOf(target) || !(from instanceof HTMLElement)) this.cameFrom = undefined;
     else if (kindOf(from)) this.cameFrom = kindOf(from) === "text" ? stateOf(from) : undefined;
@@ -64,22 +123,24 @@ export class FocusKeeper {
 
   private left(target: EventTarget | null): void {
     if (this.before || !(target instanceof HTMLElement) || !this.root?.contains(target)) return;
+    if (GOES_BACK.has(kindOf(target))) this.field = stateOf(target);
     this.waits = canHaveFocus(target) ? undefined : stateOf(target);
   }
 
   /** Before an update of what is in `root`. */
   remember(root: Element): void {
     this.root = root;
+    if (this.sent?.isAnswered) this.sent = undefined;
     const el = document.activeElement as HTMLElement | null;
     this.before = el && el !== document.body && root.contains(el) ? stateOf(el) : undefined;
   }
 
   /** The update takes elements away. */
   leaving(): void {
-    const { before, cameFrom, root } = this;
-    if (!before || !root) return;
+    const { before, cameFrom, sent, root } = this;
+    if (!root) return;
     if (cameFrom && !isInPage(cameFrom.el)) this.cameFrom = undefined;
-    for (const focused of [before, cameFrom]) if (focused) focused.sameName = fieldsLike(root, focused.el);
+    for (const focused of [before, before && cameFrom, sent?.field]) if (focused) focused.sameName = fieldsLike(root, focused.el);
   }
 
   /**

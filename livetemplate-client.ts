@@ -446,7 +446,7 @@ export class LiveTemplateClient {
       newest: () => this.actions.newest,
       isNewer: (control, n) => this.user.isNewer(control, n),
       reset: (control) => this.user.reset(control),
-      unlocked: () => this.user.focus.giveBack(),
+      unlocked: () => this.user.focus.unlocked(),
     });
     this.loadingIndicator = new LoadingIndicator();
     this.formDisabler = new FormDisabler();

@@ -517,7 +517,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     expectRight(page);
   });
 
-  it("puts a row back that a script moved, and takes out one that it added", () => {
+  it("puts a row back that a script moved when a row comes, and takes out one that the script added", () => {
     const page = new PatchPage(pageOf(abc()), skipRows);
     const [a, b, c] = page.all("li");
     page.send({ 0: "2" });
@@ -526,7 +526,8 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     stranger.setAttribute("data-key", "z");
     b.after(stranger);
     page.send({ 0: "3" });
-    expectSame(page.all("li"), [a, b, c]);
+    page.send({ 1: [["a", [item("d")]]] });
+    expectSame(page.all("li").slice(0, 3), [a, b, c]);
     expectRight(page);
   });
 
@@ -769,6 +770,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
         ul.insertBefore(ul.children[below(4)], ul.childNodes[below(ul.childNodes.length + 1)] ?? null);
       }
       page.send({ 0: "3" });
+      page.send({ 1: [["a", [item("e")]]] });
       expectRight(page);
     }
   });

@@ -660,7 +660,7 @@ describe("rows that need care", () => {
 
   it.each([
     ["removed a row", (ul: Element) => ul.children[1].remove(), [["r", "b"]]],
-    ["moved a row", (ul: Element) => ul.prepend(ul.children[1]), [["u", "a", { "1": "A" }]]],
+    ["moved a row", (ul: Element) => ul.prepend(ul.children[1]), [["u", "a", { "1": "A" }], ["o", ["b", "a"]]]],
     ["emptied the list", () => {}, [["r", "a"], ["r", "b"]]],
   ])("takes out the rows that the page made when it also %s", (_name, change, ops) => {
     const page = open({

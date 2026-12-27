@@ -20,6 +20,8 @@ export interface RowPlan {
   form: RowForm;
   /** The operations of the update changed it, and it is directly in the template of the page. */
   isTop: boolean;
+  /** It is in a row of another list. */
+  isInRow: boolean;
 }
 
 export interface SlotBefore {
@@ -103,6 +105,8 @@ class Writer {
   private now = CONTENT;
   private then = CONTENT;
 
+  private isInRow = false;
+
   /** The lists of which only the rows that changed are written. */
   private readonly short = new Set<TreeNode>();
 
@@ -185,7 +189,7 @@ class Writer {
     if (!rowsAreElements(list, form, old, from)) return undefined;
 
     const isTop = !!this.changes?.has(list) && Object.values(this.tree).includes(list);
-    const number = this.lists.push({ old, now: list, from, key: keyAttribute(statics), form, isTop }) - 1;
+    const number = this.lists.push({ old, now: list, from, key: keyAttribute(statics), form, isTop, isInRow: this.isInRow }) - 1;
     if (rows.length === 0) {
       this.marks++;
       this.short.add(list);
@@ -202,6 +206,8 @@ class Writer {
     const stays = (i: number): boolean =>
       from[i] >= 0 && rows[i] === before[from[i]] && i !== last && from[i] !== lastBefore;
 
+    const { isInRow } = this;
+    this.isInRow = true;
     let html = "";
     for (let i = 0; i < rows.length; ) {
       const kept = i;
@@ -227,6 +233,7 @@ class Writer {
         start = statics[0];
       }
     }
+    this.isInRow = isInRow;
     [this.now, this.then] = [now, then];
     return html;
   }

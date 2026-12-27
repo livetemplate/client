@@ -1,7 +1,8 @@
 /**
  * Render leaves out the rows that stay, and Patch finds most of them by their place. So
  * the client must know of each script that moved a row, also of one that ran in the
- * middle of an update. After it, a change of one row gives the page of the server.
+ * middle of an update. After it, a change of one row changes this row, and the order of
+ * the script stays. A new row brings the order of the server back.
  */
 import { LiveTemplateClient } from "../livetemplate-client";
 import { fullHTML } from "../state/render";
@@ -50,7 +51,10 @@ const items = (n: number) => ({
 });
 
 const isRight = () => {
+  const order = keys();
   client.updateDOM(wrapper, { 2: [["u", "d", { 1: "new" }]] });
+  if (order.length === 4) expect(list().textContent).toBe(order.replace("d", "new"));
+  client.updateDOM(wrapper, { 2: [["a", [{ 0: "e", 1: "e" }]]] });
   expect(wrapper.innerHTML).toBe(parse(fullHTML(client.getTreeState())).innerHTML);
 };
 
@@ -65,8 +69,8 @@ it("a script before the first change of a list: the rows are found by their key,
   reorder();
   list().querySelector("[data-key=a]")!.textContent = "of a script";
   client.updateDOM(wrapper, { 2: [["u", "d", { 1: "new" }]] });
-  expect(keys()).toBe("abcd");
-  expect(list().textContent).toBe("of a scriptbcnew");
+  expect(keys()).toBe("bcda");
+  expect(list().textContent).toBe("bcnewof a script");
 });
 
 it("a script before the first change of a list that adds a copy of a row", () => {

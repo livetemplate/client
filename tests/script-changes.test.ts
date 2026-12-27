@@ -133,6 +133,78 @@ describe("a row that the update moves or leaves alone, in a list that is not kno
   });
 });
 
+/** The owner decided it: the order of the server comes back only when the server adds, removes or moves a row. */
+describe("a table that a script sorted", () => {
+  const rowsNow = () => Array.from(wrapper.querySelectorAll("li"), (el) => el.textContent).join(" ");
+  const sort = (...order: number[]) => {
+    const list = $("li").parentNode!;
+    const els = Array.from(wrapper.querySelectorAll("li"));
+    list.append(...order.map((i) => els[i]));
+  };
+  const item = (key: string, text = key) => ({ 0: key, 1: text });
+  const KINDS: [string, string[], (row: { 0: string; 1: string }) => object, string][] = [
+    ["a data-key", ['<li data-key="', '">', "</li>\n"], (r) => r, "0"],
+    ["an id", ['\n<li id="', '">', "</li>"], (r) => r, "0"],
+  ];
+  const abc = () => ["a", "b", "c"].map((k) => item(k));
+
+  describe.each(KINDS)("with %s", (_, s, make, idKey) => {
+    const inPage = (list: any) => ({ s: ["<p>", "</p><ul><li>head</li>", "</ul>"], 0: "1", 1: list });
+    const inBranch = (list: any) => ({ s: ["<p>", "</p>", ""], 0: "1", 1: { s: ["<ul><li>head</li>", "</ul>"], 0: list } });
+
+    it.each<[string, (list: any) => any, (ops: any) => any]>([
+      ["in the page", inPage, (ops) => ({ 1: ops })],
+      ["in a branch", inBranch, (ops) => ({ 1: { 0: ops } })],
+    ])("%s: stays sorted while only values change", (_place, page, change) => {
+      for (const isKnown of [false, true]) {
+        send(page({ s, d: abc().map(make), m: { idKey } }));
+        if (isKnown) send(change([["o", ["b", "a", "c"]]]));
+        const start = isKnown ? "b a c" : "a b c";
+        expect(rowsNow()).toBe(`head ${start}`);
+        sort(3, 2, 1);
+        const sorted = start.split(" ").reverse().join(" ");
+        const els = Array.from(wrapper.querySelectorAll("li"));
+        send({ 0: "2" });
+        expect(rowsNow()).toBe(`head ${sorted}`);
+        send(change([["u", "a", { 1: "A" }]]));
+        send({ 0: "3" });
+        send(change([["u", "c", { 1: "C" }], ["u", "b", { 1: "B" }]]));
+        expect(rowsNow()).toBe(`head ${sorted.toUpperCase()}`);
+        expect(Array.from(wrapper.querySelectorAll("li"))).toEqual(els);
+        send(change([["a", [make(item("d"))]]]));
+        expect(rowsNow()).toBe(`head ${start.toUpperCase()} d`);
+        sort(4, 3, 2, 1);
+        send(change([["r", "d"]]));
+        expect(rowsNow()).toBe(`head ${start.toUpperCase()}`);
+        sort(3, 2, 1);
+        send(change([["o", ["a", "c", "b"]]]));
+        expect(rowsNow()).toBe("head A C B");
+        wrapper.innerHTML = "";
+      }
+    });
+  });
+
+  it("gets the order of the server if a script took a row out too", () => {
+    send(page());
+    sort(1, 0);
+    $(A).remove();
+    send({ 0: "2" });
+    expect(rowsNow()).toBe("aAdd bAdd");
+  });
+
+  it("gets the order of the server after an update that the page refused", () => {
+    send({ s: ["<p>", "</p><ul lvt-guard>", "</ul>"], 0: "1", 1: page()[1] });
+    send({ 1: [["u", "a", { 1: "a" }]] });
+    const refuse = (e: Event) => e.preventDefault();
+    wrapper.addEventListener("lvt:before-update", refuse);
+    send({ 1: [["o", ["b", "a"]]] });
+    wrapper.removeEventListener("lvt:before-update", refuse);
+    sort(0, 1);
+    send({ 0: "2" });
+    expect(rowsNow()).toBe("bAdd aAdd");
+  });
+});
+
 describe("a cell that the user edits in place", () => {
   const KINDS: [string, string[], string][] = [
     ["a data-key", ['<li data-key="', '"><b contenteditable="true">12.50</b></li>'], "0"],

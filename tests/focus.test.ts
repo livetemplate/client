@@ -324,3 +324,100 @@ describe("the focus after an update", () => {
     expect([anchorNode, anchorOffset, focusOffset]).toEqual([text, 6, 2]);
   });
 });
+
+/** The owner decided it: the user goes on in the text field, for example of a chat. An update from a different person never moves the cursor. */
+describe("the focus after the user sent a form with a click", () => {
+  const FORM = `<form name="chat"><input name="q" value="some text"><input type="checkbox" name="all"><button name="send">Send</button><button type="button">More</button></form>`;
+  const page = (text = "", form = FORM) =>
+    show(`${form}<form name="other"><input name="r"><button>Go</button></form><input name="alone"><a href="#x">a link</a><p>${text}</p>`);
+  const send = () => find<HTMLButtonElement>("[name=send]");
+  /** The user types, clicks on a button, and its action has the number `n`. */
+  const click = (n: number, button = send(), event = button.type === "submit" ? "submit" : "click") => {
+    button.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    button.focus();
+    client.user.saveStarts({ n, automatic: false }, {}, { element: event === "submit" ? button.form : button, event });
+  };
+  const answer = (n: number, result = "accepted") => {
+    client.sentNow = { cause: { from: { n, automatic: false }, ended: [] } };
+    page(`answer ${n}`);
+    client.user.saveEnds({ n, result });
+  };
+  const type = (name = "q") => {
+    find(`[name=${name}]`).focus();
+    if (name === "q") find("[name=q]").setSelectionRange(5, 9);
+  };
+
+  beforeEach(() => {
+    page();
+    type();
+  });
+
+  it.each(["accepted", "refused"])("goes back to the field of this form with an %s answer, and the marked text stays", (result) => {
+    click(1);
+    page("a push");
+    expect(document.activeElement).toBe(send());
+    answer(1, result);
+    const field = find("[name=q]");
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([5, 9]);
+    send().focus(); // it does so one time
+    page("a push");
+    client.user.focus.unlocked();
+    expect(document.activeElement).toBe(send());
+  });
+
+  it("goes back when the client opens the form", () => {
+    click(1);
+    find("[name=q]").disabled = true;
+    client.user.saveEnds({ n: 1, result: "accepted" });
+    expect(document.activeElement).toBe(send());
+    find("[name=q]").disabled = false;
+    client.user.focus.unlocked();
+    expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  it("goes back if the lock took the focus from the button, or if the browser gave it none", () => {
+    click(1);
+    send().blur();
+    answer(1);
+    expect(document.activeElement).toBe(find("[name=q]"));
+    find("[name=q]").blur();
+    send().dispatchEvent(new Event("pointerdown", { bubbles: true })); // Safari
+    client.user.saveStarts({ n: 2, automatic: false }, {}, { element: send().form, event: "submit" });
+    answer(2);
+    expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  it("goes to the new field if the answer makes the form again", () => {
+    click(1);
+    const old = find("[name=q]");
+    client.sentNow = { cause: { from: { n: 1, automatic: false }, ended: [] } };
+    page("", FORM.replace('name="q"', 'name="q" data-key="new"'));
+    client.user.saveEnds({ n: 1, result: "accepted" });
+    expect(find("[name=q]")).not.toBe(old);
+    expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  it.each<[string, () => void, () => Element | null]>([
+    ["went to a link", () => find("a").focus(), () => find("a")],
+    ["clicked on the page", () => { send().blur(); document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); }, () => document.body],
+    ["has no connection any more", () => client.user.saveEnds({ n: 1, result: "lost" }), () => send()],
+  ])("stays where it is if the user %s", (_, act, where) => {
+    click(1);
+    act();
+    answer(1);
+    expect(document.activeElement).toBe(where());
+  });
+
+  it.each<[string, string, () => void, () => Element | null]>([
+    ["the last field is in a different form", "r", () => click(1), () => send()],
+    ["the last field is in no form", "alone", () => click(1), () => send()],
+    ["the button sends no form", "q", () => click(1, find<HTMLButtonElement>("[type=button]")), () => find("[type=button]")],
+    ["a script or a key sent the form from a checkbox", "all", () => client.user.saveStarts({ n: 1, automatic: false }, {}, { element: send().form, event: "submit" }), () => find("[name=all]")],
+  ])("stays where it is if %s", (_, field, act, where) => {
+    type(field);
+    act();
+    answer(1);
+    expect(document.activeElement).toBe(where());
+  });
+});

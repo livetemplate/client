@@ -394,9 +394,33 @@ export class Plan {
       texts = [];
     }
     for (const el of gone) this.gone.add(el);
+    if (!unsure) this.keepOrder(places);
     let last = -1;
     if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push(live);
     return { live, to, texts: [], plans: [], places, end: texts, gone };
+  }
+
+  /**
+   * If a script sorted the rows of a table, they stay so. The order of the server comes back
+   * when the server adds, removes or moves a row. `places` has the order of the server. In a
+   * list in a row, for example the cards in a column, that order comes back at each update.
+   */
+  private keepOrder(places: Place[]): void {
+    for (let start = 0, end = 1; start < places.length; start = end++) {
+      const list = places[start].row?.list;
+      if (list === undefined) continue;
+      let isSorted = false;
+      for (; places[end]?.row?.list === list; end++) isSorted ||= places[end].at! < places[end - 1].at!;
+      if (!isSorted || !hasSameRows(this.lists[list])) continue;
+      const rows = places.slice(start, end);
+      if (rows.some(({ at }) => at === undefined)) continue;
+      const texts = rows.map((place) => place.texts);
+      rows.sort((a, b) => a.at! - b.at!);
+      rows.forEach((place, i) => {
+        place.texts = texts[i];
+        places[start + i] = place;
+      });
+    }
   }
 
   /** The usual case: both have the same children in the same order. Null when they do not. */
@@ -998,6 +1022,10 @@ function contentOf(live: Element, to: Element): (() => void) | null | undefined 
   }
   return undefined;
 }
+
+/** The server added, removed and moved no row. In a list without a key, a row that changed counts as a new one. */
+const hasSameRows = ({ old, now, from, form, isInRow }: RowPlan): boolean =>
+  !isInRow && !form.varies && old?.d.length === now.d.length && from.every((at, i) => at === i);
 
 /** Only spaces and comments. */
 const isBlank = (html: string): boolean => !html.replace(/<!--[^]*?-->/g, "").trim();

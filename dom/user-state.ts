@@ -313,6 +313,8 @@ export class UserState implements FieldRule {
   saveStarts(action: rule.Action, data: Readonly<Record<string, unknown>>, origin?: Partial<Origin>): void {
     const { element, event } = origin ?? {};
     this.saves.set(action.n, { data, element });
+    const form = element instanceof HTMLFormElement ? element : event === "click" && (element as HTMLButtonElement).type === "submit" ? (element as HTMLButtonElement).form : null;
+    if (form && !action.automatic) this.focus.sends(form, action.n);
     const clicked = event === "click" && element ? this.clicked(element) : undefined;
     this.look(clicked);
     if (clicked) this.carryOut(clicked, rule.saveStarts(clicked.field, action, shownValue(clicked), true));
@@ -350,6 +352,7 @@ export class UserState implements FieldRule {
   saveEnds(end: ActionEnd): void {
     this.saves.delete(end.n);
     for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end, k.el === this.current));
+    this.focus.answered(end.n, end.result);
   }
 
   /** The server does not have the text of the field, and nobody else changed it there. */
