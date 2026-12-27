@@ -366,7 +366,7 @@ describe("the page of a client", () => {
       it("ends the form and connects again", async () => {
         await over();
         expect(pings()).toBe(1);
-        await jest.advanceTimersByTimeAsync(4900);
+        await jest.advanceTimersByTimeAsync(9900); // the time of a heartbeat
         expect(waits()).toBe(true);
         await jest.advanceTimersByTimeAsync(200);
         expect(waits()).toBe(false);
@@ -390,6 +390,113 @@ describe("the page of a client", () => {
         answers.shift()!({ ok: true, status: 204, headers: new Map(), text: async () => "" });
         await jest.advanceTimersByTimeAsync(2);
         expect(pings()).toBe(0);
+      });
+    });
+
+    describe("with the update in the answer", () => {
+      const PLACE = 5000;
+      const text = () => wrapper.querySelector("p")!.textContent;
+      const mark = (changes: string[] | undefined = ["0"]) => receive({ answers: 1, meta: saved().meta, changes });
+      const pushes = (value: string) => receive({ tree: { 0: value } });
+      const reply = async (place: number, message: object, headers: [string, string][] = []) => {
+        answers.shift()!({ ok: true, status: 200, headers: new Map([["X-Lvt-Place", String(place)], ...headers]), text: async () => JSON.stringify(message) });
+        await jest.advanceTimersByTimeAsync(2);
+      };
+      const asks = () => socket().sent.filter((m: string) => m.includes("__full__")).length;
+      const full = { ...saved(), tree: { s: [FORM, "</p>"], 0: "full" } };
+
+      beforeEach(async () => {
+        client.disconnect();
+        client = new LiveTemplateClient({ logLevel: "silent" } as any);
+        initial = { ...initial, place: PLACE };
+        await connect(NAME);
+        requests = [];
+        jest.useFakeTimers();
+        submit();
+      });
+      afterEach(() => jest.useRealTimers());
+
+      it("shows it at its place, whichever connection is first", async () => {
+        mark();
+        pushes("three"); // the server made it after the answer
+        expect([text(), waits()]).toEqual(["one", true]);
+        await reply(PLACE + 1, saved());
+        expect([text(), waits(), events]).toEqual(["three", false, ["lvt:success"]]);
+      });
+
+      it("does not hold an update for another part of the page", async () => {
+        mark(["7"]);
+        pushes("three");
+        expect(text()).toBe("three");
+      });
+
+      it("asks for the full page if the request brings no byte for two seconds", async () => {
+        mark();
+        await jest.advanceTimersByTimeAsync(1900);
+        expect(asks()).toBe(0);
+        await jest.advanceTimersByTimeAsync(200);
+        expect(asks()).toBe(1);
+        receive({ ...full, answers: undefined, meta: { success: true, errors: {}, action: "__full__" } });
+        expect([text(), waits(), events]).toEqual(["full", false, ["lvt:success"]]);
+      });
+
+      it("asks with a request if the socket is dead", async () => {
+        await reply(PLACE + 2, saved(false)); // the message before it is lost
+        expect(waits()).toBe(true);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(posts()).toHaveLength(2);
+        await reply(PLACE + 3, { ...full, answers: 2, meta: { success: true, errors: {}, action: "__full__" } });
+        expect([text(), waits(), events]).toEqual(["full", false, ["lvt:error"]]);
+      });
+
+      it("asks the server if the request breaks, and waits for the socket if the action is there", async () => {
+        answers.shift()!(Promise.reject(new TypeError("cut")));
+        await jest.advanceTimersByTimeAsync(2);
+        expect(socket().sent.pop()).toMatch(/"__ping__".*"n":1|"n":1.*"__ping__"/);
+        receive({ pong: true, n: 1, has: true });
+        await jest.advanceTimersByTimeAsync(2);
+        expect(waits()).toBe(true);
+        receive(saved());
+        expect([text(), waits(), events]).toEqual(["two", false, ["lvt:success"]]);
+      });
+
+      it("opens the form if the request breaks and the server does not have the action", async () => {
+        answers.shift()!(Promise.reject(new TypeError("cut")));
+        await jest.advanceTimersByTimeAsync(2);
+        receive({ pong: true, n: 1, has: false });
+        await jest.advanceTimersByTimeAsync(2);
+        expect([waits(), events]).toEqual([false, ["lvt:error"]]);
+      });
+
+      it("changes the address if the action went to a query of its own page", async () => {
+        mark();
+        await reply(PLACE + 1, full, [["X-Lvt-Address", "/a?tab=2"]]);
+        expect([text(), location.search]).toEqual(["full", "?tab=2"]);
+      });
+
+      const newSocket = async (value?: string) => {
+        socket().close();
+        const again = client.performVisibilityReconnect();
+        await jest.advanceTimersByTimeAsync(2);
+        socket().simulateOpen();
+        if (value) receive({ ...initial, tree: { s: [FORM, "</p>"], 0: value }, place: 90_000 });
+        await again;
+      };
+
+      it.each([["", { "X-Lvt-Place": String(PLACE + 1) }], [" that found no socket", {}]])(
+        "leaves the page of a new socket, which brings the change, for an answer%s", async (_, headers) => {
+          await newSocket("new");
+          answers.shift()!({ ok: true, status: 200, headers: new Map(Object.entries(headers)), text: async () => JSON.stringify(full) });
+          await jest.advanceTimersByTimeAsync(2);
+          expect([text(), waits(), events]).toEqual(["new", false, ["lvt:success"]]);
+          pushes("new and saved");
+          expect(text()).toBe("new and saved");
+        });
+
+      it("shows the answer while no socket is open", async () => {
+        socket().close();
+        await reply(PLACE + 1, full);
+        expect([text(), waits(), events]).toEqual(["full", false, ["lvt:success"]]);
       });
     });
 
