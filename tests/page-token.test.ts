@@ -306,6 +306,15 @@ describe("the page of a client", () => {
     });
   });
 
+  it("goes back with the mark that core wrote after the name", () => {
+    const token = new PageToken();
+    token.connectTo(`${NAME}~full`);
+    expect(token.addressesOf("/a")).toEqual([`/a?lvt-page=${NAME}~full`, "/a"]);
+    token.opened(ID);
+    token.connectTo(`${NAME}~full`);
+    expect(token.addTo("/a")).toBe(`/a?lvt-page=${ID}`);
+  });
+
   it("is not in the address bar after a redirect of the first tree", async () => {
     const token = new PageToken();
     token.newPage(ID);
@@ -575,6 +584,16 @@ describe("the page of a client", () => {
           pushes("new and saved");
           expect(text()).toBe("new and saved");
         });
+
+      it("shows the answer to a click without a socket, because core tells no socket of it", async () => {
+        socket().close();
+        client.send({ action: "save", data: {} });
+        expect(posts().pop()!.headers).not.toHaveProperty("X-Lvt-N");
+        await newSocket("new");
+        answers.pop()!({ ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify(full) });
+        await jest.advanceTimersByTimeAsync(2);
+        expect(text()).toBe("full");
+      });
 
       it("shows the answer while no socket is open", async () => {
         socket().close();

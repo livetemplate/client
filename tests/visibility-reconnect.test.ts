@@ -156,6 +156,56 @@ describe("Visibility-based reconnection", () => {
     expect(client.isReady()).toBe(true);
   });
 
+  describe("a click while a new WebSocket opens", () => {
+    let sent: jest.SpyInstance[];
+    const actions = () => sent.flatMap((s) => s.mock.calls.map(([m]) => JSON.parse(m as string).action));
+
+    beforeEach(async () => {
+      await connectClient();
+      void (client as any).performVisibilityReconnect();
+      client.send({ action: "add" }); // no WebSocket yet
+      await jest.advanceTimersByTimeAsync(0);
+      sent = mockSockets.map((socket) => jest.spyOn(socket, "send"));
+      client.send({ action: "more" }); // it opens
+    });
+
+    it("waits for it", async () => {
+      expect(actions()).toEqual([]);
+      mockSockets[1].simulateOpen();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(actions()).toEqual(["add", "more"]);
+      client.send({ action: "last" });
+      expect(actions()).toEqual(["add", "more", "last"]);
+    });
+
+    it("goes over HTTP if it does not open", async () => {
+      const posts = () => (globalThis.fetch as jest.Mock).mock.calls.filter(([, o]) => o?.method === "POST");
+      mockSockets[1].simulateClose();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(posts().map(([, o]) => JSON.parse(o.body).action)).toEqual(["add", "more"]);
+    });
+
+    it("does not go to the page of a later connect()", async () => {
+      client.disconnect();
+      const connected = client.connect();
+      client.send({ action: "new" });
+      await jest.advanceTimersByTimeAsync(0);
+      const later = jest.spyOn(mockSockets[mockSockets.length - 1], "send");
+      expect((client as any).pendingSends).toHaveLength(1);
+      mockSockets[mockSockets.length - 1].simulateOpen();
+      await connected;
+      expect(later.mock.calls.map(([m]) => JSON.parse(m as string).action)).toEqual(["new"]);
+    });
+  });
+
+  it("does not hold a click of a page without a WebSocket", async () => {
+    await connectClient();
+    (client as any).useHTTP = true;
+    void (client as any).performVisibilityReconnect();
+    client.send({ action: "add" });
+    expect((globalThis.fetch as jest.Mock).mock.calls.filter(([, o]) => o?.method === "POST")).toHaveLength(1);
+  });
+
   it("does not reconnect on short background (<3s)", async () => {
     await connectClient();
     const initialSocketCount = mockSockets.length;

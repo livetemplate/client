@@ -18,6 +18,9 @@ const PLACE_HEADER = "X-Lvt-Place";
 /** The handler writes the name of the page here, on the wrapper. */
 export const PAGE_ATTRIBUTE = "data-lvt-page";
 
+/** Core gives the page with its slow data. It writes this address into a page without them. */
+export const FULL_PAGE_PARAM = "lvt-wait=1";
+
 /**
  * Says to core which page of which browser sends a request. The name comes with the HTML,
  * and the first message brings `<name>.<id>`. The client gives back what it got last. An
@@ -28,7 +31,8 @@ export class PageToken {
 
   /** The client connects to a page that is in the document. It keeps the id of the same page. */
   connectTo(name: string | null): void {
-    if (this.text.split(".")[0] !== (name ?? "")) this.newPage(name);
+    const nameOf = (text: string) => text.split(/[.~]/)[0]; // core can write a mark after ~
+    if (nameOf(this.text) !== nameOf(name ?? "")) this.newPage(name);
   }
 
   /** Also for the same address: it is a new page, so its id is not known yet. */

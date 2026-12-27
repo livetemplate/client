@@ -159,6 +159,7 @@ export interface WebSocketManagerConfig {
 
 export interface WebSocketConnectResult {
   usingWebSocket: boolean;
+  initialState?: Message | null;
   // Why the connect fell back to HTTP (absent when usingWebSocket):
   //   "unavailable" — the server says it has no WebSocket; a permanent fallback.
   //   "failed"      — the socket errored, closed before opening, or timed out;
@@ -192,7 +193,8 @@ export class WebSocketManager {
       this.config.logger
     );
     if (!wsAvailable) {
-      return { usingWebSocket: false, reason: "unavailable" };
+      const initialState = await fetchInitialState(liveUrl, this.config.logger, this.config.pageToken);
+      return { usingWebSocket: false, initialState, reason: "unavailable" };
     }
 
     // Await onopen before resolving, so downstream setup runs with a ready
@@ -300,7 +302,8 @@ export class WebSocketManager {
       // against a client that has already committed to HTTP mode.
       this.transport?.disconnect();
       this.transport = null;
-      return { usingWebSocket: false, reason: "failed" };
+      const initialState = await fetchInitialState(liveUrl, this.config.logger, this.config.pageToken);
+      return { usingWebSocket: false, initialState, reason: "failed" };
     }
   }
 
