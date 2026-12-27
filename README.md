@@ -101,6 +101,8 @@ const client = new LiveTemplateClient({ wsUrl, liveUrl, updateDocumentTitle: fal
 
 The client then never changes `document.title`, neither for a live `<title>` in an update nor after a link navigation. It does not change the attributes of `<html>` and `<body>`.
 
+If a user signs out in a different tab with `ctx.EndSession()`, a page of an app loads again. An embedded app only connects again, so the page around it stays.
+
 ### Debug mode
 
 A page that starts the client automatically turns debug mode on with `data-lvt-debug` on `<body>` or on the LiveTemplate wrapper:
