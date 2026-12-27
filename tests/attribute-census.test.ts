@@ -215,6 +215,7 @@ describe("attribute census", () => {
       "lvt-unknown": "fallback wrapper id",
       "lvt-redact": "localStorage key prefix (the attribute is data-lvt-redact)",
       "lvt-page": "query parameter name (the attribute is data-lvt-page)",
+      "lvt-wait": "cookie name",
       "lvt-toast-stack": "handler name (the attribute is data-lvt-toast-stack)",
       "lvt-fade-in": "@keyframes name",
       "lvt-slide-in": "@keyframes name",

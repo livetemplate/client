@@ -344,12 +344,7 @@ export class LiveTemplateClient {
       for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
     showRest: (reply) => this.showRest(reply),
-    gaveUp: () => {
-      this.logger.error("The page does not show the state of the server.");
-      this.wrapperElement?.dispatchEvent(
-        new CustomEvent("lvt:error", { detail: { code: "update_failed", errors: {} } })
-      );
-    },
+    gaveUp: () => this.pageStaysOld(),
   });
   private pageTags: PageTags | undefined;
 
@@ -416,6 +411,8 @@ export class LiveTemplateClient {
   // so this is a gentle self-heal, not the tight loop `autoReconnect` guards.
   private static readonly DEFAULT_HEARTBEAT_MS = 20000;
   private static readonly SESSION_ENDED_MS = 1000;
+  // The first page without a WebSocket: six requests in half a minute.
+  private static readonly MAX_FIRST_PAGE_PAUSE_MS = 16000;
   // How long an answer to a form or a link can take. After it, the page probably stays.
   private static readonly LEAVE_MS = 30_000;
   private heartbeatMs: number = LiveTemplateClient.DEFAULT_HEARTBEAT_MS;
@@ -895,7 +892,6 @@ export class LiveTemplateClient {
   private actOnError({ code, topic, message, answers }: ErrorMessage, from: Origin): void {
     const errors = message ? { _general: message } : {};
     this.wrapperElement?.dispatchEvent(new CustomEvent("lvt:error", { detail: { code, topic, message, answers, errors } }));
-    if (code === "topic_forbidden") this.topicRefused();
     // Often it is about a later result, and the action ended before.
     if (!from.overSocket || answers === undefined || !this.actions.waits(answers)) return;
     const { action, submission = 0 } = this.actions.get(answers)!;
@@ -1102,6 +1098,40 @@ export class LiveTemplateClient {
     });
   }
 
+  /**
+   * Without a WebSocket, a request brings the first page. It can wait long for slow work of
+   * Mount, so no click waits for it. The answer to a click is newer and has the full page. This
+   * one then says only what no other answer says.
+   */
+  private async askForFirstPage(pause = 1000): Promise<void> {
+    this.formDisabler.enable(this.wrapperElement);
+    const { page } = this;
+    const request = ++this.fullPageRequest;
+    const isOver = () => page !== this.page || request !== this.fullPageRequest;
+    const message = await fetchInitialState(this.getLiveUrl(), this.logger, this.pageToken);
+    if (isOver()) return;
+    if (message?.kind === "page" && this.isInitialized) {
+      const { page, meta } = message.update;
+      this.act({ ...message, update: { tree: {}, page, meta } });
+      this.changeAutoWirer.wireElements();
+    } else if (message) {
+      this.act(message);
+    } else if (!this.isInitialized && pause > LiveTemplateClient.MAX_FIRST_PAGE_PAUSE_MS) {
+      this.pageStaysOld();
+    } else {
+      setTimeout(() => {
+        if (!isOver() && !this.isInitialized) void this.askForFirstPage(2 * pause);
+      }, pause);
+    }
+  }
+
+  private pageStaysOld(): void {
+    this.logger.error("The page does not show the state of the server.");
+    this.wrapperElement?.dispatchEvent(
+      new CustomEvent("lvt:error", { detail: { code: "update_failed", errors: {} } })
+    );
+  }
+
   private actOnFullPage(update: UpdateResponse): void {
     const meta = { success: true, errors: {}, action: FULL_PAGE };
     this.actOnPage({ kind: "page", rule: IS_PAGE, update: { ...update, meta } }, {});
@@ -1151,6 +1181,9 @@ export class LiveTemplateClient {
 
     this.pageTags ??= new PageTags(this.wrapperElement);
     this.pageToken.connectTo(this.wrapperElement.getAttribute(PAGE_ATTRIBUTE));
+    try { // with this cookie, core would wait for slow work of Mount at the next page load
+      document.cookie = `lvt-wait=; Path=${location.pathname}; Max-Age=0`;
+    } catch { /* a frame with a sandbox has no cookies */ }
     this.webSocketManager.disconnect();
 
     // Arm everything that sends before the handshake, not after it: on a
@@ -1197,9 +1230,6 @@ export class LiveTemplateClient {
         this.ws = null;
         this.logger.info("WebSocket not available, using HTTP mode");
         this.options.onConnect?.();
-        if (connectionResult.initialState && this.wrapperElement) {
-          this.act(connectionResult.initialState);
-        }
       }
       // Set up click-away delegation
       this.eventDelegator.setupClickAwayDelegation();
@@ -1237,6 +1267,7 @@ export class LiveTemplateClient {
       // which would hold every later send() back.
       this.flushPendingSends();
     }
+    if (this.useHTTP) await this.askForFirstPage();
   }
 
   /** Only with a transport, because a visible end of the list sends at once. */
@@ -1330,6 +1361,7 @@ export class LiveTemplateClient {
   // isInitialized becomes false, so the next payload is an initial render: the
   // loading indicator shows, forms are enabled, data-lvt-loading is removed.
   private resetSessionState(): void {
+    this.fullPageRequest++; // what is on its way is of the connection before
     this.sequence.end();
     this.treeRenderer.reset();
     this.shownAnswers = [];
@@ -1434,23 +1466,10 @@ export class LiveTemplateClient {
       if (page !== this.page) return; // a link brought a different page, or the app disconnected
       // An app inside a page that it does not own cannot load that page again. And a form that
       // the browser sends itself is on its way to its answer: a new load would stop it.
-      if (this.ownsPage && !this.isLeaving) this.loadAgain();
+      const leaves = Date.now() - this.leftAt < LiveTemplateClient.LEAVE_MS;
+      if (this.options.updateDocumentTitle !== false && !leaves) this.loadAgain();
       else if (this.webSocketManager.getReadyState() !== 1) void this.performVisibilityReconnect();
     }, LiveTemplateClient.SESSION_ENDED_MS);
-  }
-
-  /**
-   * Core sends this only for a new connection, before its first tree. If the page had a
-   * connection before, the user lost a right during the break, and a page load says so. A page
-   * whose first connection had the same refusal stays: its GET does not ask for the topic, so
-   * each break would load it again.
-   */
-  private topicRefused(): void {
-    if (this.pageToken.refused() && this.ownsPage && !this.isLeaving) this.loadAgain();
-  }
-
-  private get isLeaving(): boolean {
-    return Date.now() - this.leftAt < LiveTemplateClient.LEAVE_MS;
   }
 
   /**
@@ -1533,9 +1552,7 @@ export class LiveTemplateClient {
 
       if (this.useHTTP) {
         this.ws = null;
-        if (result.initialState && this.wrapperElement) {
-          this.act(result.initialState);
-        }
+        void this.askForFirstPage();
       }
       this.setupInfiniteScroll();
 
