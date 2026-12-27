@@ -278,6 +278,21 @@ describe("a save that waits for a pause in the typing", () => {
     request.mockRestore();
   });
 
+  it("does not go out again before a click, because a different person can have changed the field", async () => {
+    const request = jest.spyOn(globalThis, "fetch").mockClear().mockRejectedValue(new TypeError("Failed to fetch"));
+    page.close();
+    wait("note", "mine");
+    page.act("automatic", ["note"]);
+    await new Promise((done) => setTimeout(done));
+    page.act("click", []);
+    await new Promise((done) => setTimeout(done));
+    expect(request.mock.calls.map(([, init]) => JSON.parse(init!.body as string).action)).toEqual(["change", "other"]);
+    page.connect();
+    page.receive({ from: "connect", t: ++t, seq: 0, values: { ...FIRST, note: "theirs" }, reset: [] }, false);
+    expect(sent()).toEqual([]);
+    request.mockRestore();
+  });
+
   it("does not go out again if the server has its text", () => {
     wait("note", "mine");
     page.act("automatic", ["note"]);

@@ -115,12 +115,13 @@ export class ChangeAutoWirer {
 
   /**
    * Sends the saves that wait, before an action that the user started. The action is then
-   * the last one. `form` sends its fields itself, and `data` has their names.
+   * the last one. `form` sends its fields itself, and `data` has their names. The save of
+   * a lost text still waits for an update: only this says if a different person changed it.
    */
   flush(form?: HTMLFormElement, data: object = {}): void {
-    for (const [el, { name, timer, send }] of this.waiting) {
+    for (const [el, { name, timer, isDue, send }] of this.waiting) {
       const isInAction = form && (el as HTMLInputElement).form === form && name in data;
-      if (!isInAction && !this.enabled) continue; // the client connects again
+      if (!isInAction && (isDue || !this.enabled)) continue; // the client connects again
       clearTimeout(timer);
       this.waiting.delete(el);
       if (!isInAction) send();
