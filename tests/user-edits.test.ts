@@ -330,6 +330,13 @@ describe("three values say who has the last word", () => {
     }
   });
 
+  it("the app stores a text and refuses it, and then refuses the Save of a newer one: the newer one stays", () => {
+    const refused = (n: number, value?: Value): Update => reply({ n, automatic: n === 1 }, value, "refused");
+    const d = after("r2", edits("r3"), saves(automatic(1), "r3"), edits("r2", 1), saves({ n: 2, automatic: false }, "r2"), gets(refused(1)), gets(refused(2, "r3")));
+    expect(d.write).toBeUndefined();
+    expect(d.field.shown).toBe("r2");
+  });
+
   it("a push always wins against a tick that an automatic save stored", () => {
     const tick = rule.newField(false, true);
     const steps = [edits(true), saves(automatic(1), true), gets(stored(1, true)), gets({ ...push(false), focused: true })];

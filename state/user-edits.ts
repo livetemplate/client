@@ -92,8 +92,8 @@ interface Edit {
    * After a refused save it counts as lost, because the user needs the text to correct the error.
    */
   read?: Save;
-  /** The text of the last automatic save that the app refused. It possibly stored it, and a later page then has it. */
-  refused?: Value;
+  /** The last automatic save that the app refused. It possibly stored the text, and a later page then has it. */
+  refused?: Save;
   /** A different person changed the value of the server after the last input of the user. */
   overtaken?: boolean;
   /** The server sent the text of the user back. */
@@ -225,6 +225,7 @@ export function firstChoiceIs(field: Field, value: Value): Field {
       base: name(edit.base)!,
       accepted: edit.accepted && named(edit.accepted),
       read: edit.read && named(edit.read),
+      refused: edit.refused && named(edit.refused),
     },
   };
 }
@@ -284,7 +285,7 @@ export function update(field: Field, u: Update): Decision {
   const f = passBase(takeValue(endSaves(field, u), u), u, isThere);
   const changed = !sameValue(f.server, field.server);
   /** The user went back to the text of the server, and the app possibly stored a different one that it refused. */
-  const isBack = !!f.edit && f.edit.refused !== undefined && !sameValue(f.edit.refused, f.shown);
+  const isBack = !!f.edit && !!f.edit.refused && !sameValue(f.edit.refused.value, f.shown);
   const isEdit =
     f.edit && !f.edit.made &&
     (f.part || field.open.some((s) => !isUnread(field, s, u)) || hasOther(f, f.lost) || !sameValue(f.shown, field.server) || isBack);
@@ -338,7 +339,9 @@ export function update(field: Field, u: Update): Decision {
   // Not for the answer to a save that the app read: there, the app decided it.
   if (isDraft && isBase && !(isSaveReply && u.read !== false)) return stay({ ...f, kept: undefined });
   // 5 and 6. The answer to a refused automatic save decides nothing. Over HTTP it can bring an older text of the user.
-  const isLater = !!action && !!f.edit && action.n > f.edit.after && (action.automatic ? sentText && !isRefused : !!save || !(isBase || (hasBase && isThere)));
+  // The answer to a refused Save shows what the app made of it, but not an older text of the user.
+  const decides = action?.automatic ? sentText && !isRefused : save ? !(isRefused && f.isOlder) : !(isBase || (hasBase && isThere));
+  const isLater = !!action && !!f.edit && action.n > f.edit.after && decides;
   if (isLater || !(isEdit || (isDraft && isIn && !f.edit!.made))) return writeUnlessItWaits();
   // 7 and 8
   return f.open.length || !canGo ? keep(f, "save") : writeUnlessItWaits();
@@ -360,7 +363,7 @@ function takeValue(f: Field, { from, value, ended, held }: Update): Field {
       : from === "connect"
         ? !!ended?.some((e) => e.n === saved && e.result === "accepted")
         : from !== "push" && from.n === saved;
-  const saves = [...f.lost, ...f.open, f.edit?.accepted, f.edit?.read];
+  const saves = [...f.lost, ...f.open, f.edit?.accepted, f.edit?.read, f.edit?.refused];
   const isText = saves.some((s) => s && sameValue(s.value, value));
   const isOwn = fromSave || isText || isOld(f.edit, value) || saves.some((s) => s?.before !== undefined && sameValue(s.before, value));
   const edit = f.edit && { ...f.edit, overtaken: f.edit.overtaken || !isOwn };
@@ -442,7 +445,7 @@ function endSaves(field: Field, u: Update): Field {
       edit = { ...edit, read: save };
       lost = lost.filter((s) => s.n > n);
     } else if (!isTaken && result !== "refused") lost = newestOf([...lost, save]);
-    if (result === "refused" && save.automatic && edit) edit = { ...edit, refused: save.value };
+    if (result === "refused" && save.automatic && edit) edit = { ...edit, refused: save };
     // Over HTTP, the answers can come in a different sequence.
     if (isTaken && edit && n > (edit.accepted?.n ?? 0)) {
       const isNew = n > edit.first;
