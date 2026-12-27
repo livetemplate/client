@@ -2,14 +2,17 @@
  * Random sequences of clicks, pushes and forms with a file. A small model of core makes the
  * messages, and the test gives them to the client in any sequence that two connections permit.
  * In the end, the page shows what the server has, and each form got its own result one time.
+ * One sequence needs more than a second, so each test file takes a part of them. Jest runs the
+ * files at the same time.
  */
-import { LiveTemplateClient } from "../livetemplate-client";
-import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
+import { LiveTemplateClient } from "../../livetemplate-client";
+import { installFetchStub, installMockWebSocket, mockSockets } from "./mock-connect";
 
 const NAME = "abcdefgh0123456789_-ABCDEFGHIJ";
 const ID = `${NAME}.0123456789abcdefghijkl`;
 const SEEDS = Number(process.env.SEEDS ?? 300);
 const FROM = Number(process.env.FROM ?? 1);
+const PARTS = 4;
 const FULL = process.env.FULL === "1";
 /** Nothing gets lost and no delay is long. Then the client never needs the full page. */
 const CLEAN = process.env.CLEAN === "1";
@@ -71,7 +74,7 @@ class Conn {
   }
 }
 
-describe("random sequences of two connections", () => {
+export const testSequences = (part: number) => describe("random sequences of two connections", () => {
   let client: any;
   beforeEach(() => {
     installMockWebSocket();
@@ -302,9 +305,9 @@ describe("random sequences of two connections", () => {
     return { got: got.length, forms: forms.length };
   };
 
-  it("end with the right page", async () => {
+  it(`end with the right page, part ${part} of ${PARTS}`, async () => {
     const failed: string[] = [];
-    for (let seed = FROM; seed < FROM + SEEDS; seed++) {
+    for (let seed = FROM + part - 1; seed < FROM + SEEDS; seed += PARTS) {
       try {
         await run(seed);
       } catch (error) {
