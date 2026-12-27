@@ -135,7 +135,16 @@ export class UserState implements FieldRule {
     if (activeElement !== body) this.enter(activeElement);
     else if (this.current) this.leave(this.current);
     if (cause) this.decide(cause);
+    else this.showBefore();
     for (const k of this.records) k.choice = undefined;
+  }
+
+  /** A failed update can have written a value already. The next one decides, so it must not look like the text of a script. */
+  private showBefore(): void {
+    for (const k of this.records) {
+      if (k.group && !this.findGroup(k)) continue;
+      if (!k.field.waiting && !k.field.part) showValue(k, k.field.shown, k.choice);
+    }
   }
 
   leaving(root: Element): void {
@@ -232,6 +241,7 @@ export class UserState implements FieldRule {
     const clicked = event === "click" && element ? this.clicked(element) : undefined;
     this.look(clicked);
     if (clicked) this.carryOut(clicked, rule.saveStarts(clicked.field, action, shownValue(clicked), true));
+    if (OWN_EVENTS.has(event!)) this.isSaved(element!);
     for (const k of this.records) {
       if (k === clicked) continue;
       const { el, field } = k;
@@ -253,9 +263,22 @@ export class UserState implements FieldRule {
     return this.kept.get(el) ?? this.keep(el as ControlElement, kind);
   }
 
+  /** A field can send its text again when it holds nothing of the user any more. */
+  private isSaved(el: Element): void {
+    const kind = this.wrapper?.contains(el) ? kindOf(el) : undefined;
+    if (kind && kind !== "file" && !this.kept.has(el)) this.keepAsShown(el as ControlElement, kind);
+  }
+
   saveEnds(end: ActionEnd): void {
     this.saves.delete(end.n);
     for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end));
+  }
+
+  /** The page of the server has what the field shows. */
+  isStored(el: Element): boolean {
+    this.look();
+    const field = this.kept.get(el)?.field;
+    return !field || rule.sameValue(field.server, field.shown);
   }
 
   /** The user changed the field after action n started. */

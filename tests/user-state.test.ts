@@ -210,6 +210,15 @@ describe("the caret", () => {
   });
 });
 
+it("a field does not keep the value of a failed update", () => {
+  const n = page.act("submit", ["note", "title", "day"]);
+  push({}, { reset: ["note"] });
+  push({ note: "never" }, { min: true }, true);
+  reply(n, { note: FIRST.note });
+  page.receive({ from: "full", t: ++t, seq: n, values: { ...FIRST }, reset: [] }, false);
+  expect(shows("note")).toBe(FIRST.note);
+});
+
 describe("a save that waits for a pause in the typing", () => {
   const wait = (name: string, value: string) => {
     page.client.changeAutoWirer.boundFields.set(name, "value");
@@ -267,6 +276,26 @@ describe("a save that waits for a pause in the typing", () => {
     page.receive({ from: "connect", t: ++t, seq: 0, values: { ...FIRST }, reset: [] }, false);
     expect(sent()).toEqual([["change", { note: "mine" }]]);
     request.mockRestore();
+  });
+
+  it("does not go out again if the server has its text", () => {
+    wait("note", "mine");
+    page.act("automatic", ["note"]);
+    page.close();
+    page.connect();
+    page.receive({ from: "connect", t: ++t, seq: 0, values: { ...FIRST, note: "mine" }, reset: [] }, false);
+    expect(sent()).toEqual([["change", { note: "mine" }]]);
+  });
+
+  it("does not bring its text back, if it went out when the server had the text already", () => {
+    wait("note", "mine");
+    push({ note: "mine" }, { reset: ["note"] });
+    const n = page.act("automatic", ["note"]);
+    user("note", "");
+    page.enter(undefined);
+    push({ note: "" });
+    reply(n, { note: "mine" });
+    expect(shows("note")).toBe("");
   });
 
   it("has no text of a date that is typed only in part", () => {

@@ -13,6 +13,7 @@ export class Changes {
   private readonly roots = new Set<Element>();
   /** How often the children of each element changed. Undefined if it did not watch all the time. */
   private parents: Map<Node, number> | undefined;
+  private enough = 1000;
   private isPatch = false;
   private readonly observer = new MutationObserver((records) => this.note(records));
 
@@ -104,7 +105,15 @@ export class Changes {
     );
   }
 
+  /** On a page without updates, a script can make new elements for hours. */
+  private forgetGone(): void {
+    if (!this.parents || this.parents.size < this.enough) return;
+    for (const n of this.parents.keys()) if (!isInPage(n)) this.parents.delete(n);
+    this.enough = Math.max(1000, 2 * this.parents.size);
+  }
+
   private note(records: MutationRecord[]): void {
+    if (!this.isPatch) this.forgetGone();
     for (const { target, addedNodes, removedNodes } of records) {
       this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
       if (this.isPatch) continue;

@@ -9,6 +9,7 @@ describe("ChangeAutoWirer", () => {
 
   const createContext = (): ChangeAutoWirerContext => ({
     getWrapperElement: () => wrapper,
+    isStored: () => false,
     send: sendSpy,
   });
 

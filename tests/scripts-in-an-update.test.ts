@@ -122,3 +122,18 @@ it.each([0, 1, 100])("a script that changes the children of an element that the 
   client.updateDOM(wrapper, { 1: [["u", "d", { 1: "new" }]] });
   expect(wrapper.innerHTML).toBe(parse(fullHTML(client.getTreeState())).innerHTML);
 });
+
+it("the client does not keep the elements that a script made and removed again on a page without updates", async () => {
+  client.updateDOM(wrapper, { s: ["<p>", "</p><div></div>"], 0: "a" });
+  const box = wrapper.querySelector("div")!;
+  for (let i = 0; i < 60; i++) {
+    for (let j = 0; j < 100; j++) {
+      const el = document.createElement("div");
+      box.replaceChildren(el);
+      el.append("text");
+    }
+    await new Promise((done) => setTimeout(done));
+  }
+  expect(client.changes.parents.size).toBeLessThan(1200);
+  expect(client.changes.parents.has(box)).toBe(true);
+});

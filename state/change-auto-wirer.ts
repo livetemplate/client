@@ -17,6 +17,8 @@ export interface ChangeMessage {
 export interface ChangeAutoWirerContext {
   getWrapperElement(): Element | null;
   send(message: ChangeMessage): void;
+  /** The page of the server has what the field shows. */
+  isStored(el: Element): boolean;
 }
 
 /**
@@ -107,7 +109,7 @@ export class ChangeAutoWirer {
     for (const [el, { isDue, send }] of this.waiting) {
       if (!isDue) continue;
       this.waiting.delete(el);
-      if (el.isConnected) send();
+      if (el.isConnected && !this.context.isStored(el)) send();
     }
   }
 

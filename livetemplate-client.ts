@@ -547,6 +547,7 @@ export class LiveTemplateClient {
       {
         getWrapperElement: () => this.wrapperElement,
         send: (message) => this.passOn(message, { automatic: true }),
+        isStored: (el) => this.user.isStored(el),
       },
       this.logger.child("ChangeAutoWirer")
     );
