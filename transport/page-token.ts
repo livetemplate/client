@@ -73,7 +73,7 @@ export class PageToken {
   }
 
   /**
-   * For a POST to `address`. A different origin gets none, because a new header needs its
+   * For a request to `address`. A different origin gets none, because a new header needs its
    * permission, and an older server there can refuse. `n` is for an action whose answer can
    * come on the WebSocket.
    */

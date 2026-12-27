@@ -17,6 +17,8 @@ export interface LinkInterceptorContext {
   // when the WS is not yet open, this is false and the same-pathname
   // fast path must fall through to a normal fetch.
   canSendNavigate(): boolean;
+  // Headers for the fetch of a page to which the client then connects.
+  pageHeaders?(href: string): Record<string, string>;
 }
 
 /**
@@ -224,7 +226,7 @@ export class LinkInterceptor {
     try {
       const response = await fetch(href, {
         credentials: "include",
-        headers: { Accept: "text/html" },
+        headers: { Accept: "text/html", ...this.context.pageHeaders?.(href) },
         signal: this.abortController.signal,
       });
 

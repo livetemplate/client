@@ -582,6 +582,9 @@ export class LiveTemplateClient {
         canSendNavigate: () =>
           !this.useHTTP &&
           this.webSocketManager.getReadyState() === 1 /* WebSocket.OPEN */,
+        // Core then gives the page at once, and the new connection brings the result of slow
+        // work. Without a WebSocket, nothing would bring it.
+        pageHeaders: (href: string) => (this.useHTTP ? {} : this.pageToken.headers(href)),
       }
     );
 
