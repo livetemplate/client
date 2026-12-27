@@ -200,7 +200,7 @@ describe("a form that waits for its reply", () => {
 
     it.each([
       ["a plain page", page("https://app.test/done", "text/html", null)],
-      ["another live page", page("https://app.test/done", "application/json", firstTree)],
+      ["a live page of another origin", page("https://app.test/done", "application/json", firstTree)],
       ["a page with JSON of its own", page("https://app.test/done", "application/json", { error: "sign in" })],
     ])("goes to %s after a redirect", async (_, answer) => {
       const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});

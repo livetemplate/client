@@ -7,6 +7,13 @@ const NUMBER_HEADER = "X-Lvt-N";
 const DIALOG_HEADER = "X-Lvt-Dialog";
 /** In the status 204, if the action worked. */
 const DONE_HEADER = "X-Lvt-Done";
+/** In the status 204: the action redirects to this different page. */
+const LOCATION_HEADER = "X-Lvt-Location";
+/** The action redirects to this query of its own page. */
+const ADDRESS_HEADER = "X-Lvt-Address";
+
+/** In an answer with the update: its place among the messages of the socket. */
+const PLACE_HEADER = "X-Lvt-Place";
 
 /** The handler writes the name of the page here, on the wrapper. */
 export const PAGE_ATTRIBUTE = "data-lvt-page";
@@ -63,6 +70,29 @@ export class PageToken {
 /** Core did the action of this request, and its update goes over the WebSocket. */
 export function goesOverSocket({ status, headers }: Response): { worked: boolean } | undefined {
   return status === 204 ? { worked: headers.get(DONE_HEADER) === "1" } : undefined;
+}
+
+/** The action redirected to this query of its own page, and its update shows this page. */
+export function newAddress({ headers }: Response): string | null {
+  return headers.get(ADDRESS_HEADER);
+}
+
+/**
+ * The page to which the server sent the browser, if the browser must load it. Core gives it in
+ * a header, so that no fetch uses up its flash. Middleware can also redirect to a page that
+ * is no message.
+ */
+export function otherPage({ status, headers, redirected, url }: Response): string | undefined {
+  if (status === 204) { // also after a status 307, whose next step core did
+    const location = headers.get(LOCATION_HEADER);
+    return location ? new URL(location, url).href : undefined;
+  }
+  return redirected && !headers.get("Content-Type")?.includes("json") ? withoutToken(url) : undefined;
+}
+
+/** The place of the update in this answer, or 0 if the answer belongs to no socket. */
+export function placeOf({ headers }: Response): number {
+  return Number(headers?.get(PLACE_HEADER) ?? 0); // some tests give no headers
 }
 
 /** An address as the app knows it. */

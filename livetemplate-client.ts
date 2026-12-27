@@ -12,7 +12,7 @@ import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
 import { controlKey, countControlKeys } from "./utils/control-key";
 import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
-import { decode, IS_PAGE, WIRE, type ErrorMessage, type Message, type PageMessage, type UploadMessage } from "./state/decode";
+import { decode, IS_PAGE, WIRE, type ErrorMessage, type Message, type PageMessage, type ResultMessage, type UploadMessage } from "./state/decode";
 import { FocusManager } from "./dom/focus-manager";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
@@ -53,11 +53,12 @@ import { FormLifecycleManager } from "./state/form-lifecycle-manager";
 import { ChangeAutoWirer, OWN_FORM } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
 import { InOrder } from "./state/in-order";
-import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
+import { asPage, type PlacedMessage, SocketSequence } from "./state/socket-sequence";
+import { errorParts, FULL_PAGE, Repair, type Reply, withoutLists } from "./state/repair";
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { goesOverSocket, PAGE_ATTRIBUTE, PageToken } from "./transport/page-token";
+import { goesOverSocket, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, withoutToken } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -134,18 +135,24 @@ const MAX_MORPH_PASSES = 5;
 // input's value is the server's, as before.
 const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 
-/** The server sent the browser to a page that is no message. */
-function isOtherPage(response: Response): boolean {
-  return response.redirected && !response.headers.get("Content-Type")?.includes("json");
+/** Core counts these messages, see SocketSequence. */
+function hasPlace(message: Message): message is PlacedMessage {
+  return message.kind === "page" || message.kind === "result" || (message.kind === "error" && message.code === "render");
 }
 
-/** Another page of the app can also answer with JSON, which is no message. */
-function isAnswer(text: string, action: string): boolean {
+/** Core can have the action of a request that ended this way. The other refusals come from core. */
+function canBeAtCore(error: unknown): boolean {
+  const status = (error as { status?: number }).status;
+  return status === undefined || (status >= 502 && status <= 504);
+}
+
+/** An answer after a redirect. Another page of the app can also answer with JSON, which is no message. */
+function decodePage(text: string): PageMessage | undefined {
   try {
     const message = decode(text);
-    return message.kind === "page" && message.update.meta?.action === action;
+    return message.kind === "page" ? message : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -284,6 +291,14 @@ export class LiveTemplateClient {
   private shownAnswers: Reply[] = [];
   /** Without a WebSocket: the answers that a late one belongs to. */
   private readonly inOrder = new InOrder();
+  private readonly sequence = new SocketSequence({
+    act: (message) => this.act(message, { overSocket: true }),
+    useResult: (message) => this.useResult(message),
+    lost: (result) => this.updateIsLost(result),
+    askForFullPage: () => void this.askWithRequest(),
+  });
+  /** Waits for what core says about an action, see serverHas. */
+  private readonly questions = new Map<number, (has: boolean) => void>();
   /** The last action that started before the socket opened. The first tree is newer than a late answer to it. */
   private beforeSocket = 0;
 
@@ -328,6 +343,7 @@ export class LiveTemplateClient {
       this.useReplies(replies);
       for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
+    showRest: (reply) => this.showRest(reply),
     gaveUp: () => {
       this.logger.error("The page does not show the state of the server.");
       this.wrapperElement?.dispatchEvent(
@@ -606,6 +622,8 @@ export class LiveTemplateClient {
         this.startHeartbeat();
       },
       onDisconnected: () => {
+        this.questions.forEach((end) => end(false));
+        this.sequence.close();
         this.repair.closed();
         this.actions.socketClosed();
         this.uploadHandler.connectionLost();
@@ -754,14 +772,107 @@ export class LiveTemplateClient {
   /** Takes a message of the socket. */
   private receive(text: string): void {
     this.socketLives(); // also if it is no message that the client can read
-    this.act(decode(text), { overSocket: true });
+    const message = decode(text);
+    if (message.kind === "page" && message.update.place) this.sequence.start(message.update.place);
+    else if (hasPlace(message) && this.sequence.arrive(message)) return;
+    this.act(message, { overSocket: true });
+  }
+
+  /** Ends the action of a message whose tree is for a different page. */
+  private useResult(message: PageMessage | ErrorMessage): void {
+    if (message.kind === "error") {
+      this.act(message, { overSocket: true });
+      return;
+    }
+    const { meta, answers, reset } = message.update;
+    if (meta && answers !== undefined && !this.actions.waits(answers)) return;
+    if (meta) this.act({ ...message, update: { tree: {}, meta, answers, reset } }, { overSocket: true });
+  }
+
+  /** The request ended without the update, so only the full page is right. */
+  private updateIsLost(result: ResultMessage): void {
+    const message = asPage(result);
+    if (this.webSocketManager.getReadyState() !== WebSocket.OPEN) {
+      this.useResult(message); // the new socket brings the page
+      return;
+    }
+    const reply = this.replyIn(message, { overSocket: true });
+    if (this.repair.takes(message, reply)) this.repair.took(false, reply);
+  }
+
+  /**
+   * An answer for a socket that is gone. If the new socket is open, it brings what the action
+   * changed. If not, the page shows the answer until the new socket opens.
+   */
+  private takeOldAnswer(message: PageMessage): void {
+    const hasSocket = this.isInitialized && this.webSocketManager.getReadyState() === WebSocket.OPEN;
+    if (message.update.tree.s && !hasSocket) this.act(message, { overSocket: true });
+    else this.useResult(message);
+  }
+
+  /** The socket brings nothing, but requests work. */
+  private async askWithRequest(): Promise<void> {
+    const n = this.actions.next();
+    const { page } = this;
+    this.sequence.request(n);
+    try {
+      const body = JSON.stringify({ action: FULL_PAGE });
+      const response = await this.post("The request for the full page", body, { "Content-Type": "application/json" }, { n });
+      const text = await this.read(response, n);
+      if (page === this.page) this.takeUpdate(response, text);
+    } catch (error) {
+      if (page !== this.page) return;
+      this.logger.warn("The full page did not come:", error);
+      this.onHeartbeatDead("the page has no connection on the server");
+    } finally {
+      this.sequence.requestEnded(n);
+    }
+  }
+
+  /** Gives the page the update of an answer with a place on the socket. */
+  private takeUpdate(response: Response, text: string): void {
+    const message = decode(text);
+    if (message.kind !== "page") throw new Error("The answer has no update");
+    this.showNewAddress(response);
+    if (!this.sequence.answer(placeOf(response), message)) this.takeOldAnswer(message);
+  }
+
+  /** The text of an answer. Each part of it says that the request lives. */
+  private async read(response: Response, n: number): Promise<string> {
+    const reader = response.body?.getReader?.();
+    if (!reader) return response.text();
+    const decoder = new TextDecoder();
+    for (let text = ""; ; ) {
+      const { done, value } = await reader.read();
+      this.sequence.hears(n);
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+  }
+
+  /** A request ended without the answer of core. Does core have its action? Then the socket brings the result. */
+  private serverHas(n: number): Promise<boolean> {
+    if (this.useHTTP || this.webSocketManager.getReadyState() !== WebSocket.OPEN) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const end = (has: boolean) => {
+        clearTimeout(timer);
+        this.questions.delete(n);
+        resolve(has);
+      };
+      const timer = setTimeout(() => end(false), POSTED_ANSWER_MS);
+      this.questions.set(n, end);
+      this.webSocketManager.send(JSON.stringify({ action: "__ping__", n, data: { wire: WIRE } }));
+    });
   }
 
   /** Acts on one message of the server, whichever transport brought it. */
   private act(message: Message, from: Origin = {}): void {
     switch (message.kind) {
-      case "pong":
-        return; // it only says that the socket lives, see receive
+      case "pong": // mostly it only says that the socket lives, see receive
+        if (message.n !== undefined) this.questions.get(message.n)?.(message.has === true);
+        return;
+      case "result":
+        return; // see SocketSequence
       case "error":
         this.actOnError(message, from);
         return;
@@ -857,6 +968,23 @@ export class LiveTemplateClient {
       const { tree, title, tags } = message!.update;
       this.actOnPage(used ? { ...message!, update: { tree, title, tags } } : message!, { again: true });
     }
+  }
+
+  /**
+   * The page cannot take an answer over HTTP, and the socket does not bring the full page. An
+   * older core compares the answer with a different page than the one of the socket, so a
+   * list can lack a row. The form ends now, with the texts of the answer. They go on the
+   * full page too, if it still comes.
+   */
+  private showRest(reply: Reply): void {
+    if (this.useHTTP || !this.wrapperElement) return;
+    const message = reply.message!;
+    const tree = withoutLists(message.update.tree, this.getTreeState());
+    const rules = this.updateDOM(this.wrapperElement, tree);
+    this.useReplies([reply]);
+    if (reply.meta) this.dispatchUpdated(reply.meta, rules);
+    reply.used = true;
+    reply.message = { ...message, update: { ...message.update, tree } };
   }
 
   /** Keeps an answer over HTTP that the page shows, while a late one can come. */
@@ -1198,6 +1326,7 @@ export class LiveTemplateClient {
   // isInitialized becomes false, so the next payload is an initial render: the
   // loading indicator shows, forms are enabled, data-lvt-loading is removed.
   private resetSessionState(): void {
+    this.sequence.end();
     this.treeRenderer.reset();
     this.shownAnswers = [];
     this.inOrder.forget();
@@ -1776,55 +1905,113 @@ export class LiveTemplateClient {
   ): Promise<void> {
     const { n } = sent;
     const { page, ws } = this;
+    this.sequence.request(n);
     try {
       const response = await this.post("HTTP request", body(), headers, { n });
       if (page !== this.page) return;
-      if (this.takeFromSocket(response, n, ws)) return;
-      const leave = () => {
-        this.actions.end(n, "lost"); // the page stays if the address is a download
-        this.formLifecycleManager.release(sent.submission);
-        this.performFullNavigation(response.url);
-      };
-      if (isOtherPage(response)) {
-        leave();
+      let other = otherPage(response);
+      if (placeOf(response)) {
+        const text = await this.read(response, n);
+        if (page === this.page) this.takeUpdate(response, text);
         return;
       }
-      const text = await response.text();
+      if (!other && this.takeFromSocket(response, n, ws)) return;
+      const text = other ? "" : await response.text();
       if (page !== this.page) return;
-      // The action redirected to another page of the app. An update of this page, or
-      // the answer to this action from another address, stays here.
-      if (
-        response.redirected &&
-        new URL(this.getLiveUrl(), location.href).href !== response.url &&
-        !isAnswer(text, action)
-      ) {
-        leave();
+      const shown = response.redirected ? decodePage(text) : undefined;
+      if (response.redirected && !this.canShow(response.url, shown)) other ??= withoutToken(response.url);
+      if (other) {
+        this.actions.end(n, "lost"); // the page stays if the address is a download
+        this.formLifecycleManager.release(sent.submission);
+        this.performFullNavigation(other);
         return;
       }
       // Only a page has the reply for which a form waits.
-      if (this.actOnAnswer(text, n).kind !== "page") this.handleFailedRequest(action, sent);
+      if (this.actOnAnswer(text, n, response, ws).kind !== "page") this.handleFailedRequest(action, sent);
+      if (shown) this.openRedirected(response.url, shown);
     } catch (error) {
       if (page !== this.page) return;
       this.logger.error("Failed to send HTTP request:", error);
+      if (ws !== null && ws === this.ws && this.sequence.isKnown && canBeAtCore(error)) {
+        this.sequence.requestEnded(n); // the socket can have the result already
+        if (await this.serverHas(n)) {
+          this.actions.answerOnSocket(n, false, ws === this.ws);
+          return;
+        }
+        if (page !== this.page || !this.actions.waits(n)) return;
+      }
       this.handleFailedRequest(action, sent);
+    } finally {
+      this.sequence.requestEnded(n);
     }
+  }
+
+  /** Can this page show the answer to a redirect? */
+  private canShow(address: string, answer: PageMessage | undefined): boolean {
+    if (this.isHere(address)) return true;
+    return answer !== undefined && (Boolean(answer.update.meta?.action) || new URL(address).origin === location.origin);
+  }
+
+  private isHere(address: string): boolean {
+    const [live] = new URL(this.getLiveUrl(), location.href).href.split("#");
+    return live === withoutToken(address).split("#")[0];
+  }
+
+  /**
+   * The answer to a redirect brought a whole page of the app, and the client shows it. The
+   * fetch used up the flash of this page, so the browser does not load it again. The old
+   * socket has a different page. After a status 307 the answer is the one of an action, and
+   * belongs to this page. An older core gives no name, and keeps its socket at the same address.
+   */
+  private openRedirected(address: string, { update: { meta, page: name } }: PageMessage): void {
+    if (meta?.action || (!name && this.isHere(address))) return;
+    this.showAddress(address);
+    if (this.useHTTP) return;
+    const epoch = ++this.navigationEpoch;
+    this.disconnect();
+    this.goToPage(name?.split(".")[0] ?? null);
+    const id = this.wrapperElement?.getAttribute("data-lvt-id")?.replace(/[\\"]/g, "\\$&");
+    this.connect(`[data-lvt-id="${id}"]`).catch((error) => {
+      if (epoch !== this.navigationEpoch) return;
+      this.logger.error("The page after a redirect has no connection:", error);
+      window.location.reload();
+    });
+  }
+
+  /** The action redirected to its own page with a new query. */
+  private showNewAddress(response: Response): void {
+    const address = newAddress(response);
+    if (address) this.showAddress(address);
+  }
+
+  /** The page now has this address, and no request loads it. */
+  private showAddress(address: string): void {
+    const to = new URL(withoutToken(address), location.href);
+    const live = to.pathname + to.search;
+    // A client in a page of a different address does not change this address.
+    if (this.isHere(location.href) && to.href !== location.href) history.pushState(null, "", to);
+    this.liveUrlOverride = live;
+    this.webSocketManager.setLiveUrl(live);
   }
 
   /** Does the answer to the request n come over the socket that was there when it started? */
   private takeFromSocket(response: Response, n: number, ws: WebSocket | null): boolean {
     const answer = goesOverSocket(response);
     if (!answer) return false;
+    this.showNewAddress(response);
     this.actions.answerOnSocket(n, answer.worked, ws !== null && ws === this.ws);
     // The network can take the socket away without a close. The form would wait for minutes.
-    if (this.actions.waits(n)) this.probe(POSTED_ANSWER_MS);
+    if (this.actions.waits(n)) this.probe(Math.max(POSTED_ANSWER_MS, this.heartbeatMs / 2));
     return true;
   }
 
   /** Acts on the answer to the request n, and returns it. */
-  private actOnAnswer(text: string, n: number): Message {
+  private actOnAnswer(text: string, n: number, response?: Response, ws = this.ws): Message {
     const message = decode(text);
     if (message.kind === "page") message.update.answers = n;
-    this.act(message);
+    // Core found no socket for this action. A new one brings what the action changed.
+    if (message.kind === "page" && !response?.redirected && ws !== this.ws && this.sequence.isKnown) this.takeOldAnswer(message);
+    else this.act(message);
     return message;
   }
 
@@ -1849,7 +2036,7 @@ export class LiveTemplateClient {
     });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
-      throw new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`);
+      throw Object.assign(new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`), { status: response.status });
     }
     return response;
   }
@@ -1949,8 +2136,9 @@ export class LiveTemplateClient {
 
   /** Goes to the page to which the server sent an upload, for example to log in. */
   private follow(response: Response, page: number): void {
-    if (!isOtherPage(response)) return;
-    if (page === this.page) this.performFullNavigation(response.url);
+    const other = otherPage(response);
+    if (!other) return;
+    if (page === this.page) this.performFullNavigation(other);
     throw new Error("The server sent the browser to a different page");
   }
 
@@ -1964,25 +2152,35 @@ export class LiveTemplateClient {
     const n = this.actions.next();
     const { page, ws } = this;
     this.startWaiting("request", { n, automatic: true, upload: true });
+    this.sequence.request(n);
     let meta: ResponseMetadata | undefined;
     const overSocket = new Promise<ResponseMetadata | undefined>((resolve) => this.uploadEnds.set(n, resolve));
     try {
       const response = await this.post(what, body, headers, { n, signal });
       this.follow(response, page);
-      if (this.takeFromSocket(response, n, ws)) {
+      const isPlaced = placeOf(response) > 0;
+      if (isPlaced) {
+        const text = await this.read(response, n);
+        if (page !== this.page) return;
+        this.takeUpdate(response, text);
+      }
+      if (isPlaced || this.takeFromSocket(response, n, ws)) {
+        this.sequence.requestEnded(n);
         meta = await overSocket;
         if (!meta && page === this.page) throw new Error("The connection closed before the answer to the upload");
       } else {
         const text = await response.text();
         if (page !== this.page) return;
-        const answer = this.actOnAnswer(text, n);
+        const answer = this.actOnAnswer(text, n, response, ws);
         if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
+        if (response.redirected) this.openRedirected(response.url, answer);
         meta = answer.update.meta;
       }
     } catch (error) {
       this.actions.end(n, "lost");
       throw error;
     } finally {
+      this.sequence.requestEnded(n);
       this.uploadEnds.delete(n);
     }
     if (meta?.success === false) throw new Error(refusalOf(meta));

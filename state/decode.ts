@@ -1,4 +1,4 @@
-import type { RuleDecision, UpdateResponse } from "../types";
+import type { ResponseMetadata, RuleDecision, UpdateResponse } from "../types";
 import type {
   CancelUploadResponse,
   UploadCompleteResponse,
@@ -34,9 +34,19 @@ export interface ErrorMessage {
   answers?: number;
 }
 
+/** The result of an action whose update comes with the answer to its request. */
+export interface ResultMessage {
+  kind: "result";
+  answers: number;
+  meta: ResponseMetadata;
+  /** The places in the tree that the update changes, such as "0.3". Without it, later messages must wait. */
+  changes?: string[];
+}
+
 /** What a message of the server is. */
 export type Message =
-  | { kind: "pong" }
+  | { kind: "pong"; n?: number; has?: boolean }
+  | ResultMessage
   | ErrorMessage
   | ({ kind: "upload" } & UploadMessage)
   | PageMessage;
@@ -56,7 +66,7 @@ export function decode(text: string): Message {
   const m = JSON.parse(text);
   if (!m || typeof m !== "object") throw new Error("The message is not an object");
 
-  if (m.pong) return { kind: "pong" };
+  if (m.pong) return { kind: "pong", n: m.n, has: m.has };
   if (m.type === "error") {
     // Any code: a later version of core can send one that this client does not know.
     if (typeof m.code !== "string") throw new Error("The message is an error without a code");
@@ -64,6 +74,9 @@ export function decode(text: string): Message {
   }
   const upload = uploadMessage(m);
   if (upload) return { kind: "upload", ...upload };
+  if (!("tree" in m) && m.meta && m.answers) {
+    return { kind: "result", answers: m.answers, meta: { ...m.meta, errors: m.meta.errors ?? {} }, changes: m.changes };
+  }
   if (!("tree" in m)) throw new Error("The message has no page, and its kind is not known");
 
   m.tree ??= {}; // an older core refuses an action with the tree null

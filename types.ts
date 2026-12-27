@@ -98,6 +98,8 @@ export interface UpdateResponse {
   order?: number;
   /** The name and the id of the page, only in the first message. See PageToken. */
   page?: string;
+  /** The number of the place of a first message on its socket, see SocketSequence. */
+  place?: number;
 }
 
 import type { Logger, LogLevel } from "./utils/logger";
