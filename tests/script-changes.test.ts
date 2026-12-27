@@ -7,6 +7,7 @@
 import { LiveTemplateClient } from "../livetemplate-client";
 import { Changes } from "../state/changes";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
+import { diff, random } from "./helpers/random-page";
 
 let client: any;
 let wrapper: HTMLElement;
@@ -485,6 +486,128 @@ describe("a custom element that draws itself from its attributes", () => {
       send({ 0: v, 1: text });
       expect($("x-deep").innerHTML).toBe(`<i>${text}</i><output><b>${v}</b> of ${text}</output>`);
     }
+  });
+
+  /** Nothing outside of the list changes, so nothing else tells the client to look at the page. */
+  describe("if only a list changes", () => {
+    const price = (v: string) => ({ s: ['<x-price v="', '"></x-price>'], 0: v });
+    const row = (k: string, slots: any) => ({ 0: k, ...slots, _k: k });
+    /** The page with these rows: a key and a value. */
+    const kinds: Record<string, (rows: [string, string][]) => any> = {
+      "with two elements in a row": (rows) => ({ s: ["<dl>", "</dl>"], 0: { s: ["<dt>", "</dt><dd>", "</dd>"], m: { idKey: "_k" }, d: rows.map(([k, v]) => row(k, { 1: price(v) })) } }),
+      "with a row from an {{if}}": (rows) => ({ s: ["", ""], 0: { s: ["", "", ""], m: { idKey: "_k" }, d: rows.map(([k, v]) => ({ 0: "", 1: +v % 2 ? { s: ["<b>", "</b>"], 0: price(v) } : { s: ["<i>-</i>"] }, _k: k })) } }),
+      "in an attribute of the element": (rows) => ({ s: ['<x-price v="', '"></x-price>'], 0: { s: ["", ":", " "], m: { idKey: "_k" }, d: rows.map(([k, v]) => row(k, { 1: v })) } }),
+      "in an attribute in the element": (rows) => ({ s: ['<x-bar v="1"><i title="', '">x</i></x-bar>'], 0: { s: ["", ":", " "], m: { idKey: "_k" }, d: rows.map(([k, v]) => row(k, { 1: v })) } }),
+      "in the element": (rows) => ({ s: ['<x-bar v="1">', "</x-bar>"], 0: { s: ["<p>", " ", "</p>"], m: { idKey: "_k" }, d: rows.map(([k, v]) => row(k, { 1: price(v) })) } }),
+    };
+    const fresh = (tree: any): string => {
+      const page = document.body.appendChild(document.createElement("div"));
+      page.setAttribute("data-lvt-id", "fresh");
+      new LiveTemplateClient().updateDOM(page, tree);
+      const { innerHTML } = page;
+      page.remove();
+      return innerHTML;
+    };
+
+    it.each(Object.entries(kinds))("%s", (_, page) => {
+      send(page([["a", "1"], ["b", "3"]]));
+      for (const v of ["5", "4", "7"]) {
+        const now = page([["a", v], ["b", "3"]]);
+        send({ 0: [["u", "a", { 1: now[0].d[0][1] }]] });
+        expect(wrapper.innerHTML).toBe(fresh(now));
+      }
+    });
+
+    it.each(Object.entries(kinds))("%s, in 60 random pages", (_, page) => {
+      for (let seed = 0; seed < 60; seed++) {
+        const pick = random(seed);
+        let next = 0;
+        let rows: [string, string][] = Array.from({ length: pick(4) }, () => [`k${next++}`, `${pick(9)}`]);
+        let before = page(rows);
+        client.resetSessionState();
+        wrapper.innerHTML = "";
+        send(before);
+        for (let step = 0; step < 6; step++) {
+          rows = rows.map(([k, v]) => [k, pick(3) ? v : `${pick(9)}`]);
+          if (pick(3) === 0) rows.splice(pick(rows.length + 1), 0, [`k${next++}`, `${pick(9)}`]);
+          if (pick(4) === 0) rows.splice(pick(rows.length), 1);
+          if (pick(5) === 0) rows.reverse();
+          const now = page(rows);
+          const update = diff(before, now);
+          if (update) send(update);
+          if (wrapper.innerHTML !== fresh(now)) expect([seed, step, wrapper.innerHTML]).toEqual([seed, step, fresh(now)]);
+          before = now;
+        }
+      }
+    });
+  });
+
+  it.each<[string, string, (v: string) => string]>([
+    ["puts a new element in the place of one of the template", "x-sum", (v) => `<b>sum ${v}</b>`],
+    ["has only its own content", "x-chart", (v) => `<b>bar ${v}</b>`],
+  ])("around an {{if}} or a list, if it %s", (_, tag, drawn) => {
+    if (!customElements.get("x-sum")) {
+      define("x-sum", (el, v) => {
+        el.querySelector("b")?.remove();
+        el.insertAdjacentHTML("beforeend", `<b>sum ${v}</b>`);
+      });
+    }
+    const page = (text: string, v: string, on: boolean, ...keys: string[]) => ({
+      s: ["<p>", `</p><${tag} v="`, '"><b>', "</b>", "", `</${tag}>`],
+      0: text, 1: v, 2: "a", 3: on ? { s: ["<i>on</i>"] } : "", 4: keys.length ? items(...keys) : "",
+    });
+    for (const keys of [[], ["a", "b"]]) {
+      client.resetSessionState();
+      wrapper.innerHTML = "";
+      for (const [text, v, on] of [["a", "1", false], ["b", "1", true], ["b", "2", true], ["b", "2", false], ["c", "2", false]] as const) {
+        send(page(text, v, on, ...keys));
+        const own = `${on ? "<i>on</i>" : ""}${keys.map((k) => `<li data-key="${k}">${k}</li>`).join("")}`;
+        expect($(tag).innerHTML).toBe(tag === "x-chart" ? drawn(v) : own + drawn(v));
+      }
+    }
+  });
+
+  it("and what it drew stays the same element when an {{if}} beside it changes", () => {
+    const page = (on: boolean) => ({ s: ['<x-bar v="1"><i>a</i>', "</x-bar>"], 0: on ? { s: ["<u>on</u>"] } : "" });
+    send(page(false));
+    const own = $("h6");
+    for (const on of [true, false]) {
+      send(page(on));
+      expect($("h6")).toBe(own);
+    }
+  });
+
+  it("also if its code needs a parent, and only the first copy writes an error", () => {
+    define("x-place", (el, v) => {
+      const { localName } = el.parentElement!;
+      if (!el.querySelector("h6")) el.prepend(document.createElement("h6"));
+      el.querySelector("h6")!.textContent = `${localName} ${v}`;
+    });
+    const errors: unknown[] = [];
+    const note = (e: ErrorEvent) => void errors.push(e.error);
+    window.addEventListener("error", note);
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const rows = ["a", "b", "c"].map((k) => ({ 0: k, 1: "1", 2: items("x", "y"), _k: k }));
+    send({ s: ["<div>", "</div>"], 0: { s: ['<div data-key="', '"><x-place v="', '">', "</x-place></div>"], m: { idKey: "0" }, d: rows } });
+    errors.length = 0;
+    send({ 0: rows.map(({ _k }) => ["u", _k, { 1: "2" }]) });
+    window.removeEventListener("error", note);
+    expect([...wrapper.querySelectorAll("x-place")].map((el) => el.textContent)).toEqual(["div 2xy", "div 2xy", "div 2xy"]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("and an element that it puts beside itself comes one time, before what follows in the template", () => {
+    customElements.define("x-tip", class extends HTMLElement {
+      static observedAttributes = ["v"];
+      attributeChangedCallback() {
+        if (this.nextElementSibling?.localName !== "output") this.after(document.createElement("output"));
+        this.nextElementSibling!.textContent = this.getAttribute("v");
+      }
+    });
+    const rows = (...keys: string[]) => ({ s: ['<li><x-tip v="', '"></x-tip><i>', "</i></li>"], d: keys.map((k) => ({ 0: k, 1: k })) });
+    send({ s: ["<ul>", "</ul>"], 0: { s: ["<li>none</li>"] } });
+    send({ 0: rows("a", "b") });
+    expect([...wrapper.querySelectorAll("li")].map((el) => [...el.children].map(({ localName }) => localName).join())).toEqual(["x-tip,output,i", "x-tip,output,i"]);
   });
 
   it("but not if it has lvt-ignore", () => {

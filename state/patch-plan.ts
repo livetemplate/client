@@ -327,11 +327,15 @@ export class Plan {
    */
   private draw(to: Element, kind: CustomElementConstructor): void {
     if (this.open.has(to) && !drawsContent.has(kind)) {
-      // Most elements draw nothing beside their rows, and then nobody needs all rows.
+      // Most elements draw nothing beside their rows, and then nobody needs all rows. One whose
+      // code needs its rows or its parent throws here, and from then on it draws itself with them.
+      const note = (): void => void drawsContent.add(kind);
+      window.addEventListener("error", note);
       const alone = document.importNode(to, false);
       customElements.upgrade(alone);
-      if (!firstOf(alone)) return copyAttributes(to, alone);
-      drawsContent.add(kind);
+      window.removeEventListener("error", note);
+      if (firstOf(alone)) note();
+      if (!drawsContent.has(kind)) return copyAttributes(to, alone);
     }
     this.fillRows(to);
     // One time: those with rows left out are not in it, and they draw themselves one by one.

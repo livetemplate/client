@@ -291,15 +291,20 @@ class Change {
     const before = this.moves;
     for (const { els, stays } of segments) if (!stays) this.moves += els.length;
     if (this.moves > MANY && before <= MANY) this.hooks.many();
+    /** What the last new element came before. */
+    let after: Node | null | undefined;
     for (let s = 0; s < segments.length; s++) {
       const { els, isNew, stays } = segments[s];
       if (stays && parentOf(els[0]) === live) {
+        after = undefined;
         this.placed.add(els[0]).add(els[els.length - 1]);
         continue;
       }
       let previous = lastBefore(live, segments, s);
       for (const el of els) {
-        const next = afterGone(previous ? nextOf(previous) : firstOf(live), gone);
+        // An element can put another one beside itself when it comes in the page. The next one comes after both.
+        const next = after === null || (after && parentOf(after) === live) ? after : afterGone(previous ? nextOf(previous) : firstOf(live), gone);
+        after = isNew ? next : undefined;
         if (isNew) this.insert(live, el, next);
         else if (el !== next && !contains(el, live)) this.move(live, el, next);
         this.placed.add(el);

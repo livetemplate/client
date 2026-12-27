@@ -61,7 +61,9 @@ export function render(tree: TreeNode, old?: TreeNode, changes?: Merged["lists"]
   const html = old ? writer.part(tree, old, false) : fullHTML(tree);
   // It looks at the rows of each list, so the first update of the page does not have to.
   if (!old) placeAfter(CONTENT, tree);
-  const onlyRows = !!old && !!changes && Object.keys(tree).every((at) => tree[at] === old[at] || changes.has(tree[at]));
+  // A list in an attribute, or one whose rows are not one element each, has no row that Patch knows.
+  const planned = new Set<unknown>(lists.map(({ now }) => now));
+  const onlyRows = !!old && !!changes && Object.keys(tree).every((at) => tree[at] === old[at] || (changes.has(tree[at]) && planned.has(tree[at])));
   return { html, slots, lists, marks: writer.marks, onlyRows, isFirst: !old, rules: old ? writer.rules() : [] };
 }
 
