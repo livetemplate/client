@@ -1,4 +1,4 @@
-import { countOf, findFrom, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
+import { contains, countOf, findFrom, isElement, isInPage, matches, nameOf, parentElementOf } from "../utils/read-node";
 
 /** With so many notes, those go that are of elements outside the page. */
 const FEW = 100;
@@ -18,11 +18,18 @@ export class Changes {
   private parents: Map<Node, number> | undefined;
   /** The nodes that a script changed: the children, an attribute or the text. */
   private changed = new Set<Node>();
+  /** The custom elements that were empty, and to which a script gave their content. */
+  private drawn = new Set<Node>();
+  /** The elements that a script took out of the page. */
+  private readonly taken = new WeakSet<Node>();
+  /** Those that came back. */
+  private back = new Set<Node>();
   private enough = FEW;
   private isPatch = false;
   private readonly observer = new MutationObserver((records) => this.note(records));
 
-  constructor(readonly element: Element) {}
+  /** `edited`: what the user typed in the editor with the focus, also before the last update. */
+  constructor(readonly element: Element, private readonly edited = new Set<Node>()) {}
 
   /** Notes each element that comes into the page. `all`: also each attribute and each text that changes. */
   watch(all = false): this {
@@ -44,7 +51,34 @@ export class Changes {
     this.note(this.observer.takeRecords());
     const { changed } = this;
     this.changed = new Set();
+    // What the user typed counts as changed as soon as the user left the editor.
+    const editor = this.editor();
+    for (const n of this.edited) {
+      const isHere = contains(this.element, n);
+      if (isHere && editor?.contains(n)) continue;
+      this.edited.delete(n);
+      if (isHere) changed.add(n);
+    }
     return changed;
+  }
+
+  /** The custom elements that drew their content themselves since the last call. */
+  takeDrawn(): Set<Node> {
+    const { drawn } = this;
+    this.drawn = new Set();
+    return drawn;
+  }
+
+  /** The elements that a script took out of the page and put back since the last call. */
+  takeBack(): Set<Node> {
+    const { back } = this;
+    this.back = new Set();
+    return back;
+  }
+
+  private editor(): HTMLElement | null {
+    const active = document.activeElement as HTMLElement | null;
+    return active?.isContentEditable ? active : null;
   }
 
   /**
@@ -120,31 +154,34 @@ export class Changes {
 
   /** On a page without updates, a script can make new elements for hours. */
   private forgetGone(): void {
-    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.roots];
+    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.roots, this.drawn, this.back];
     if (all.every(({ size }) => size < this.enough)) return;
-    for (const nodes of all) for (const n of nodes.keys()) if (!isInPage(n)) nodes.delete(n as Element);
+    for (const nodes of all) for (const n of nodes.keys()) if (!contains(this.element, n)) nodes.delete(n as Element);
     this.enough = Math.max(FEW, ...all.map(({ size }) => 2 * size));
   }
 
   private note(records: MutationRecord[]): void {
     // The text that the user types in such an element is no change of a script.
-    const active = this.isPatch || records.length === 0 ? null : (document.activeElement as HTMLElement | null);
-    const editor = active?.isContentEditable ? active : null;
-    for (const { type, target, addedNodes, removedNodes } of records) {
+    const editor = this.isPatch || records.length === 0 ? null : this.editor();
+    for (const { type, target, addedNodes, removedNodes, previousSibling, nextSibling } of records) {
       // A chart that draws itself again and again leaves many elements that nobody needs.
-      const isHere = this.isPatch || isInPage(target);
-      if (isHere && !this.isPatch && !editor?.contains(target)) this.changed.add(target);
+      const isHere = this.isPatch || contains(this.element, target);
+      if (isHere && !this.isPatch) (editor?.contains(target) ? this.edited : this.changed).add(target);
       if (type !== "childList") continue;
+      if (addedNodes.length > 0 && !removedNodes.length && !previousSibling && !nextSibling && nameOf(target as Element).includes("-")) this.drawn.add(target);
       if (isHere) this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
       if (this.isPatch) continue;
       removedNodes.forEach((n) => {
         this.roots.delete(n as Element);
-        if (isInPage(n)) return; // it moved
+        if (contains(this.element, n)) return; // it moved
+        this.taken.add(n);
         this.changed.delete(n);
         this.parents?.delete(n);
       });
       addedNodes.forEach((n) => {
         if (isElement(n)) this.add(n);
+        // Nobody saw what a script did with it outside the page.
+        if (isHere && this.taken.delete(n)) this.back.add(n);
       });
     }
     if (!this.isPatch) this.forgetGone();

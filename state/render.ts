@@ -236,6 +236,7 @@ class Writer {
     const rows: any[] = list.d;
     if (list === old) return rows.map((_, i) => i);
     if (!old) return rows.map(() => -1);
+    if (hasHashes(rows, list) && hasHashes(before, old)) return placesByContent(rows, before);
     const change = this.changes?.get(list);
     const known = change?.old === old;
     const from = known ? change!.from.slice() : rows.map(() => -1);
@@ -277,6 +278,70 @@ class Writer {
     });
     return from;
   }
+}
+
+const HASH = /^[0-9a-f]{12}(-\d+)?$/;
+
+/** Whether core knows the rows only by their content. The hash of a second equal row ends in "-2". */
+function hasHashes(rows: any[], { m, s }: TreeNode): boolean {
+  if (m?.idKey !== "_k" || keyAttribute(s ?? [])) return false;
+  return rows.length === 0 || HASH.test(rowKey(rows[0], "_k")!);
+}
+
+/**
+ * The place in the old list of each row of a list without a key. Core sends a new row at the
+ * end and takes one away, but the user sees that a line in the middle got a text. So its
+ * operations do not say which row is which. Rows that are equal pair from both ends of the
+ * list, and between rows whose content is there one time.
+ */
+function placesByContent(rows: any[], before: any[]): number[] {
+  const from: number[] = new Array(rows.length).fill(-1);
+  const hashOf = (row: any): string => {
+    const key = rowKey(row, "_k")!;
+    const end = key.indexOf("-");
+    return end < 0 ? key : key.slice(0, end);
+  };
+  const same = (i: number, j: number): boolean => rows[i] === before[j] || hashOf(rows[i]) === hashOf(before[j]);
+  const parts: [start: number, end: number, oldStart: number, oldEnd: number][] = [[0, rows.length, 0, before.length]];
+  for (let part = parts.pop(); part; part = parts.pop()) {
+    let [start, end, oldStart, oldEnd] = part;
+    while (start < end && oldStart < oldEnd && same(start, oldStart)) from[start++] = oldStart++;
+    while (start < end && oldStart < oldEnd && same(end - 1, oldEnd - 1)) from[--end] = --oldEnd;
+    if (start === end || oldStart === oldEnd) continue;
+    // -1 for a content that is there more than one time.
+    const places = new Map<string, number>();
+    for (let j = oldStart; j < oldEnd; j++) places.set(hashOf(before[j]), places.has(hashOf(before[j])) ? -1 : j);
+    const seen = new Map<string, number>();
+    for (let i = start; i < end; i++) seen.set(hashOf(rows[i]), seen.has(hashOf(rows[i])) ? -1 : i);
+    const pairs: [number, number][] = [];
+    for (const [hash, i] of seen) {
+      const j = places.get(hash) ?? -1;
+      if (i >= 0 && j >= 0) pairs.push([i, j]);
+    }
+    pairs.sort(([a], [b]) => a - b);
+    for (const [i, j] of pairs) from[i] = j;
+    if (pairs.every(([, j], n) => n === 0 || pairs[n - 1][1] < j)) {
+      if (pairs.length === 0) continue;
+      let [i, j] = [start, oldStart];
+      for (const [next, oldNext] of [...pairs, [end, oldEnd]]) {
+        if (i < next && j < oldNext) parts.push([i, next, j, oldNext]);
+        [i, j] = [next + 1, oldNext + 1];
+      }
+      continue;
+    }
+    // A sort: the others pair in their order.
+    const paired = new Set(pairs.map(([, j]) => j));
+    const others = new Map<string, number[]>();
+    for (let j = oldEnd - 1; j >= oldStart; j--) {
+      const hash = hashOf(before[j]);
+      if (paired.has(j)) continue;
+      const all = others.get(hash);
+      if (all) all.push(j);
+      else others.set(hash, [j]);
+    }
+    for (let i = start; i < end; i++) if (from[i] < 0) from[i] = others.get(hashOf(rows[i]))?.pop() ?? -1;
+  }
+  return from;
 }
 
 /** Whether a slot has elements with the same names as before, so that they pair without a mark. */

@@ -22,6 +22,10 @@ export class PageMemory {
   private changed = new Set<Node>();
   /** If nobody saw what the scripts did: the elements that an update looked at after that. */
   private seen: WeakSet<Node> | undefined = new WeakSet();
+  /** The elements that a script took out of the page and put back. Nobody saw what it did with them outside. */
+  readonly back = new Set<Node>();
+  /** The custom elements that drew their content themselves. */
+  private readonly drawn = new WeakSet<Node>();
   /** How often this update itself changed the children of an element. */
   private own = new Map<Node, number>();
 
@@ -78,8 +82,12 @@ export class PageMemory {
     for (const n of nodes) this.changed.add(n);
   }
 
+  cameBack(nodes: Iterable<Node>): void {
+    for (const n of nodes) this.back.add(n);
+  }
+
   changedIn(root: Element): Node[] {
-    return [...this.changed].filter((n) => contains(root, n));
+    return [...this.changed, ...this.back].filter((n) => contains(root, n));
   }
 
   /** An update compared what is in `root`, but not what is in these rows. */
@@ -88,7 +96,10 @@ export class PageMemory {
       for (let at: Node | null = n; at; at = parentOf(at)) if (without.has(at)) return true;
       return false;
     };
-    for (const n of this.changed) if (without.size === 0 || !isInPage(n) || (contains(root, n) && !isIn(n))) this.changed.delete(n);
+    for (const n of this.changed) if (without.size === 0 || (contains(root, n) ? !isIn(n) : !isInPage(n))) this.changed.delete(n);
+    for (const n of this.back) {
+      if (![...without].some((row) => contains(n, row) || contains(row, n))) this.back.delete(n);
+    }
   }
 
   /** The update adds, moves or removes a child of an element. */
@@ -101,6 +112,22 @@ export class PageMemory {
     const touched = changed && [...changed.keys()].filter((parent) => changed.get(parent) !== this.own.get(parent));
     this.touch(touched);
     this.scriptChanged(touched ?? []);
+  }
+
+  /** These custom elements were empty and got a content. `before`: not during an update, which can fill one itself. */
+  drew(els: Iterable<Node>, before = false): void {
+    for (const el of els) if (before || !this.own.has(el)) this.drawn.add(el);
+  }
+
+  /** Whether the content of a custom element is its own, and not from the template. */
+  hasDrawn(el: Element): boolean {
+    if (this.seen && !this.seen.has(el)) this.drawn.add(el); // nobody saw where it came from
+    return this.drawn.has(el);
+  }
+
+  /** The template has a content for it now. */
+  fills(el: Element): void {
+    this.drawn.delete(el);
   }
 
   isTouched(parent: Element): boolean {

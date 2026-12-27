@@ -29,6 +29,32 @@ export function keyAttribute(statics: string[]): KeyAttribute | undefined {
 }
 
 /**
+ * Whether the data-key is what the rows are known by. An id or a key before it with a
+ * different value is it otherwise, for example id="row-7" data-key="7".
+ */
+export function isKeyedByDataKey(statics: string[], row: any): boolean {
+  let slot = 0;
+  let first: { value: string; slot: number } | undefined;
+  const tag = /<[a-zA-Z](?:"[^"]*"|'[^']*'|[^"'>])*/.exec(statics.join("\0"));
+  if (!tag) return false;
+  slot = tag.input.slice(0, tag.index).split("\0").length - 1;
+  let at = 0;
+  for (const { 1: name, 2: value, index, 0: all } of tag[0].matchAll(/([^\s"'>/=\0]+)\s*=\s*"([^"]*)"/g)) {
+    slot += tag[0].slice(at, index).split("\0").length - 1;
+    at = index + all.length;
+    const slots = value.split("\0").length - 1;
+    if (slots && /(id|key)$/i.test(name)) {
+      if (first) {
+        if (name.toLowerCase() === "data-key") return first.value === value && Array.from({ length: slots }).every((_, i) => row[slot + i] === row[first!.slot + i]);
+      } else if (name.toLowerCase() === "data-key") return true;
+      else first = { value, slot };
+    }
+    slot += slots;
+  }
+  return false;
+}
+
+/**
  * The keys by which elements of the page are paired with the new HTML. A
  * `data-key` is a key on any element. An `id` is one only on a row of a list that
  * has it as its key, because an `id` can also be a name that changes.

@@ -1,4 +1,5 @@
 import { chooseAsNew } from "../dom/controls";
+import { isKeyedByDataKey } from "../utils/node-key";
 import { countControlKeys } from "../utils/control-key";
 import { decodeKey } from "../utils/decode-key";
 import {
@@ -83,6 +84,14 @@ export class PageBefore {
     this.owned = pathsTo(hooks.owned(root), root);
     const { activeElement } = documentOf(root);
     this.focused = pathsTo(activeElement && contains(root, activeElement) ? [activeElement] : [], root);
+  }
+
+  /** Whether a script took this element out of the page and put it back, alone or with those around it. */
+  isBack(el: Element): boolean {
+    const { back } = this.memory;
+    if (back.size === 0) return false;
+    for (let n: Node | null = el; n; n = parentOf(n)) if (back.has(n)) return true;
+    return false;
   }
 
   /** Whether an equal element can still need a write. */
@@ -337,9 +346,17 @@ export class Plan {
 
     plan.differs = !same;
     plan.field = this.looks.has(to) && matches(to, FIELDS);
-    plan.content = contentOf(live, to, !!this.marks?.parts.has(to));
+    plan.content = this.leavesContent(live, to) ? null : contentOf(live, to);
     if (plan.content === undefined) plan.inside = this.planChildren(live, to, same, unsure);
     return same && !plan.field && !plan.content && !plan.inside ? undefined : plan;
+  }
+
+  /** A custom element can draw itself, for example from its attributes, and the template has nothing for it. */
+  private leavesContent(live: Element, to: Element): boolean {
+    if (!nameOf(to).includes("-")) return false;
+    if (isEmpty(to) && !this.marks?.parts.has(to)) return !isEmpty(live) && this.memory.hasDrawn(live);
+    this.memory.fills(live);
+    return false;
   }
 
   planChildren(live: Element, to: Element, same: boolean, unsure: boolean): ChildrenPlan | undefined {
@@ -687,15 +704,16 @@ export class Plan {
 
   /**
    * Whether the update puts back what a script changed in the rows of this list. Only a
-   * list whose rows have a key, and no list in them, is left alone, and only if the update
-   * itself says which of its rows changed. Page scripts depend on both: a button that says
+   * list whose rows are known by a data-key, with no list in them and no text between them,
+   * is left alone, and only if the update itself says which of its rows changed. Page scripts depend on both: a button that says
    * "Adding..." goes back, and a translated row stays when a new one comes.
    */
   private comparesRows(plan: RowPlan, live: Element): boolean {
     let compares = this.compares.get(plan);
     if (compares === undefined) {
-      const { isTop, key, old, now } = plan;
-      compares = !isTop || !key || !!closest(live, "[lvt-guard]") || [old!, now].some(({ d }) => d.some(holdsList));
+      const { isTop, key, old, now, form } = plan;
+      const isAlone = isTop && key === "data-key" && !form.varies && isBlank(form.lead + form.end);
+      compares = !isAlone || !isKeyedByDataKey(now.s!, now.d[0] ?? {}) || !!closest(live, "[lvt-guard]") || [old!, now].some(({ d }) => d.some(holdsList));
       this.compares.set(plan, compares);
     }
     return compares;
@@ -709,11 +727,12 @@ export class Plan {
     const stale = rows.isKnown && this.page.staleIn(live);
     // If a script changed the children, the texts between the rows can be others too.
     const isSure = rows.start !== undefined && !this.memory.isTouched(live);
+    const isBack = this.page.isBack(live);
     const parent = parentOf(el) as Element;
     const stays = (i: number): boolean => {
       const row = rows.els[from[i]];
       if (!rows.isKnown || !row || (stale && stale.has(row))) return false;
-      if (!changed.has(row)) return true;
+      if (!isBack && !changed.has(row)) return true;
       if (this.comparesRows(plan, live)) return false;
       kept.add(row);
       return true;
@@ -963,10 +982,8 @@ export function pathsTo(els: Iterable<Node>, root: Element): Set<Node> {
  * The write for an element whose content is one piece. Null when it is right already,
  * and undefined for an element with other content.
  */
-function contentOf(live: Element, to: Element, hasMark: boolean): (() => void) | null | undefined {
+function contentOf(live: Element, to: Element): (() => void) | null | undefined {
   const name = nameOf(to);
-  // The element can draw itself, for example from its attributes, and the template has nothing for it.
-  if (name.includes("-") && !hasMark && isEmpty(to) && !isEmpty(live)) return null;
   if (name === "TEMPLATE") {
     if (htmlOf(live) === htmlOf(to)) return null;
     return () => {
@@ -981,6 +998,9 @@ function contentOf(live: Element, to: Element, hasMark: boolean): (() => void) |
   }
   return undefined;
 }
+
+/** Only spaces and comments. */
+const isBlank = (html: string): boolean => !html.replace(/<!--[^]*?-->/g, "").trim();
 
 const isEmpty = (el: Element): boolean => !firstElementOf(el) && !textOf(el)!.trim();
 

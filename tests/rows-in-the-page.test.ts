@@ -269,3 +269,79 @@ it("a new row comes after the row that goes, so Tab leads to it from a removed r
   expect(seen).toEqual(["b x c", "b goes", "c d none", "d e none", "a goes", "x goes", "c goes"]);
   isRight();
 });
+
+/**
+ * Core knows such a row by a hash of its content, and says "take one away, add an equal one".
+ * The user sees something else: a line in the middle got a text. The element of each line
+ * holds what the user typed, so it must stay in its line.
+ */
+describe("a list without a key", () => {
+  const LINE = ['<li><input name="note" value="', '"></li>'];
+  const hash = (text: string) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(12, "0");
+  const lines = (texts: string[]) => {
+    const seen = new Map<string, number>();
+    return texts.map((text) => {
+      const n = (seen.get(text) ?? 0) + 1;
+      seen.set(text, n);
+      return { 0: text, _k: hash(text) + (n > 1 ? `-${n}` : "") };
+    });
+  };
+  /** As core does it: the keys that go, those that come, and then the sequence. */
+  const ops = (before: string[], now: string[]) => {
+    const [a, b] = [lines(before), lines(now)].map((rows) => new Map(rows.map((r) => [r._k, r])));
+    return [
+      ...[...a.keys()].filter((k) => !b.has(k)).map((k) => ["r", k]),
+      ["a", [...b.values()].filter((r) => !a.has(r._k))],
+      ["o", [...b.keys()]],
+    ].filter(([, rows]) => (rows as unknown[]).length > 0);
+  };
+  /** The place before the update of each line that is there now. "-" is a new element. A line that changes keeps its own. */
+  const placesAfter = (before: string[], now: string[]) => {
+    send({ s: ["<ul>", "</ul>"], 0: { s: LINE, d: lines(before), m: { idKey: "_k" } } });
+    const els = all("li");
+    send({ 0: ops(before, now) });
+    expect(all("input").map((el) => el.getAttribute("value"))).toEqual(now);
+    return all("li").map((el) => (els.includes(el) ? els.indexOf(el) : "-")).join(" ");
+  };
+
+  it.each<[string, string, string, string]>([
+    ["a blank line gets a text", "Anna,,", "Anna,Bob,", "0 1 2"],
+    ["one of three blank lines gets a text", "Anna,,,", "Anna,Bob,,", "0 1 2 3"],
+    ["the first line gets empty", "Anna,,,", ",,,", "0 1 2 3"],
+    ["a line comes before equal ones", ",,", "Anna,,,", "- 0 1 2"],
+    ["a line comes after equal ones", ",,", ",,,Anna", "0 1 2 -"],
+    ["the first line goes", "Anna,,,Bob", ",,Bob", "1 2 3"],
+    ["a line between two pairs changes", "a,a,b,c,c", "a,a,x,c,c", "0 1 2 3 4"],
+    ["two lines change, with a line between them that is there one time", "a,,b,,c", "x,,b,,y", "0 1 2 3 4"],
+    ["lines change places", "a,b,c,d", "d,b,a,c", "3 1 0 2"],
+    ["lines change places, and two of them are equal", "a,,b,,c", "c,,b,,a", "4 1 2 3 0"],
+    ["all lines are other ones", "a,b", "c,d,e", "0 1 -"],
+  ])("%s", (_, before, now, places) => {
+    expect(placesAfter(before.split(","), now.split(","))).toBe(places);
+  });
+
+  it("the user's text, tick and focus stay in their line when another blank line gets a text", () => {
+    placesAfter(["Anna", "", ""], ["Anna", "", ""]);
+    const mine = all("input")[2] as HTMLInputElement;
+    mine.focus();
+    mine.value = "mine";
+    mine.dispatchEvent(new Event("input", { bubbles: true }));
+    send({ 0: ops(["Anna", "", ""], ["Anna", "Bob", ""]) });
+    const texts = () => all("input").map((el) => (el as HTMLInputElement).value);
+    expect([texts(), document.activeElement]).toEqual([["Anna", "Bob", "mine"], mine]);
+    send({ 0: ops(["Anna", "Bob", ""], ["Eve", "Bob", ""]) });
+    expect([texts(), document.activeElement]).toEqual([["Eve", "Bob", "mine"], mine]);
+  });
+
+  it("each line keeps its place in 300 random lists", () => {
+    let seed = 5;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let run = 0; run < 300; run++) {
+      const before = Array.from({ length: 2 + next(8) }, () => ["", "", "a", "b", "c"][next(5)]);
+      const at = next(before.length);
+      const now = before.map((text, i) => (i === at ? "new" : text));
+      expect(placesAfter(before, now)).toBe(before.map((_, i) => i).join(" "));
+      wrapper.innerHTML = "";
+    }
+  });
+});

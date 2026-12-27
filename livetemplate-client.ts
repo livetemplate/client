@@ -190,6 +190,8 @@ export class LiveTemplateClient {
   private changes: Changes | undefined;
   /** The changes of the update that runs now, for the look after it. */
   private lookAt: Changes | undefined;
+  /** What the user typed in an editor of the page, until the user leaves it. */
+  private readonly edited = new Set<Node>();
   /** What the user made in the page, and the rule for it. */
   private readonly user = new UserState({
     newest: () => this.actions.newest,
@@ -1014,7 +1016,7 @@ export class LiveTemplateClient {
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
     this.forgetChanges();
-    this.changes = new Changes(this.wrapperElement).watch(true);
+    this.changes = new Changes(this.wrapperElement, this.edited).watch(true);
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
@@ -2309,7 +2311,7 @@ export class LiveTemplateClient {
     // The action still completed, so updateDOM uses its reply. Without it, an action
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
-    const watch = this.changes ?? new Changes(element);
+    const watch = this.changes ?? new Changes(element, this.edited);
     const hooks = new PageHooks(this.user, this.changes, watch);
     if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
       decide(rules, "z1");
@@ -2339,6 +2341,8 @@ export class LiveTemplateClient {
     this.stage = "patch";
     memory.touch(changes?.takeParents()?.keys());
     memory.scriptChanged(changes?.takeChanged() ?? []);
+    memory.cameBack(changes?.takeBack() ?? []);
+    memory.drew(changes?.takeDrawn() ?? [], true);
     watch.patch();
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
@@ -2359,9 +2363,10 @@ export class LiveTemplateClient {
       patch(element, parsePage(element, full.html), hooks, memory, full);
     } finally {
       memory.touchedInUpdate(watch.patched());
+      memory.drew(watch.takeDrawn());
       if (this.lookAt !== watch) watch.stop();
       // A script can change the page from here on, for example when a field gets the focus back.
-      this.changes = new Changes(element).watch(true);
+      this.changes = new Changes(element, this.edited).watch(true);
       emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
   }

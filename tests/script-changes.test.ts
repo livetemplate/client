@@ -1,7 +1,8 @@
 /**
  * What a page script did beside the client, and what is left of it after the next update.
  * The rule: an update puts the page of the server back. Only a row stays as the script left
- * it if its list says itself which rows changed, and if its rows have a key and no list.
+ * it if its list says itself which rows changed, and if its rows are known by a data-key,
+ * with no list in them and no text between them. The released client did the same.
  */
 import { LiveTemplateClient } from "../livetemplate-client";
 import { Changes } from "../state/changes";
@@ -102,7 +103,121 @@ describe("what a script changed in a row with a key", () => {
   });
 });
 
+describe("a row that the update moves or leaves alone, in a list that is not known by its data-key", () => {
+  const KINDS: [string, string[], string, (key: string) => object][] = [
+    ["an id", ['<li id="', '"><button>Up</button></li>'], "0", (k) => ({ 0: k })],
+    ["an id before a different data-key", ['<li id="row-', '" data-key="', '"><button>Up</button></li>'], "1", (k) => ({ 0: k, 1: k })],
+    ["a comma after each row", ['<li data-key="', '"><button>Up</button></li>, '], "0", (k) => ({ 0: k })],
+    ["no key", ["<li>", "<button>Up</button></li>"], "_k", (k) => ({ 0: k, _k: `00000000000${k}` })],
+  ];
+  const key = (k: string, idKey: string) => (idKey === "_k" ? `00000000000${k}` : k);
+
+  it.each(KINDS)("%s: the button that says Moving... goes back", (_, s, idKey, make) => {
+    const d = ["a", "b", "c"].map(make);
+    for (const ops of [[["o", ["b", "a", "c"].map((k) => key(k, idKey))]], [["a", [make("d")]]], [["r", key("c", idKey)]]]) {
+      send({ s: ["<ul>", "</ul>"], 0: { s, d, m: { idKey } } });
+      const button = wrapper.querySelectorAll("button")[1];
+      button.textContent = "Moving...";
+      send({ 0: ops });
+      expect([button.isConnected, button.textContent]).toEqual([true, "Up"]);
+    }
+  });
+
+  it("a data-key with an equal id before it is a data-key", () => {
+    const s = ['<li id="', '" data-key="', '"><button>Up</button></li>'];
+    const twice = (k: string) => ({ 0: k, 1: k });
+    send({ s: ["<ul>", "</ul>"], 0: { s, d: ["a", "b"].map(twice), m: { idKey: "1" } } });
+    $("button").textContent = "Moving...";
+    send({ 0: [["a", [twice("c")]]] });
+    expect($("button").textContent).toBe("Moving...");
+  });
+});
+
+describe("a cell that the user edits in place", () => {
+  const KINDS: [string, string[], string][] = [
+    ["a data-key", ['<li data-key="', '"><b contenteditable="true">12.50</b></li>'], "0"],
+    ["an id", ['<li id="', '"><b contenteditable="true">12.50</b></li>'], "0"],
+  ];
+  it.each(KINDS)("shows the text of the server after the user left it, if the app refuses the new one: %s", (_, s, idKey) => {
+    // jsdom does not know contenteditable
+    Object.defineProperty(HTMLElement.prototype, "isContentEditable", { configurable: true, get() { return !!this.closest("[contenteditable]"); } });
+    try {
+      send({ s: ["<p>", "</p><ul>", "</ul>"], 0: "1", 1: { s, d: [{ 0: "a" }, { 0: "b" }], m: { idKey } } });
+      const cell = $("b");
+      cell.tabIndex = 0;
+      send({ 0: "2" });
+      cell.focus();
+      cell.firstChild!.nodeValue = "abc";
+      send({ 0: "3" });
+      send({ 0: "4" });
+      expect(cell.textContent).toBe("abc");
+      cell.blur();
+      send({ 0: "5" });
+      expect(cell.textContent).toBe("12.50");
+    } finally {
+      delete (HTMLElement.prototype as any).isContentEditable;
+    }
+  });
+});
+
+describe("what a script takes out, changes and puts back", () => {
+  /** jsdom gives the records to an observer after the script, as a browser does. */
+  const later = () => new Promise((done) => setTimeout(done));
+  it.each([["a row", A], ["the list", "ul"], ["a section around it", "section"]])("is the page of the server again: %s", async (_, css) => {
+    for (const change of [() => ($(A).className = "x"), () => ($(`${A} b`).textContent = "x")]) {
+      send(page(["<p>", "</p><section><ul>", "</ul></section>"]));
+      send({ 0: "2" });
+      const el = $(css);
+      const row = $(A);
+      const [parent, next] = [el.parentNode!, el.nextSibling];
+      document.body.append(el);
+      await later();
+      const before = wrapper;
+      wrapper = document.body; // the element is outside now
+      change();
+      wrapper = before;
+      await later();
+      parent.insertBefore(el, next);
+      await later();
+      send({ 0: "3" });
+      expect([$(A) === row, $(A).className, $(`${A} b`).textContent]).toEqual([true, "", "a"]);
+    }
+  });
+});
+
+it("an update of an element outside the page puts back what a script changed in it", () => {
+  wrapper.remove();
+  send(page());
+  send({ 0: "2" });
+  $(`${A} b`).textContent = "x";
+  $(A).className = "x";
+  send({ 0: "3" });
+  expect([$(A).className, $(`${A} b`).textContent]).toEqual(["", "a"]);
+});
+
 describe("an element that draws itself", () => {
+  it.each<[string, any, any, any]>([
+    ["a text", { s: ["<x-badge>", "</x-badge>"], 0: "3 new" }, { 0: "" }, { 0: "4 new" }],
+    ["a different part of the template", { s: ["", ""], 0: { s: ["<x-badge>3 new</x-badge>"] } }, { 0: { s: ["<x-badge></x-badge>"] } }, { 0: { s: ["<x-badge>4 new</x-badge>"] } }],
+    ["the HTML of a slot", { s: ["", ""], 0: "<x-badge>3 new</x-badge>" }, { 0: "<x-badge></x-badge>" }, { 0: "<x-badge>4 new</x-badge>" }],
+  ])("gets empty when the server takes its content away: %s", (_, first, empty, again) => {
+    send(first);
+    send(empty);
+    expect($("x-badge").outerHTML).toBe("<x-badge></x-badge>");
+    send(again);
+    expect($("x-badge").textContent).toBe("4 new");
+    send(empty);
+    expect($("x-badge").outerHTML).toBe("<x-badge></x-badge>");
+  });
+
+  it("gets empty in a list without a key", () => {
+    const s = ["<li>", "<x-badge>", "</x-badge></li>"];
+    const chat = (name: string, n: string, k: string) => ({ 0: name, 1: n, _k: `00000000000${k}` });
+    send({ s: ["<ul>", "</ul>"], 0: { s, d: [chat("a", "3", "1"), chat("b", "", "2")], m: { idKey: "_k" } } });
+    send({ 0: [["r", "000000000001"], ["p", [chat("a", "", "3")]]] });
+    expect([...wrapper.querySelectorAll("x-badge")].map((el) => el.innerHTML)).toEqual(["", ""]);
+  });
+
   it("keeps what it drew, if the template has nothing in it", () => {
     const chart = (n: string) => ({ s: ['<my-chart data-n="', '"></my-chart>'], 0: n });
     send(chart("1"));
