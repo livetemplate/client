@@ -3,6 +3,7 @@ import { countControlKeys } from "../utils/control-key";
 import { decodeKey } from "../utils/decode-key";
 import {
   cloneOf,
+  closest,
   contains,
   countOf,
   documentOf,
@@ -63,6 +64,8 @@ export class PageBefore {
   readonly stale: Set<Node>;
   /** The elements in which a script changed the children of an element since the last patch. */
   readonly changed: Set<Node>;
+  /** The rows that keep what a script changed in them. */
+  readonly kept = new Set<Node>();
   /** The elements with something in them that the client owns. */
   readonly owned: Set<Node>;
   /** The element with the focus, and those around it. */
@@ -76,7 +79,7 @@ export class PageBefore {
   ) {
     this.refused = new Set(memory.staleIn(root, (el) => hooks.skip(el)));
     this.stale = pathsTo(this.refused, root);
-    this.changed = pathsTo([...memory.changed].filter((n): n is Element => contains(root, n)), root);
+    this.changed = pathsTo(memory.changedIn(root), root);
     this.owned = pathsTo(hooks.owned(root), root);
     const { activeElement } = documentOf(root);
     this.focused = pathsTo(activeElement && contains(root, activeElement) ? [activeElement] : [], root);
@@ -237,11 +240,14 @@ export class Plan {
   readonly adoptedIn = new Map<Element, Adoption[]>();
   readonly listsIn = new Map<Element, Element[]>();
   private readonly visited = new Set<Element>();
+  /** The elements whose children change places. */
+  readonly sorted: Element[] = [];
 
   /** How often the page or the new HTML has the key of a field. */
   private fields: Map<string, number> | undefined;
   private readonly parsed = new Map<string, Element[]>();
   private readonly spaces = new Map<RowForm, ChildNode[]>();
+  private readonly compares = new Map<RowPlan, boolean>();
 
   constructor(
     private readonly live: Element,
@@ -264,6 +270,19 @@ export class Plan {
     }
     this.look(findFrom(to, LOOK_INSIDE));
     this.hasShadows = findAll(to, "template[shadowrootmode]").length > 0;
+  }
+
+  /** A listener had the new HTML of an element, and can have taken something out of it. */
+  private wasGiven(to: Element): void {
+    this.look(findFrom(to, LOOK_INSIDE));
+    this.marks?.parts.forEach((parts, parent) => {
+      if (!contains(to, parent)) return;
+      const isHere = (el: Element): boolean => parentOf(el) === parent;
+      this.marks!.parts.set(parent, parts.flatMap((part): Part[] => {
+        if (part.kind === "slot") return [{ ...part, els: part.els.filter(isHere) }];
+        return part.kind === "empty" || isHere(part.el) ? [part] : [];
+      }));
+    });
   }
 
   private look(els: Iterable<Element>): void {
@@ -291,12 +310,17 @@ export class Plan {
     if (same && !look) return undefined;
     const plan: ElementPlan = { live, to, differs: true, field: false };
     // A listener reads it and can write in it, and the page then gets what it wrote.
+    let asSent: Node | undefined;
     const inFull = (): Element => {
       this.fillRows(to);
-      this.look(findFrom(to, LOOK_INSIDE));
+      asSent = cloneOf(to, true);
       return to;
     };
-    if (!hooks.guard(live, inFull)) return { ...plan, refused: inFull };
+    if (!hooks.guard(live, inFull)) {
+      // The page is asked again later, and gets what the server sent each time.
+      return { ...plan, refused: () => cloneOf(asSent ?? inFull(), true) as Element };
+    }
+    if (asSent) this.wasGiven(to);
     let written = hooks.own(live, to);
     if (hooks.skip(live)) {
       memory.leave(live, stale.has(live));
@@ -313,7 +337,7 @@ export class Plan {
 
     plan.differs = !same;
     plan.field = this.looks.has(to) && matches(to, FIELDS);
-    plan.content = contentOf(live, to);
+    plan.content = contentOf(live, to, !!this.marks?.parts.has(to));
     if (plan.content === undefined) plan.inside = this.planChildren(live, to, same, unsure);
     return same && !plan.field && !plan.content && !plan.inside ? undefined : plan;
   }
@@ -353,6 +377,8 @@ export class Plan {
       texts = [];
     }
     for (const el of gone) this.gone.add(el);
+    let last = -1;
+    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push(live);
     return { live, to, texts: [], plans: [], places, end: texts, gone };
   }
 
@@ -659,10 +685,26 @@ export class Plan {
     return free;
   }
 
+  /**
+   * Whether the update puts back what a script changed in the rows of this list. Only a
+   * list whose rows have a key, and no list in them, is left alone, and only if the update
+   * itself says which of its rows changed. Page scripts depend on both: a button that says
+   * "Adding..." goes back, and a translated row stays when a new one comes.
+   */
+  private comparesRows(plan: RowPlan, live: Element): boolean {
+    let compares = this.compares.get(plan);
+    if (compares === undefined) {
+      const { isTop, key, old, now } = plan;
+      compares = !isTop || !key || !!closest(live, "[lvt-guard]") || [old!, now].some(({ d }) => d.some(holdsList));
+      this.compares.set(plan, compares);
+    }
+    return compares;
+  }
+
   /** Divides a run into the runs that follow each other in the page. One without elements has rows that are not known. */
   private cut({ el, list, first, count }: RowsPart, plan: RowPlan, rows: PageRows, live: Element): Place[] {
-    const { from, now } = plan;
-    const { changed } = this.page;
+    const { from } = plan;
+    const { changed, kept } = this.page;
     const pieces: Place[] = [];
     const stale = rows.isKnown && this.page.staleIn(live);
     // If a script changed the children, the texts between the rows can be others too.
@@ -671,8 +713,10 @@ export class Plan {
     const stays = (i: number): boolean => {
       const row = rows.els[from[i]];
       if (!rows.isKnown || !row || (stale && stale.has(row))) return false;
-      // A script can have changed the list in it, for example with a card that the user drags.
-      return !changed.has(row) || !holdsList(now.d[i]);
+      if (!changed.has(row)) return true;
+      if (this.comparesRows(plan, live)) return false;
+      kept.add(row);
+      return true;
     };
     const end = first + count;
     for (let i = first; i < end; ) {
@@ -909,7 +953,7 @@ function addPath(paths: Set<Node>, from: Node | null, root: Node): void {
   for (let n = from; n && !paths.has(n); n = n === root ? null : parentOf(n)) paths.add(n);
 }
 
-export function pathsTo(els: Iterable<Element>, root: Element): Set<Node> {
+export function pathsTo(els: Iterable<Node>, root: Element): Set<Node> {
   const paths = new Set<Node>();
   for (const el of els) addPath(paths, el, root);
   return paths;
@@ -919,8 +963,10 @@ export function pathsTo(els: Iterable<Element>, root: Element): Set<Node> {
  * The write for an element whose content is one piece. Null when it is right already,
  * and undefined for an element with other content.
  */
-function contentOf(live: Element, to: Element): (() => void) | null | undefined {
+function contentOf(live: Element, to: Element, hasMark: boolean): (() => void) | null | undefined {
   const name = nameOf(to);
+  // The element can draw itself, for example from its attributes, and the template has nothing for it.
+  if (name.includes("-") && !hasMark && isEmpty(to) && !isEmpty(live)) return null;
   if (name === "TEMPLATE") {
     if (htmlOf(live) === htmlOf(to)) return null;
     return () => {
@@ -935,6 +981,8 @@ function contentOf(live: Element, to: Element): (() => void) | null | undefined 
   }
   return undefined;
 }
+
+const isEmpty = (el: Element): boolean => !firstElementOf(el) && !textOf(el)!.trim();
 
 /** Whether two elements follow each other, with only these texts and comments between them. */
 function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {

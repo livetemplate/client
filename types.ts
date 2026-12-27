@@ -55,11 +55,17 @@ export interface UpdateResponse {
   /**
    * The number of the action that caused the update: in its reply, which has `meta`,
    * and in its later results, which have none. Core repeats what the client gave the
-   * action. A push has no number, and an event of Stream is a push too.
+   * action. A push has no number. An event of Stream has the number of the action that
+   * started the stream.
    */
   answers?: number;
   /** Fields and elements that show the value of the server again (ctx.ResetField): names and ids. */
   reset?: string[];
+  /**
+   * The fields whose value the app read in the action. Only the answer to an action has it
+   * that went out with `auto`. An older core does not send it.
+   */
+  read?: string[];
 }
 
 import type { Logger, LogLevel } from "./utils/logger";

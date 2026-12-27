@@ -105,6 +105,12 @@ describe("2: lvt-on:click of a checkbox or a radio button", () => {
     expect(after(null, clicks(1, "red"), edits("red", 1), gets(reply(click(1)))).write).toBeNull();
   });
 
+  it("leaves the tick if the template never writes one, but not after a refusal", () => {
+    const isUnknown = (f: Field): Decision => ({ field: { ...f, isUnknown: true }, keptBack: false, hold: [] });
+    expect(after(false, clicks(1, true), isUnknown, gets(reply(click(1)))).write).toBeUndefined();
+    expect(after(false, clicks(1, true), isUnknown, gets(reply(click(1), undefined, "refused"))).write).toBe(false);
+  });
+
   it("writes nothing for a lost action, a later edit or a later result", () => {
     expect(after(false, clicks(1, true), (f) => rule.saveEnds(f, { n: 1, result: "lost" })).write).toBeUndefined();
     expect(after("a", clicks(1, "b"), edits("c", 1), gets(reply(click(1)))).write).toBeUndefined();
@@ -245,6 +251,76 @@ describe("an automatic save, for which the user did not ask", () => {
     const d = after("", ...steps, gets(reply(automatic(2))), edits("a", 2), gets(push("ab")));
     expect(d).toMatchObject({ keptBack: true, field: { shown: "a" } });
   });
+});
+
+describe("an automatic save whose field the app read", () => {
+  /** Core names the fields that Change() read. It can have refused, cleaned or stored the text. */
+  const read = (n: number, value?: Value): Update => ({ ...reply(automatic(n), value), read: true });
+  const isSaved = [edits("bad"), saves(automatic(1), "bad"), gets(read(1))];
+
+  it("lets the change of a different person in as soon as the user is not in the field", () => {
+    expect(after("ok", ...isSaved, gets({ ...push("theirs"), focused: true })).write).toBeUndefined();
+    expect(after("ok", ...isSaved, gets(push("theirs"))).write).toBe("theirs");
+    // The value came while the user was in the field. The next update shows it.
+    expect(after("ok", ...isSaved, gets({ ...push("theirs"), focused: true }), gets({ from: "push" })).write).toBe("theirs");
+  });
+
+  it("writes nothing itself, so a refused text stays for the user", () => {
+    expect(after("ok", ...isSaved).write).toBeUndefined();
+    expect(after("ok", ...isSaved, gets(push("ok"))).write).toBeUndefined();
+  });
+
+  it("without `read`, as from an older core, the text stays", () => {
+    const d = after("ok", edits("bad"), saves(automatic(1), "bad"), gets(reply(automatic(1))), gets(push("theirs")));
+    expect(d.write).toBeUndefined();
+    expect(d.keptBack).toBe(true);
+  });
+
+  it("does not count for a text that the user typed after it, or whose later save is lost", () => {
+    expect(after("ok", ...isSaved, edits("bad2", 1), gets(push("theirs"))).write).toBeUndefined();
+    const lost = [saves(automatic(2), "bad"), (f: Field) => rule.saveEnds(f, { n: 2, result: "lost" })];
+    expect(after("ok", ...isSaved, ...lost, gets(push("theirs"))).write).toBeUndefined();
+  });
+
+  it("does not count after a submit that the server refused", () => {
+    const d = after("ok", ...isSaved, saves(click(2), "bad"), gets(reply(click(2), undefined, "refused")), gets(push("theirs")));
+    expect(d.write).toBeUndefined();
+  });
+});
+
+describe("a lost save goes out again", () => {
+  const isLost = [edits("mine"), saves(automatic(1), "mine"), (f: Field) => rule.saveEnds(f, { n: 1, result: "lost" })];
+  const field = (...steps: ((f: Field) => Decision)[]) => after("old", ...steps).field;
+
+  it("if the server does not have the text", () => {
+    expect(rule.canRepeat(field(...isLost, gets({ from: "connect", value: "old" })))).toBe(true);
+    expect(rule.canRepeat(field(...isLost, gets({ from: "connect", value: "mine" })))).toBe(false);
+  });
+
+  it("but not over the newer text of a different person", () => {
+    expect(rule.canRepeat(field(...isLost, gets({ from: "connect", value: "theirs" })))).toBe(false);
+    expect(rule.canRepeat(field(edits("mine"), saves(automatic(1), "mine"), gets(push("theirs"))))).toBe(false);
+    // The user types on, sees the text, and it is the newest.
+    const typed = field(...isLost, gets({ from: "connect", value: "theirs" }), edits("mine too", 1));
+    expect(rule.canRepeat(typed)).toBe(true);
+  });
+
+  it("and not if a later submit has the field", () => {
+    const f = field(edits("mine"), saves(automatic(1), "mine"), saves(click(2), "mine"));
+    expect([rule.isInLaterAction(f, 1), rule.isInLaterAction(f, 2)]).toEqual([true, false]);
+    expect(rule.isInLaterAction(field(edits("mine"), saves(automatic(1), "mine"), saves(automatic(2), "mine")), 1)).toBe(false);
+  });
+});
+
+it("many saves without a proof do not stay in the memory", () => {
+  let f = rule.newField("");
+  for (let n = 1; n <= 100; n++) {
+    f = rule.userEdits(f, "x".repeat(n), n - 1).field;
+    f = rule.saveStarts(f, automatic(n), "x".repeat(n)).field;
+    f = rule.update(f, reply(automatic(n))).field;
+  }
+  expect(f.lost.length).toBeLessThanOrEqual(9);
+  expect(f.lost[f.lost.length - 1].n).toBe(100);
 });
 
 describe("the saves that count", () => {

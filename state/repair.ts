@@ -12,6 +12,8 @@ export interface Reply {
   answers?: number;
   /** The names of ctx.ResetField. A push can have them too. */
   reset?: string[];
+  /** The fields that the app read in an automatic action. */
+  read?: string[];
   /** The submission whose form it opens, or 0. */
   submission: number;
   /** Set for an answer over HTTP: a full page from the socket does not have its change. */

@@ -70,7 +70,7 @@ describe.each(["details", "dialog"])("the open state of a <%s>", (tag) => {
   it("stays if the user was faster than the script of the page", () => {
     wrapper.innerHTML = `<${tag} id="x" open><p>a</p></${tag}>`;
     client.user.attach(wrapper);
-    client.cause = { from: "connect" };
+    client.sentNow = { cause: { from: "connect" } };
     show(tag, "", "b");
     expect(isOpen(tag)).toBe(true);
     show(tag, "", "c");

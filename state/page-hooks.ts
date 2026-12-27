@@ -69,7 +69,8 @@ export class PageHooks implements PatchHooks {
   }
 
   own(live: Element, to: Element): boolean {
-    let written = preserveOneShotGuards(live, to);
+    let written = this.fields.keepAttributes(live, to);
+    if (preserveOneShotGuards(live, to)) written = true;
     if (reapplyClientOwnedState(live, to)) written = true;
     if (hasAttribute(live, "lvt-ignore-attrs")) {
       keepAttributes(live, to);

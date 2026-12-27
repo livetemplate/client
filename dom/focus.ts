@@ -57,7 +57,9 @@ export class FocusKeeper {
   private entered({ target, relatedTarget: from }: FocusEvent): void {
     if (this.before || !(target instanceof Element)) return;
     this.waits = undefined;
-    this.cameFrom = from instanceof HTMLElement && kindOf(from) === "text" && !kindOf(target) ? stateOf(from) : undefined;
+    if (kindOf(target) || !(from instanceof HTMLElement)) this.cameFrom = undefined;
+    else if (kindOf(from)) this.cameFrom = kindOf(from) === "text" ? stateOf(from) : undefined;
+    // From one suggestion to the next one, the user still comes from the field.
   }
 
   private left(target: EventTarget | null): void {
@@ -82,16 +84,19 @@ export class FocusKeeper {
 
   /**
    * After an update, or after something unlocked an element. If the element with the focus
-   * is gone, the field gets it from which the user came to this element, for example to a
-   * list of suggestions.
+   * is gone or hidden, the field gets it from which the user came to this element, for
+   * example to a list of suggestions.
    */
   giveBack(): void {
     const { before = this.waits, root } = this;
     this.before = undefined;
-    const { activeElement, body } = document;
-    if (!root || !before || (activeElement && activeElement !== body)) return;
+    const { activeElement: at, body } = document;
+    if (!root || !before) return;
+    // The browser takes the focus from a hidden element only when it draws the page.
+    const isHidden = !!this.cameFrom && (!at || at === body || at === before.el) && isInPage(before.el) && !isShown(before.el);
+    if (at && at !== body && !isHidden) return;
     this.waits = undefined;
-    const same = sameElement(root, before);
+    const same = isHidden ? undefined : sameElement(root, before);
     const state = same ? before : this.cameFrom;
     const el = same ?? (state && sameElement(root, state));
     if (!el || !state) return;
@@ -108,8 +113,10 @@ export class FocusKeeper {
 
 /** False for an element that is locked or hidden. The browser takes the focus away from it. */
 export function canHaveFocus(el: Element): boolean {
-  return !matches(el, ":disabled,[inert],[inert] *") && el.checkVisibility?.({ visibilityProperty: true }) !== false;
+  return !matches(el, ":disabled,[inert],[inert] *") && isShown(el);
 }
+
+const isShown = (el: Element): boolean => el.checkVisibility?.({ visibilityProperty: true }) !== false;
 
 function stateOf(el: HTMLElement): Focused {
   const state: Focused = { el };
@@ -141,7 +148,7 @@ function putCaret(el: HTMLElement, [anchor, anchorAt, focus, focusAt]: [Node, nu
 const FIELD = /^(INPUT|TEXTAREA|SELECT)$/;
 
 /** The fields with the id of this one, or with its name. */
-function fieldsLike(root: Element, el: HTMLElement): Element[] {
+export function fieldsLike(root: Element, el: Element): Element[] {
   const name = getAttribute(el, "name");
   const selector = el.id ? `[id="${cssEscape(el.id)}"]` : name ? `[name="${cssEscape(name)}"]` : undefined;
   if (!selector || !FIELD.test(nameOf(el))) return [];

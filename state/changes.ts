@@ -1,5 +1,8 @@
 import { countOf, findFrom, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
 
+/** With so many notes, those go that are of elements outside the page. */
+const FEW = 100;
+
 /**
  * The elements that can need a handler since the last look for lvt-* attributes:
  * those that an update, a script or a handler added, and those that an update changed.
@@ -13,16 +16,18 @@ export class Changes {
   private readonly roots = new Set<Element>();
   /** How often the children of each element changed. Undefined if it did not watch all the time. */
   private parents: Map<Node, number> | undefined;
-  private enough = 1000;
+  /** The nodes that a script changed: the children, an attribute or the text. */
+  private changed = new Set<Node>();
+  private enough = FEW;
   private isPatch = false;
   private readonly observer = new MutationObserver((records) => this.note(records));
 
   constructor(readonly element: Element) {}
 
-  /** Notes each element that comes into the page. */
-  watch(): this {
+  /** Notes each element that comes into the page. `all`: also each attribute and each text that changes. */
+  watch(all = false): this {
     this.parents ??= new Map();
-    this.observer.observe(this.element, { childList: true, subtree: true });
+    this.observer.observe(this.element, { childList: true, subtree: true, attributes: all, characterData: all });
     return this;
   }
 
@@ -32,6 +37,14 @@ export class Changes {
     const { parents } = this;
     this.parents = undefined;
     return parents;
+  }
+
+  /** The nodes that a script changed since the last call. */
+  takeChanged(): Set<Node> {
+    this.note(this.observer.takeRecords());
+    const { changed } = this;
+    this.changed = new Set();
+    return changed;
   }
 
   /**
@@ -107,20 +120,33 @@ export class Changes {
 
   /** On a page without updates, a script can make new elements for hours. */
   private forgetGone(): void {
-    if (!this.parents || this.parents.size < this.enough) return;
-    for (const n of this.parents.keys()) if (!isInPage(n)) this.parents.delete(n);
-    this.enough = Math.max(1000, 2 * this.parents.size);
+    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.roots];
+    if (all.every(({ size }) => size < this.enough)) return;
+    for (const nodes of all) for (const n of nodes.keys()) if (!isInPage(n)) nodes.delete(n as Element);
+    this.enough = Math.max(FEW, ...all.map(({ size }) => 2 * size));
   }
 
   private note(records: MutationRecord[]): void {
-    if (!this.isPatch) this.forgetGone();
-    for (const { target, addedNodes, removedNodes } of records) {
-      this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
+    // The text that the user types in such an element is no change of a script.
+    const active = this.isPatch || records.length === 0 ? null : (document.activeElement as HTMLElement | null);
+    const editor = active?.isContentEditable ? active : null;
+    for (const { type, target, addedNodes, removedNodes } of records) {
+      // A chart that draws itself again and again leaves many elements that nobody needs.
+      const isHere = this.isPatch || isInPage(target);
+      if (isHere && !this.isPatch && !editor?.contains(target)) this.changed.add(target);
+      if (type !== "childList") continue;
+      if (isHere) this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
       if (this.isPatch) continue;
-      removedNodes.forEach((n) => this.roots.delete(n as Element));
+      removedNodes.forEach((n) => {
+        this.roots.delete(n as Element);
+        if (isInPage(n)) return; // it moved
+        this.changed.delete(n);
+        this.parents?.delete(n);
+      });
       addedNodes.forEach((n) => {
         if (isElement(n)) this.add(n);
       });
     }
+    if (!this.isPatch) this.forgetGone();
   }
 }

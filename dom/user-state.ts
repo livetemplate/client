@@ -4,8 +4,8 @@ import type { FieldRule } from "../state/patch";
 import { sentValue } from "../state/sent-value";
 import * as rule from "../state/user-edits";
 import { holdAttributes } from "../state/update-record";
-import { findAll, findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
-import { canHaveFocus, FocusKeeper } from "./focus";
+import { attributesOf, findAll, findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
+import { canHaveFocus, fieldsLike, FocusKeeper } from "./focus";
 import { resetControl } from "./form-methods";
 import { OpenState } from "./open-state";
 import { rememberTicks } from "./radio-groups";
@@ -18,6 +18,8 @@ import {
 export interface Cause extends Pick<rule.Update, "from" | "ended" | "held"> {
   /** The names of ctx.ResetField. */
   reset?: readonly string[];
+  /** The fields that the app read in the automatic action that the update answers. */
+  read?: readonly string[];
   /** The page never shows it, and can have a part of its values. Only `reset` counts. */
   unseen?: boolean;
 }
@@ -42,9 +44,11 @@ interface Kept extends Control {
 /** A write of one of these removes the part of a date that the user typed. */
 const VALUES = rule.HELD_WHILE_PART_TYPED;
 /** A write of one of these stops the user in the middle of a word. */
-const LOCKS: readonly string[] = ["disabled", "readonly"];
+const LOCKS: readonly string[] = ["disabled", "readonly", "hidden", "inert"];
 const CLOCKS = new Set(["date", "time", "datetime-local", "month", "week"]);
 const CHOICES = new Set<Kind>(["radio", "one", "many"]);
+/** While the user is in such a field, a write of an attribute can disturb it. */
+const TYPED = new Set<Kind>(["text", "one", "many"]);
 
 /** What the client does for the fields. */
 export interface FieldHost {
@@ -54,6 +58,10 @@ export interface FieldHost {
   wrote(el: Element): void;
   /** ctx.ResetField has a name that is not in the page. */
   unknownName(name: string): void;
+  /** The template writes the ticks of the fields with this name. */
+  writesTicks(name: string): boolean;
+  /** The page as the server sent it the last time, without what the user and scripts did. */
+  served(): Element | undefined;
 }
 
 /** The events of a field that send the value of the field itself. */
@@ -75,6 +83,10 @@ export class UserState implements FieldRule {
   private groups: Kept[] = [];
   /** Set if an update takes elements away. */
   private restoreTicks: (() => void) | undefined;
+  /** The attributes that the server gave the field that the user is in. */
+  private served: { el: Element; attributes: Map<string, string> } | undefined;
+  /** The checkboxes and radio buttons that had a tick of the server at some time. */
+  private readonly ticked = new WeakSet<Element>();
   /** An update moves elements, which can send events that are not from the user. */
   private changing = false;
 
@@ -158,11 +170,12 @@ export class UserState implements FieldRule {
     if (!kind && !(live instanceof HTMLInputElement)) return this.open.update(live, to, write, this.isFirst);
     if (this.groups.length && (kind === "radio" || kindOf(to) === "radio") && !isEqual(live, to)) this.sawRadio(getAttribute(live, "name"), getAttribute(to, "name"));
     if (!kind || kindOf(to) !== kind) return this.becomes(el, kind, write);
-    const known =
-      this.kept.get(el) ?? (kind === "text" && el === this.current && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
+    const isInUse = el === this.current && TYPED.has(kind);
+    const known = this.kept.get(el) ?? (isInUse && !isEqual(el, to) ? this.keepAsShown(el, kind) : undefined);
     if (known) {
       if (known.field.part || this.isTyping(el)) holdBack(known, to, VALUES);
-      if (kind === "text" && el === this.current) holdBack(known, to, LOCKS);
+      if (isInUse) holdBack(known, to, LOCKS);
+      else forgetWaiting(known, LOCKS); // `to` has them
       write();
     } else if (kind === "text" || kind === "file") {
       writeWithValue(el as HTMLInputElement, to as HTMLInputElement, write);
@@ -170,9 +183,44 @@ export class UserState implements FieldRule {
       writeWithChoice({ el, kind }, to, write);
     } else {
       const wasTicked = (el as HTMLInputElement).defaultChecked;
+      if (wasTicked) this.ticked.add(el);
       write();
       if ((el as HTMLInputElement).defaultChecked !== wasTicked) tick(el as HTMLInputElement, !wasTicked);
     }
+  }
+
+  /**
+   * A script or the user changed the field that the user is in, for example its height, or
+   * the type of a password. This stays, and only what the server changed comes in the page.
+   * Writes on `to` what stays. True if it wrote something.
+   */
+  keepAttributes(live: Element, to: Element): boolean {
+    const kind = live === this.current ? kindOf(live) : undefined;
+    if (!kind || !TYPED.has(kind)) return false;
+    const now = attributeMap(live);
+    const wanted = attributeMap(to);
+    const other = [...new Set([...now.keys(), ...wanted.keys()])].filter((name) => !VALUES.includes(name) && now.get(name) !== wanted.get(name));
+    let stays = new Map<string, string | null>();
+    if (other.length) {
+      const served = this.served?.el === live ? this.served.attributes : this.findServed(live);
+      if (served) stays = new Map(other.filter((name) => served.get(name) === wanted.get(name)).map((name) => [name, now.get(name) ?? null]));
+    }
+    this.served = { el: live, attributes: wanted };
+    setAttributes(to, stays);
+    return stays.size > 0;
+  }
+
+  /** The user can be in the field for the first time, so nobody noted what the server gave it. */
+  private findServed(live: Element): Map<string, string> | undefined {
+    const page = this.host.served();
+    if (!page || !this.wrapper) return undefined;
+    const like = (root: Element): Element[] => {
+      const found = fieldsLike(root, live);
+      return found.length ? found : Array.from(findAll(root, "input,textarea,select"));
+    };
+    const [here, there] = [like(this.wrapper), like(page)];
+    const served = here.length === there.length ? there[here.indexOf(live)] : undefined;
+    return served && attributeMap(served);
   }
 
   /** The element becomes a control of a different kind, and shows what the server says. */
@@ -197,7 +245,7 @@ export class UserState implements FieldRule {
   }
 
   /** The rule looks at each field. The page has the new attributes. */
-  decide({ from, ended, held, reset, unseen }: Cause): void {
+  decide({ from, ended, held, reset, unseen, read }: Cause): void {
     const again = new Set(reset?.length ? this.named(reset, from) : undefined);
     for (const k of unseen ? again : this.records) {
       if (k.group && !this.findGroup(k)) continue;
@@ -211,7 +259,10 @@ export class UserState implements FieldRule {
       if (k.kind === "one" && !waiting) k.field = rule.firstChoiceIs(k.field, shownValue(k));
       const value = unseen ? undefined : serverValue(k, k.waiting);
       const focused = k.el === this.current;
-      this.carryOut(k, rule.update(k.field, { from, ended, held, value, reset: again.has(k), focused }));
+      // Not when the user leaves the field: the click on a button that sends it comes after that.
+      if (!focused) this.writeWaiting(k, LOCKS);
+      const isRead = !!read?.includes(k.el.name);
+      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused }));
     }
   }
 
@@ -260,7 +311,10 @@ export class UserState implements FieldRule {
   private clicked(el: Element): Kept | undefined {
     const kind = this.wrapper?.contains(el) ? kindOf(el) : undefined;
     if (kind !== "tick" && kind !== "radio") return undefined;
-    return this.kept.get(el) ?? this.keep(el as ControlElement, kind);
+    const k = this.kept.get(el) ?? this.keep(el as ControlElement, kind);
+    const isWritten = this.host.writesTicks(k.el.name) || (k.group ?? [k.el]).some((e) => (e as HTMLInputElement).defaultChecked || this.ticked.has(e));
+    k.field = { ...k.field, isUnknown: !isWritten };
+    return k;
   }
 
   /** A field can send its text again when it holds nothing of the user any more. */
@@ -274,11 +328,17 @@ export class UserState implements FieldRule {
     for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end));
   }
 
-  /** The page of the server has what the field shows. */
-  isStored(el: Element): boolean {
+  /** The server does not have the text of the field, and nobody else changed it there. */
+  canRepeat(el: Element): boolean {
     this.look();
     const field = this.kept.get(el)?.field;
-    return !field || rule.sameValue(field.server, field.shown);
+    return !!field && rule.canRepeat(field);
+  }
+
+  /** The user sent the field with a later action, for example the submit after a save of the draft. */
+  isInLaterAction(el: Element, n: number): boolean {
+    const field = this.kept.get(el)?.field;
+    return !!field && rule.isInLaterAction(field, n);
   }
 
   /** The user changed the field after action n started. */
@@ -349,6 +409,7 @@ export class UserState implements FieldRule {
     if (this.changing || !(target instanceof Element) || target === before) return;
     const isField = this.wrapper?.contains(target) && kindOf(target);
     this.current = isField ? (target as ControlElement) : undefined;
+    this.served = undefined;
     if (before) this.left(before);
   }
 
@@ -436,18 +497,13 @@ export class UserState implements FieldRule {
 
   /** The attributes with these names that waited come in the page. True if there was one. */
   private writeWaiting(k: Kept, names: readonly string[]): boolean {
-    const now = new Map([...(k.waiting ?? [])].filter(([name]) => names.includes(name)));
-    if (!now.size) return false;
-    now.forEach((_, name) => k.waiting!.delete(name));
+    const now = forgetWaiting(k, names);
     setAttributes(k.el, now);
-    holdAttributes(k.el, k.waiting!.keys());
-    if (!k.waiting!.size) k.waiting = undefined;
-    return true;
+    return now.size > 0;
   }
 
   private carryOut(k: Kept, { field, write, hold }: rule.Decision): void {
     k.field = field;
-    if (k.waiting && k.el !== this.current) this.writeWaiting(k, LOCKS);
     if (k.waiting && !hold.length && (write !== undefined || !this.isTyping(k.el))) {
       if (this.writeWaiting(k, VALUES) && write === undefined) showValue(k, field.shown);
     }
@@ -495,6 +551,18 @@ export class UserState implements FieldRule {
 
 /** The user typed only a part of a date, a time or a number. The browser gives no text for it. */
 const isPart = (el: ControlElement): boolean => el.validity.badInput;
+
+/** Takes the attributes with these names out of those that wait. */
+function forgetWaiting(k: Kept, names: readonly string[]): Map<string, string | null> {
+  const now = new Map([...(k.waiting ?? [])].filter(([name]) => names.includes(name)));
+  if (!now.size) return now;
+  now.forEach((_, name) => k.waiting!.delete(name));
+  holdAttributes(k.el, k.waiting!.keys());
+  if (!k.waiting!.size) k.waiting = undefined;
+  return now;
+}
+
+const attributeMap = (el: Element): Map<string, string> => new Map(Array.from(attributesOf(el), ({ name, value }) => [name, value]));
 
 /** Leaves these attributes as they are until the user is ready. */
 function holdBack(k: Kept, to: Element, names: readonly string[]): void {

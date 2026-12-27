@@ -18,6 +18,8 @@ export interface RowPlan {
   /** The attribute with the key. Undefined if the key is made from the content. */
   key: KeyAttribute | undefined;
   form: RowForm;
+  /** The operations of the update changed it, and it is directly in the template of the page. */
+  isTop: boolean;
 }
 
 export interface SlotBefore {
@@ -48,7 +50,7 @@ export interface Rendered {
  */
 export function render(tree: TreeNode, old?: TreeNode, changes?: Merged["lists"]): Rendered {
   forgetPieces();
-  const writer = new Writer(changes);
+  const writer = new Writer(tree, changes);
   const { slots, lists } = writer;
   const html = old ? writer.part(tree, old, false) : fullHTML(tree);
   // It looks at the rows of each list, so the first update of the page does not have to.
@@ -104,7 +106,7 @@ class Writer {
   /** The lists of which only the rows that changed are written. */
   private readonly short = new Set<TreeNode>();
 
-  constructor(private readonly changes?: Merged["lists"]) {}
+  constructor(private readonly tree: TreeNode, private readonly changes?: Merged["lists"]) {}
 
   /** By the list y of core's inspect/stages.json. */
   rules(): RuleDecision[] {
@@ -182,7 +184,8 @@ class Writer {
     const from = this.placesOf(list, before, form.tag === oldForm.tag ? old : undefined);
     if (!rowsAreElements(list, form, old, from)) return undefined;
 
-    const number = this.lists.push({ old, now: list, from, key: keyAttribute(statics), form }) - 1;
+    const isTop = !!this.changes?.has(list) && Object.values(this.tree).includes(list);
+    const number = this.lists.push({ old, now: list, from, key: keyAttribute(statics), form, isTop }) - 1;
     if (rows.length === 0) {
       this.marks++;
       this.short.add(list);

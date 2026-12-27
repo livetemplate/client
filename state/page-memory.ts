@@ -1,6 +1,6 @@
 import type { TreeNode } from "../types";
 import type { NodeKeys } from "../utils/node-key";
-import { contains, isInPage } from "../utils/read-node";
+import { contains, isInPage, parentOf } from "../utils/read-node";
 
 /** What Patch remembers of one page. */
 export class PageMemory {
@@ -18,8 +18,8 @@ export class PageMemory {
   private forgot = false;
   /** The elements whose children a script changed since an update looked at all of them. */
   private touched = new WeakSet<Node>();
-  /** The same, but only since the last patch. */
-  readonly changed = new Set<Node>();
+  /** The nodes that a script changed in any way, and that no update compared since then. */
+  private changed = new Set<Node>();
   /** If nobody saw what the scripts did: the elements that an update looked at after that. */
   private seen: WeakSet<Node> | undefined = new WeakSet();
   /** How often this update itself changed the children of an element. */
@@ -69,9 +69,26 @@ export class PageMemory {
     else {
       for (const parent of parents) {
         this.touched.add(parent);
-        this.changed.add(parent);
       }
     }
+  }
+
+  /** A script changed the children, an attribute or the text of these nodes. */
+  scriptChanged(nodes: Iterable<Node>): void {
+    for (const n of nodes) this.changed.add(n);
+  }
+
+  changedIn(root: Element): Node[] {
+    return [...this.changed].filter((n) => contains(root, n));
+  }
+
+  /** An update compared what is in `root`, but not what is in these rows. */
+  compared(root: Element, without: Set<Node>): void {
+    const isIn = (n: Node): boolean => {
+      for (let at: Node | null = n; at; at = parentOf(at)) if (without.has(at)) return true;
+      return false;
+    };
+    for (const n of this.changed) if (without.size === 0 || !isInPage(n) || (contains(root, n) && !isIn(n))) this.changed.delete(n);
   }
 
   /** The update adds, moves or removes a child of an element. */
@@ -81,7 +98,9 @@ export class PageMemory {
 
   /** After an update: how often the children of each element changed. If that is more than the update did, a script did it too. */
   touchedInUpdate(changed: Map<Node, number> | undefined): void {
-    this.touch(changed && [...changed.keys()].filter((parent) => changed.get(parent) !== this.own.get(parent)));
+    const touched = changed && [...changed.keys()].filter((parent) => changed.get(parent) !== this.own.get(parent));
+    this.touch(touched);
+    this.scriptChanged(touched ?? []);
   }
 
   isTouched(parent: Element): boolean {

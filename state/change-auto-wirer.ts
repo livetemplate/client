@@ -17,8 +17,8 @@ export interface ChangeMessage {
 export interface ChangeAutoWirerContext {
   getWrapperElement(): Element | null;
   send(message: ChangeMessage): void;
-  /** The page of the server has what the field shows. */
-  isStored(el: Element): boolean;
+  /** The server does not have the text of the field, and nobody else changed it there. */
+  canRepeat(el: Element): boolean;
 }
 
 /**
@@ -109,7 +109,7 @@ export class ChangeAutoWirer {
     for (const [el, { isDue, send }] of this.waiting) {
       if (!isDue) continue;
       this.waiting.delete(el);
-      if (el.isConnected && !this.context.isStored(el)) send();
+      if (el.isConnected && this.context.canRepeat(el)) send();
     }
   }
 
@@ -129,8 +129,9 @@ export class ChangeAutoWirer {
 
   /**
    * The connection failed before the answer to the save of this field came. The text of the
-   * field goes out again after the next update. It does so only one time, because this
-   * message can be the reason that the server closed the connection.
+   * field goes out again after the next update, if nobody else changed the value there. It
+   * does so only one time, because this message can be the reason that the server closed the
+   * connection.
    */
   sendAgain(el: HTMLElement): void {
     const save = this.saves.get(el);

@@ -298,6 +298,15 @@ describe("a save that waits for a pause in the typing", () => {
     expect(shows("note")).toBe("");
   });
 
+  it("does not go out again over the newer text of a different person", () => {
+    wait("note", "mine");
+    page.act("automatic", ["note"]);
+    page.close();
+    page.connect();
+    page.receive({ from: "connect", t: ++t, seq: 0, values: { ...FIRST, note: "theirs" }, reset: [] }, false);
+    expect(sent()).toEqual([["change", { note: "mine" }]]);
+  });
+
   it("has no text of a date that is typed only in part", () => {
     wait("day", "2020-10-10");
     user("day", "", "1");
@@ -573,6 +582,14 @@ describe("lvt-on:click of a checkbox or a radio button", () => {
     expect(el("c").checked).toBe(true);
   });
 
+  it("stays if the template never writes the tick, but not after a refusal", () => {
+    page.client.updateDOM(page.wrapper, { s: ['<input type="checkbox" name="d" lvt-on:click="toggle"><p>', "</p>"], 0: "" });
+    answer(click(el("d")), { 0: "one" }, false);
+    expect(el("d").checked).toBe(false);
+    answer(click(el("d")), { 0: "two" });
+    expect(el("d").checked).toBe(true);
+  });
+
   it("does not go back with the answer to the first of two clicks", () => {
     const first = click(el("c"));
     const second = click(el("c"));
@@ -593,4 +610,7 @@ it("a save of lvt-on:input is automatic, and one of lvt-on:change is not", () =>
   const { actions } = page.client;
   expect(sent().map(([action]) => action)).toEqual(["typed", "chose"]);
   expect([actions.isAutomatic(1), actions.isAutomatic(2)]).toEqual([true, false]);
+  // Core says which fields the app read, but only for an automatic action.
+  const auto = mockSockets.flatMap((s) => s.sent.map((m: string) => JSON.parse(m))).filter((m) => !m.action.startsWith("__")).map((m) => m.auto);
+  expect(auto).toEqual([true, undefined]);
 });

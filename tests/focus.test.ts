@@ -86,6 +86,30 @@ describe("the focus after an update", () => {
     expect(document.activeElement).toBe(find("div"));
   });
 
+  it("goes back to the field when the update hides the list of suggestions that has it", () => {
+    const list = (hidden: string) => show(`<input name="q" value="ber"><ul ${hidden}><li><button>Berlin</button></li></ul>`);
+    // Jsdom does not know what is hidden, and Chrome takes the focus away only later.
+    const { checkVisibility } = Element.prototype;
+    Element.prototype.checkVisibility = function () {
+      return !this.closest("[hidden]");
+    };
+    try {
+      list("");
+      find("input").focus();
+      find("input").setSelectionRange(1, 1);
+      find("button").focus();
+      list("hidden");
+      expect(document.activeElement).toBe(find("input"));
+      expect(find("input").selectionStart).toBe(1);
+      list("");
+      find("button").focus();
+      show(`<input name="q" value="ber"><ul class="new"><li><button>Berlin</button></li></ul>`);
+      expect(document.activeElement).toBe(find("button"));
+    } finally {
+      Element.prototype.checkVisibility = checkVisibility;
+    }
+  });
+
   it("is not taken from a button that a script focused during the update", () => {
     form("1", "q");
     const button = document.getElementById("outside")!;
@@ -162,7 +186,7 @@ describe("the focus after an update", () => {
     expect(document.activeElement).toBe(find("input"));
   });
 
-  it("stays in a text field that the server locks, and the lock comes when the user leaves", () => {
+  it("stays in a text field that the server locks, and the lock comes with the first update after the user left", () => {
     const field = (attributes = "") => show(`<input name="q" value="" ${attributes}>`);
     field();
     find("input").focus();
@@ -171,7 +195,65 @@ describe("the focus after an update", () => {
     field();
     field("readonly");
     find("input").blur();
+    // The click on a button that sends the field comes after this, and it must have the text.
+    expect([find("input").readOnly, find("input").disabled]).toEqual([false, false]);
+    field("readonly");
     expect([find("input").readOnly, find("input").disabled]).toEqual([true, false]);
+  });
+
+  it.each(["hidden", "inert"])("stays in a text field that gets %s, and the user can type on", (name) => {
+    const field = (attributes = "") => show(`<input name="q" value="" ${attributes}><p></p>`);
+    field();
+    find("input").focus();
+    field(name);
+    expect(find("input").hasAttribute(name)).toBe(false);
+    find("input").blur();
+    field(name);
+    expect(find("input").hasAttribute(name)).toBe(true);
+  });
+
+  describe("what a script or the user changed on the field that the user is in", () => {
+    const KINDS = [
+      ["text", '<input name="q"'],
+      ["date", '<input type="date" name="q"'],
+      ["textarea", '<textarea name="q"'],
+      ["select", '<select name="q"'],
+    ];
+    const field = (start: string, more = "", text = "") => {
+      const end = start.startsWith("<input") ? "" : `</${start.slice(1).split(" ")[0]}>`;
+      show(`${start} ${more}>${end}<p>${text}</p>`);
+    };
+
+    it.each(KINDS)("stays while the server changes something else: %s", (_, start) => {
+      field(start, 'class="a"');
+      const el = find('[name="q"]');
+      el.focus();
+      el.style.height = "100px";
+      el.setAttribute("aria-expanded", "true");
+      field(start, 'class="a"', "a push");
+      field(start, 'class="b"', "a push");
+      expect([el.style.height, el.getAttribute("aria-expanded"), el.className]).toEqual(["100px", "true", "b"]);
+      el.blur();
+      field(start, 'class="b"', "the next push");
+      expect([el.style.height, el.hasAttribute("aria-expanded")]).toEqual(["", false]);
+    });
+
+    it("stays when the user changed it before going there, and a shown password stays readable", () => {
+      show(`<input type="password" name="pin"><p></p>`);
+      const pin = find("input");
+      pin.type = "text";
+      pin.focus();
+      show(`<input type="password" name="pin"><p>a push</p>`);
+      expect(pin.type).toBe("text");
+    });
+
+    it("goes when the server changes the same attribute", () => {
+      show(`<input name="q" class="a">`);
+      find("input").focus();
+      find("input").className = "mine";
+      show(`<input name="q" class="error">`);
+      expect(find("input").className).toBe("error");
+    });
   });
 
   describe("in one of many fields with the same name", () => {

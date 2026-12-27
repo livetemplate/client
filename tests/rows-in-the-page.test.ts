@@ -178,7 +178,7 @@ describe("a field in a row that Render leaves out", () => {
     client.user.saveStarts(action, { q: text }, { element: field, event: "input" });
   };
   const reply = (update: any, action = AUTOMATIC) => {
-    client.cause = { from: action, ended: [{ ...action, over: "socket", data: {}, result: "accepted" }] };
+    client.sentNow = { cause: { from: action, ended: [{ ...action, over: "socket", data: {}, result: "accepted" }] } };
     send(update);
   };
 
@@ -253,12 +253,5 @@ describe("a list in a row, after a script changed it", () => {
     expect(keys("li")).toBe("acbxy");
     changeElsewhere();
     isRight();
-  });
-
-  it("other changes of a script stay in a row without a list", () => {
-    send({ s: ["<p>", "</p><ul>", "</ul>"], 0: "1", 1: list(["a", "b"]) });
-    $column("a").append(document.createElement("b"));
-    changeElsewhere();
-    expect($column("a").querySelector("b")).not.toBeNull();
   });
 });

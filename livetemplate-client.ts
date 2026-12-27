@@ -50,7 +50,7 @@ import { UserState, type Cause } from "./dom/user-state";
 import { originOf, type Origin as SentFrom } from "./state/origins";
 import { PageHooks } from "./state/page-hooks";
 import { NeedsAllRows, PageMemory, patch } from "./state/patch";
-import { render, rowIdsOf } from "./state/render";
+import { fullHTML, render, rowIdsOf } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
@@ -112,6 +112,13 @@ interface Origin {
   overSocket?: boolean;
   /** An answer over HTTP comes again, after the full page of the socket. */
   again?: boolean;
+}
+
+/** An update of the server on its way through `updateDOM`, which a page can replace. */
+interface SentUpdate {
+  readonly cause: Cause;
+  /** Set as soon as the client changes the page. */
+  rules?: UpdateRules;
 }
 
 const UPLOAD_REFUSED = "The server refused the upload";
@@ -189,14 +196,18 @@ export class LiveTemplateClient {
       this.changeAutoWirer.forget(el);
       if (el instanceof HTMLInputElement && el.type === "file") this.uploadHandler.inputEmptied(el);
     },
+    writesTicks: (name) => this.changeAutoWirer.getBoundFields().get(name) === "attribute",
+    served: () => this.shown && parsePage(this.shown.element, fullHTML(this.shown.tree)),
     unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
   });
   /** The next first tree is of a new connection. */
   private awaitsFirstTree = false;
   /** The replies that ended while the page did not show them. The next full page can have their values. */
   private endedUnseen: EndedAction[] = [];
-  /** Why the update that comes next changes the page. An update of a page script is a push. */
-  private cause: Cause | undefined;
+  /** By the tree: the updates of the server. An update of a page script is a push. */
+  private readonly sent = new WeakMap<TreeNode, SentUpdate>();
+  /** The one that the page gets now. */
+  private sentNow: SentUpdate | undefined;
   /** The last action whose fields the rule knows. */
   private lastNoted = 0;
   private readonly logger: Logger;
@@ -547,7 +558,7 @@ export class LiveTemplateClient {
       {
         getWrapperElement: () => this.wrapperElement,
         send: (message) => this.passOn(message, { automatic: true }),
-        isStored: (el) => this.user.isStored(el),
+        canRepeat: (el) => this.user.canRepeat(el),
       },
       this.logger.child("ChangeAutoWirer")
     );
@@ -788,20 +799,14 @@ export class LiveTemplateClient {
     const cause = this.causeOfPage(message, reply);
     const record = update.number === undefined ? undefined : new UpdateRecord(element, message, this.getTreeState());
     this.record = record;
-    this.cause = cause;
-    let rules: UpdateRules;
+    let shown: UpdateRules | undefined;
     try {
-      rules = this.updateInTurn(element, update.tree);
+      shown = this.updateInTurn(element, update.tree, cause);
     } finally {
       this.record = undefined;
     }
-    // A page can replace updateDOM, and then not call it.
-    const isDecided = rules.ok && this.cause === undefined;
-    this.cause = undefined;
-    if (isDecided && (cause.from === "connect" || cause.from === "full")) {
-      this.endedUnseen = [];
-      this.awaitsFirstTree = false;
-    }
+    const rules: UpdateRules = shown ?? { ok: true, y: [], z: [] };
+    const isDecided = shown?.ok === true;
     const tell = () => {
       if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
     };
@@ -831,7 +836,7 @@ export class LiveTemplateClient {
   }
 
   private replyIn(message: PageMessage, from: Origin): Reply {
-    const { meta, answers, reset } = message.update;
+    const { meta, answers, reset, read } = message.update;
     const { actions, formLifecycleManager: forms } = this;
     const found = meta && actions.answer(answers, meta.action);
     let submission = found ? (found.action.submission ?? 0) : forms.named(meta?.action);
@@ -845,6 +850,7 @@ export class LiveTemplateClient {
       meta,
       answers: found?.action.n ?? answers,
       reset,
+      read,
       submission,
       message: from.overSocket || from.again || isOld ? undefined : message,
       late,
@@ -864,9 +870,9 @@ export class LiveTemplateClient {
 
   /** The cause that a reply is. A later result of an action has its number, and ends nothing. */
   private causeOf(reply: Reply): Cause {
-    const { answers: n, reset } = reply;
+    const { answers: n, reset, read } = reply;
     const from = n === undefined ? "push" : { n, automatic: this.actions.isAutomatic(n) };
-    return { from, ended: this.endsOf(reply), reset };
+    return { from, ended: this.endsOf(reply), reset, read };
   }
 
   private endsOf({ meta, answers, used }: Reply): EndedAction[] {
@@ -892,12 +898,13 @@ export class LiveTemplateClient {
 
   /** Hears of the end of each action, one time, the oldest first. */
   private actionEnded(end: ActionEnd): void {
-    const { result, over, submission, action, automatic, element } = end;
+    const { n, result, over, submission, action, automatic, element } = end;
     this.user.saveEnds(end);
     if (result !== "lost") return;
     if (over === "socket") this.formLifecycleManager.release(submission);
     // With a socket, a later message can be the reason that it has no answer.
-    if (!this.ws && automatic && action === "change" && element) this.changeAutoWirer.sendAgain(element as HTMLElement);
+    if (this.ws || !automatic || action !== "change" || !element) return;
+    if (!this.user.isInLaterAction(element, n)) this.changeAutoWirer.sendAgain(element as HTMLElement);
   }
 
   /** Puts the errors of the answers back that the full page over HTTP does not have. */
@@ -907,7 +914,7 @@ export class LiveTemplateClient {
       const { meta, message } = reply;
       if (!message || !meta || meta.success || (reply.used && reply !== newest)) continue;
       const parts = errorParts(message.update.tree, this.getTreeState(), Object.values(meta.errors ?? {}));
-      if (parts && !this.updateInTurn(element, parts).ok) {
+      if (parts && this.updateInTurn(element, parts, { from: "push" })?.ok === false) {
         this.repair.took(false, { submission: 0 });
         return;
       }
@@ -1006,7 +1013,7 @@ export class LiveTemplateClient {
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
     this.forgetChanges();
-    this.changes = new Changes(this.wrapperElement).watch();
+    this.changes = new Changes(this.wrapperElement).watch(true);
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
@@ -1573,6 +1580,8 @@ export class LiveTemplateClient {
     // The parts of an upload are no act of the user.
     if (message.action !== "upload_chunk" && message.action !== "upload_complete") this.repair.userActs();
     message = redactOutgoingMessage(message);
+    // Core then says which fields the app read: see UpdateResponse.read.
+    if (sent.automatic && !NO_NUMBER.has(message.action) && message.action !== "upload_complete") message = { ...message, auto: true };
     if (this.pendingSends) {
       this.startWaiting("queue", sent, message.action, message.data);
       this.pendingSends.push({ message, sent, send: this.send });
@@ -2225,15 +2234,29 @@ export class LiveTemplateClient {
     return rules;
   }
 
-  /** A page can replace `updateDOM`, so the messages of the server go through it too. */
-  private updateInTurn(element: Element, update: TreeNode): UpdateRules {
-    return this.turns.asPart(() => this.updateDOM(element, update));
+  /**
+   * A page can replace `updateDOM`, so the messages of the server go through it too. Such
+   * a function can give back anything, and it can call the one of the client later or never.
+   * So the rules do not come from it. Undefined if the page did not change yet.
+   */
+  private updateInTurn(element: Element, update: TreeNode, cause: Cause): UpdateRules | undefined {
+    const sent: SentUpdate = { cause };
+    this.sent.set(update, sent);
+    this.sentNow = sent;
+    try {
+      this.turns.asPart(() => void this.updateDOM(element, update));
+    } finally {
+      this.sentNow = undefined;
+    }
+    return sent.rules;
   }
 
   private updateNow(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
     const rules: UpdateRules = { ok: true, y: [], z: [] };
-    const cause = this.cause ?? { from: "push" };
-    this.cause = undefined;
+    const known = this.sent.get(update) ?? this.sentNow; // the page can give a copy of the tree
+    const sent = known?.rules ? undefined : known;
+    if (sent) sent.rules = rules;
+    const cause: Cause = sent?.cause ?? { from: "push" };
     this.user.start(element, cause);
     let changed: boolean;
     try {
@@ -2248,12 +2271,17 @@ export class LiveTemplateClient {
       this.forgetChanges();
       this.user.focus.giveBack();
       this.user.end();
+      if (sent && sent !== this.sentNow) this.repair.took(false, { submission: 0 }); // nobody waits for the result
       return rules;
     } finally {
       this.record?.endOfMorph();
     }
     if (changed) this.user.focus.giveBack();
     this.user.end(cause);
+    if (cause.from === "connect" || cause.from === "full") {
+      this.endedUnseen = [];
+      this.awaitsFirstTree = false;
+    }
     if (changed) this.afterChange(element);
     if (meta) {
       this.formLifecycleManager.handleResponse(meta);
@@ -2302,6 +2330,7 @@ export class LiveTemplateClient {
 
     this.stage = "patch";
     memory.touch(changes?.takeParents()?.keys());
+    memory.scriptChanged(changes?.takeChanged() ?? []);
     watch.patch();
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
@@ -2324,7 +2353,7 @@ export class LiveTemplateClient {
       memory.touchedInUpdate(watch.patched());
       if (this.lookAt !== watch) watch.stop();
       // A script can change the page from here on, for example when a field gets the focus back.
-      this.changes = new Changes(element).watch();
+      this.changes = new Changes(element).watch(true);
       emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
   }

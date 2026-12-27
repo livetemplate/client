@@ -5,6 +5,7 @@ import {
   contains,
   copyAttributes,
   countOf,
+  documentOf,
   elementsIn,
   findFrom,
   firstOf,
@@ -15,6 +16,7 @@ import {
   moveNode,
   nameOf,
   nextOf,
+  parentElementOf,
   parentOf,
   removeNode,
   sameAttributes,
@@ -82,12 +84,64 @@ export function patch(
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
     if (plan.takesElementsAway) hooks.fields.leaving(live);
+    const scrolled = scrolledAround(plan.sorted);
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
-    memory.changed.clear();
+    for (const { el, top, seen } of scrolled) {
+      if (seen.some(isSorted) && el.scrollTop !== top) el.scrollTo({ top, behavior: "instant" });
+    }
+    memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
   });
+}
+
+interface Scrolled {
+  el: Element;
+  top: number;
+  /** In each list in it, the rows down to the one that the user sees at the top. */
+  seen: Element[][];
+}
+
+/**
+ * What the user scrolled around these lists. When a row comes above the user, the browser
+ * keeps the row at the top where it is. After a sort it does so too, and then the page
+ * jumps to the place where this row went.
+ */
+function scrolledAround(lists: Element[]): Scrolled[] {
+  const found = new Map<Element, Scrolled>();
+  for (const list of lists) {
+    for (let el: Element | null = list; el; el = parentElementOf(el)) {
+      let scrolled = found.get(el);
+      if (!scrolled) {
+        const top = el.scrollTop;
+        if (top <= 0) continue;
+        found.set(el, (scrolled = { el, top, seen: [] }));
+      }
+      const edge = el === documentOf(el).scrollingElement ? 0 : el.getBoundingClientRect().top;
+      scrolled.seen.push(rowsDownTo(list, edge));
+    }
+  }
+  return [...found.values()];
+}
+
+/** Whether a row that was above the last one is now below it. */
+function isSorted(rows: Element[]): boolean {
+  const last = rows[rows.length - 1];
+  if (!last || !isInPage(last)) return false;
+  return rows.some((row) => isInPage(row) && (last.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+}
+
+/** The children from the first one to the one at the edge. They come from the top to the bottom. */
+function rowsDownTo(list: Element, edge: number): Element[] {
+  const rows = elementsIn(list);
+  let [from, to] = [0, rows.length];
+  while (from < to) {
+    const middle = (from + to) >> 1;
+    if (rows[middle].getBoundingClientRect().bottom > edge) to = middle;
+    else from = middle + 1;
+  }
+  return rows.slice(0, from + 1);
 }
 
 /** Writes one element as the hooks permit. `inside` changes its content, if there is something to change. */
