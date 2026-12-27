@@ -287,6 +287,7 @@ export function update(field: Field, u: Update): Decision {
   const accepted = isAccepted(f);
   /** The user can go on with the text at any moment. */
   const hasBase = !f.isBox && !!field.edit && sameValue(field.edit.base, f.server);
+  const isBase = hasBase && !field.edit!.isPast;
   const isIn = !f.isBox && (!!u.focused || (!!u.isNear && hasBase));
 
   const action = typeof u.from === "object" ? u.from : undefined;
@@ -315,6 +316,8 @@ export function update(field: Field, u: Update): Decision {
 
   // 1
   if (u.from === "connect") {
+    // The value waits already, and nothing is new.
+    if (isDraft && !changed && f.kept === "save" && !f.open.length && !f.lost.length) return stay(f);
     const isKnown = accepted || (!f.part && (!!f.edit?.sentBack || sameValue(f.shown, field.server)));
     const d = firstTree(f, isKnown ? !isDraft || !isIn : isRead(f) && !isIn, changed, !isOld(field.edit, f.server));
     return waits && d.write !== undefined ? keep({ ...f, lost: [] }, "leave") : d;
@@ -327,9 +330,9 @@ export function update(field: Field, u: Update): Decision {
   }
   // 3
   if (!changed) return f.kept === "save" && !f.open.length && canGo && (isSaveReply || !accepted || (isDraft && !isLoss)) ? writeUnlessItWaits() : stay(f);
-  // 4. Not the answer to a save that the app read: there, the app decided it.
-  const isBase = hasBase && !field.edit!.isPast;
-  if (isDraft && isBase && !(isSaveReply && u.read !== false)) return stay(notSent(f));
+  // 4. The app possibly kept the text only in its state. The text stays, but the next different value shows.
+  // Not for the answer to a save that the app read: there, the app decided it.
+  if (isDraft && isBase && !(isSaveReply && u.read !== false)) return stay({ ...f, kept: undefined });
   // 5 and 6. The answer to a refused automatic save decides nothing. Over HTTP it can bring an older text of the user.
   const isLater = !!action && !!f.edit && action.n > f.edit.after && (action.automatic ? sentText && !isRefused : !!save || !(isBase || (hasBase && isThere)));
   if (isLater || !(isEdit || (isDraft && isIn && !f.edit!.made))) return writeUnlessItWaits();
@@ -341,11 +344,6 @@ export function update(field: Field, u: Update): Decision {
 function passBase(f: Field, { value }: Update, isThere: boolean): Field {
   if (!f.edit || value === undefined || isThere) return f;
   return { ...f, edit: { ...f.edit, isPast: !sameValue(f.server, f.edit.base) } };
-}
-
-/** The server does not have the text any more, but the app had it. */
-function notSent(f: Field): Field {
-  return { ...f, kept: undefined, edit: { ...f.edit!, accepted: undefined, read: f.edit!.accepted, sentBack: false } };
 }
 
 /** `u` can bring a new value of the server. The saves that end with it have ended already. */

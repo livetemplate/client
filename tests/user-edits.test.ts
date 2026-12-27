@@ -304,6 +304,22 @@ describe("three values say who has the last word", () => {
     expect(after("a", ...typed, saves(click(2), "a my"), gets(more()), gets({ ...push("theirs"), ...isIn })).write).toBeUndefined();
   });
 
+  it("a text from before the edit, and then a different one: the text counts as saved, so the last one shows", () => {
+    const focused = { focused: true };
+    const steps = [edits("ab"), saves(automatic(1), "ab"), gets({ ...stored(1, "ab"), ...focused }), edits("abc", 1), saves(automatic(2), "abc"), gets({ ...stored(2, "abc"), ...focused })];
+    const d = after("a", ...steps, gets({ ...push("a"), ...focused }), gets({ ...push("ab"), ...focused }));
+    expect(d.write).toBeUndefined();
+    expect(rule.update(d.field, { from: "push" }).write).toBe("ab");
+  });
+
+  it("a value that waits for the user to leave the field still waits after a new connection, and then shows", () => {
+    const focused = { focused: true };
+    const steps = [edits("mine"), saves(automatic(1), "mine"), gets({ ...stored(1, "mine"), ...focused }), gets({ ...push("theirs"), ...focused })];
+    const d = after("a", ...steps, gets({ from: "connect", value: "theirs", ...focused }));
+    expect(d.write).toBeUndefined();
+    expect(rule.update(d.field, { from: "push" }).write).toBe("theirs");
+  });
+
   it("a push always wins against a tick that an automatic save stored", () => {
     const tick = rule.newField(false, true);
     const steps = [edits(true), saves(automatic(1), true), gets(stored(1, true)), gets({ ...push(false), focused: true })];
