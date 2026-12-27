@@ -1,4 +1,5 @@
 import type { TreeNode } from "../types";
+import { closest, findAll, parentElementOf } from "../utils/read-node";
 
 /** One text of the page, from tag to tag, before and after a message changed a slot in it. */
 interface Changed {
@@ -48,13 +49,14 @@ export class DirectTexts {
   /** An update changed nothing but these texts. */
   learn(root: Element, old: TreeNode, now: TreeNode, message: TreeNode, writes: readonly TextWrite[]): void {
     const changed = textsIn(old, now, message);
-    if (!changed || root.querySelector("[lvt-guard]")) return this.forget();
+    if (!changed || findAll(root, "[lvt-guard]").length) return this.forget();
     for (const { at, was, now: text } of changed) {
       if (was === undefined || text === undefined) continue;
       const found = writes.filter(([, a, b]) => a === was && b === text);
       const [node] = found[0] ?? [];
       // Two texts of the page can change from the same text to the same text.
-      if (found.length === 1 && node instanceof Text && !node.parentElement?.closest(SPECIAL)) this.nodes.set(at, node);
+      const parent = node && parentElementOf(node);
+      if (found.length === 1 && node instanceof Text && !(parent && closest(parent, SPECIAL))) this.nodes.set(at, node);
     }
   }
 }

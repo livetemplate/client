@@ -1,4 +1,4 @@
-import { getAttribute, hasAttribute, isInPage, matches, removeAttribute, setAttribute } from "../utils/read-node";
+import { getAttribute, hasAttribute, isInPage, matches, parentElementOf, removeAttribute, setAttribute } from "../utils/read-node";
 
 /** An element that the user can open and close. The attribute `open` has its state, but not for a popover. */
 type Opens = HTMLDetailsElement | HTMLDialogElement;
@@ -59,7 +59,7 @@ export class OpenState {
    * template. Not if the element is in its <summary>, which stays in the page.
    */
   closeAround(element: Element): void {
-    for (let el = element.parentElement, inside = element; el; inside = el, el = el.parentElement) {
+    for (let el = parentElementOf(element), inside = element; el; inside = el, el = parentElementOf(el)) {
       if (!(el instanceof HTMLDetailsElement) || inside.localName === "summary") continue;
       if (this.server.get(el) !== false || hasAttribute(el, "lvt-ignore-attrs")) continue;
       this.server.delete(el);

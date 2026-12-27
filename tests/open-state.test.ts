@@ -159,6 +159,16 @@ describe("a <details> menu, after an action that started inside it", () => {
   const reply = (result: string, automatic = false) => ({ from: { n: 1, automatic }, ended: [{ n: 1, result }] });
 
   it("closes", () => expect(choose("button", reply("accepted"))).toEqual([false, false]));
+  it("closes also around a form with a field that hides parentElement", () => {
+    client.updateDOM(wrapper, { s: ["<details><form><button>a</button></form></details><p>", "</p>"], 0: "a" });
+    find("details").setAttribute("open", "");
+    Object.defineProperty(find("form"), "parentElement", { value: null }); // jsdom does not hide it for a name
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("button"), event: "click" });
+    client.user.start(wrapper, reply("accepted"));
+    find("p").textContent = "b";
+    client.user.end(reply("accepted"));
+    expect(find<HTMLDetailsElement>("details").open).toBe(false);
+  });
   it("stays open after an error", () => expect(choose("button", reply("refused"))).toEqual([true, true]));
   it("stays open after an automatic save", () => expect(choose("button", reply("accepted", true))).toEqual([true, true]));
   it("stays open after a push", () => expect(choose("button", { from: "push" })).toEqual([true, true]));

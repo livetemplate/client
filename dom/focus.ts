@@ -1,5 +1,5 @@
 import { cssEscape } from "../utils/css-escape";
-import { findAll, getAttribute, isInPage, matches, nameOf } from "../utils/read-node";
+import { closest, contains, findAll, getAttribute, isInPage, matches, nameOf } from "../utils/read-node";
 import { mapCaret } from "./caret";
 import { kindOf, type Kind } from "./controls";
 
@@ -68,7 +68,7 @@ export class FocusKeeper {
 
   private presses(target: EventTarget | null): void {
     this.waits = undefined;
-    this.pressed = target instanceof Element ? target.closest("button,input") : null;
+    this.pressed = target instanceof Element ? closest(target, "button,input") : null;
     if (this.sent?.button !== this.pressed) this.sent = undefined;
   }
 
@@ -78,7 +78,7 @@ export class FocusKeeper {
     const { field, root } = this;
     const { activeElement: at, body } = document;
     const button = at && at !== body ? at : this.pressed;
-    if (!field || !root?.contains(field.el) || !isButton(button) || button.form !== form) return;
+    if (!field || !root || !contains(root, field.el) || !isButton(button) || button.form !== form) return;
     if ((field.el as HTMLInputElement).form === form) this.sent = { n, field, button };
   }
 

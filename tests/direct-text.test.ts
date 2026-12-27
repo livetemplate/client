@@ -145,6 +145,14 @@ it.each(["select><option", "textarea", "pre", "title", "style"])("the text of a 
   }
 });
 
+it("also in a form with a field that hides a member", () => {
+  client.updateDOM(wrapper, { s: ["<form><input name=\"closest\">n: ", "</form>"], 0: "0" });
+  // jsdom does not hide it for a name
+  Object.defineProperty($("form"), "closest", { value: $("input") });
+  expect([compares({ 0: "1" }), compares({ 0: "2" })]).toEqual([true, false]);
+  isRight();
+});
+
 it("is the page of the server after each of 6,000 random updates, with a script between them", () => {
   let seed = 11;
   const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;

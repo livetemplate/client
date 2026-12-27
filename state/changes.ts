@@ -55,7 +55,7 @@ export class Changes {
     const editor = this.editor();
     for (const n of this.edited) {
       const isHere = contains(this.element, n);
-      if (isHere && editor?.contains(n)) continue;
+      if (isHere && editor && contains(editor, n)) continue;
       this.edited.delete(n);
       if (isHere) changed.add(n);
     }
@@ -178,7 +178,7 @@ export class Changes {
     for (const { type, target, addedNodes, removedNodes, previousSibling, nextSibling } of records) {
       // A chart that draws itself again and again leaves many elements that nobody needs.
       const isHere = this.isPatch || contains(this.element, target);
-      if (isHere && !this.isPatch) (editor?.contains(target) ? this.edited : this.changed).add(target);
+      if (isHere && !this.isPatch) (editor && contains(editor, target) ? this.edited : this.changed).add(target);
       if (type !== "childList") continue;
       if (addedNodes.length > 0 && !removedNodes.length && !previousSibling && !nextSibling && nameOf(target as Element).includes("-")) this.drawn.add(target);
       if (isHere) this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
