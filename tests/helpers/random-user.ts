@@ -51,12 +51,13 @@ export class RandomUser {
       store: chance(0.55) ? "asSent" : chance(0.6) ? "clean" : "not",
       sets: chance(0.35) ? other() : undefined,
       reset: chance(0.05) ? [pick(ALL)] : undefined,
+      readsNothing: chance(0.1),
     });
     // Change() of an app often stores only some of the fields, always the same. The form saves the others.
     const notStored = ALL.filter(() => chance(0.25));
     const doesAlone = (name: string): Does => {
       const d = does();
-      return { ...d, store: notStored.includes(name) ? "not" : d.store === "not" ? "asSent" : d.store };
+      return { ...d, readsNothing: false, store: notStored.includes(name) ? "not" : d.store === "not" ? "asSent" : d.store };
     };
     const typed = (name: string) => {
       if (saved.includes(name) && w.typed[name]) w.waitingSaves.add(name);
@@ -123,7 +124,7 @@ export class RandomUser {
         ? ([["a request fails", bad ? 5 : 0.6, () => w.requestFails(chance(0.6))]] as [string, number, () => void][])
         : ([
             ["a push", 3, () => {
-              w.push(other(), { reset: chance(0.05) ? [pick(ALL)] : undefined, min: chance(0.3) });
+              w.push(other(), { reset: chance(0.05) ? [pick(ALL)] : undefined, min: chance(0.3), loads: w.o.drafts });
             }],
             ["a later result", 1, () => {
               for (const [n, s] of w.sent) if (s.ended && s.ended.result !== "lost") replied.push(n);

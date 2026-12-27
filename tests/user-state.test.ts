@@ -638,7 +638,7 @@ it("a save of lvt-on:input is automatic, and one of lvt-on:change is not", () =>
   const { actions } = page.client;
   expect(sent().map(([action]) => action)).toEqual(["typed", "chose"]);
   expect([actions.isAutomatic(1), actions.isAutomatic(2)]).toEqual([true, false]);
-  // Core says which fields the app read, but only for an automatic action.
-  const auto = mockSockets.flatMap((s) => s.sent.map((m: string) => JSON.parse(m))).filter((m) => !m.action.startsWith("__")).map((m) => m.auto);
-  expect(auto).toEqual([true, undefined]);
+  // Core says which fields the app read.
+  const asks = mockSockets.flatMap((s) => s.sent.map((m: string) => JSON.parse(m))).filter((m) => !m.action.startsWith("__")).map((m) => m.reads);
+  expect(asks).toEqual([true, true]);
 });

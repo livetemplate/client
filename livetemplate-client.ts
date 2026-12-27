@@ -47,6 +47,7 @@ import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenActi
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
 import { UserState, type Cause } from "./dom/user-state";
+import { kindOf } from "./dom/controls";
 import { originOf, type Origin as SentFrom } from "./state/origins";
 import { PageHooks } from "./state/page-hooks";
 import { NeedsAllRows, PageMemory, patch } from "./state/patch";
@@ -1576,12 +1577,18 @@ export class LiveTemplateClient {
     else if (event === "click" || element.hasAttribute("lvt-key")) this.changeAutoWirer.flush();
   }
 
+  /** The message has a field, so the user can have a text in it. */
+  private hasFields({ automatic, element, from }: Sent): boolean {
+    const origin = from?.element ?? element;
+    return !!automatic || origin instanceof HTMLFormElement || (!!origin && !!kindOf(origin));
+  }
+
   private sendFor(message: any, sent: Sent): void {
     // The parts of an upload are no act of the user.
     if (message.action !== "upload_chunk" && message.action !== "upload_complete") this.repair.userActs();
     message = redactOutgoingMessage(message);
     // Core then says which fields the app read: see UpdateResponse.read.
-    if (sent.automatic && !NO_NUMBER.has(message.action) && message.action !== "upload_complete") message = { ...message, auto: true };
+    if (this.hasFields(sent) && !NO_NUMBER.has(message.action) && message.action !== "upload_complete") message = { ...message, reads: true };
     if (this.pendingSends) {
       this.startWaiting("queue", sent, message.action, message.data);
       this.pendingSends.push({ message, sent, send: this.send });

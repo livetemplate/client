@@ -236,9 +236,15 @@ describe("an automatic save, for which the user did not ask", () => {
     expect(after("old", ...isSaved, gets(reply(automatic(1), "Mine")), gets(push("theirs"))).write).toBe("theirs");
   });
 
-  it("counts if Change() stored the text before, because the clean text can be the same", () => {
-    const steps = [...isSaved, gets(reply(automatic(1), "mine")), edits("mine ", 1), saves(automatic(2), "mine ")];
-    expect(after("old", ...steps, gets(reply(automatic(2))), gets(push("theirs"))).write).toBe("theirs");
+  it("does not count because Change() stored the text before: it can check each text", () => {
+    // The field takes only numbers: "12" is stored, and "12,50" is not.
+    const steps = [edits("12"), saves(automatic(1), "12"), edits("12,50", 1), gets({ ...reply(automatic(1), "12"), read: true, focused: true }),
+      saves(automatic(2), "12,50"), gets({ ...reply(automatic(2)), read: true, focused: true })];
+    const d = after("", ...steps, rule.userLeaves);
+    expect(d.write).toBeUndefined();
+    expect(rule.update(d.field, { from: "push" }).write).toBeUndefined();
+    expect(rule.update(d.field, { from: "connect", value: "12" }).write).toBeUndefined();
+    expect(rule.update(d.field, push("theirs")).write).toBe("theirs");
   });
 
   it("does not count because a submit stored the text before", () => {
@@ -250,7 +256,51 @@ describe("an automatic save, for which the user did not ask", () => {
   it("without an error can have replaced a text that the server accepted before", () => {
     const steps = [edits("a"), saves(click(1), "a"), gets(reply(click(1), "a")), edits("ab", 1), saves(automatic(2), "ab")];
     const d = after("", ...steps, gets(reply(automatic(2))), edits("a", 2), gets(push("ab")));
-    expect(d).toMatchObject({ keptBack: true, field: { shown: "a" } });
+    expect(d).toMatchObject({ keptBack: false, field: { shown: "a" } }); // an older text of the user does not wait
+  });
+});
+
+describe("three values say who has the last word", () => {
+  // The app keeps the text of Change() in its state, and a push loads the record again.
+  const isIn = { focused: true, isLast: true };
+  const stored = (n: number, value: Value): Update => ({ ...reply(automatic(n), value), read: true, ...isIn });
+  const typed = [edits("a my"), saves(automatic(1), "a my"), gets(stored(1, "a my"))];
+  const isStored = [edits("mine"), saves(click(1), "mine"), gets({ ...reply(click(1), "mine"), read: true })];
+
+  it.each([["in the field", isIn], ["after the user left it", {}]])("the value from before again leaves the text, %s", (_, where) => {
+    expect(after("a", ...typed, gets({ ...push("a"), ...where })).write).toBeUndefined();
+    expect(after("a", ...typed, gets({ ...reply(click(2), "a"), read: false, ...where })).write).toBeUndefined(); // a button for something else
+  });
+
+  it("each of the values that the server had in between is one from before", () => {
+    const steps = [...typed, edits("a my draft", 1), saves(automatic(2), "a my draft"), gets(stored(2, "a my draft"))];
+    const d = after("a", ...steps, gets({ ...push("a my"), ...isIn }));
+    expect(d).toMatchObject({ field: { shown: "a my draft" }, keptBack: false });
+    expect(rule.update(d.field, { ...push("a"), ...isIn }).write).toBeUndefined();
+    expect(rule.userLeaves(d.field).write).toBeUndefined();
+  });
+
+  it("a third value waits until the user left the field", () => {
+    const d = after("a", ...typed, gets({ ...push("theirs"), ...isIn }));
+    expect(d).toMatchObject({ field: { shown: "a my" }, keptBack: true });
+    expect(rule.update(d.field, { from: "push" }).write).toBe("theirs");
+  });
+
+  it("after a save that the user asked for, each new value shows", () => {
+    expect(after("a", ...isStored, gets(push("a"))).write).toBe("a");
+    expect(after("a", ...isStored, gets({ ...push("theirs"), focused: true })).write).toBe("theirs");
+  });
+
+  it("a button whose action does not read the field saves nothing", () => {
+    const more = (value?: Value): Update => ({ ...reply(click(2), value), read: false });
+    expect(after("a", edits("mine", 1), saves(click(2), "mine"), gets(more()), gets(push("theirs"))).write).toBeUndefined();
+    expect(after("a", ...typed, saves(click(2), "a my"), gets(more()), gets({ ...push("theirs"), ...isIn })).write).toBeUndefined();
+  });
+
+  it("a push always wins against a tick that an automatic save stored", () => {
+    const tick = rule.newField(false, true);
+    const steps = [edits(true), saves(automatic(1), true), gets(stored(1, true)), gets({ ...push(false), focused: true })];
+    expect(steps.reduce<Decision>(({ field }, step) => step(field), { field: tick, keptBack: false, hold: [] }).write).toBe(false);
   });
 });
 
@@ -675,8 +725,9 @@ describe("traces", () => {
     answer();
     answer();
     expect(w.shown.note).toBe("John ");
+    // Nobody can see if the server made "john" of this text or left this text out.
     w.enter(undefined);
-    expect(w.shown.note).toBe("john");
+    expect(w.shown.note).toBe("John ");
   });
 
   it("a draft: the text that was sent does not come back", () => {

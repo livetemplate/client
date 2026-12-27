@@ -18,7 +18,7 @@ import {
 export interface Cause extends Pick<rule.Update, "from" | "ended" | "held"> {
   /** The names of ctx.ResetField. */
   reset?: readonly string[];
-  /** The fields that the app read in the automatic action that the update answers. */
+  /** The fields that the app read in the action that the update answers. Left out if core does not say it. */
   read?: readonly string[];
   /** The page never shows it, and can have a part of its values. Only `reset` counts. */
   unseen?: boolean;
@@ -40,6 +40,9 @@ interface Kept extends Control {
   /** The form had a reset since the last look, if no script cancelled it. */
   reset?: Event;
 }
+
+/** The user is not in the middle of something in these. */
+const NO_TEXT: ReadonlySet<Kind> = new Set(["tick", "radio", "file"]);
 
 /** A write of one of these removes the part of a date that the user typed. */
 const VALUES = rule.HELD_WHILE_PART_TYPED;
@@ -78,6 +81,8 @@ export class UserState implements FieldRule {
   private wrapper: Element | null = null;
   /** The field that the user is in. It stays when the user goes to a different window. */
   private current: ControlElement | undefined;
+  /** The last text field or select with the focus. The user can come back to it from a button. */
+  private last: ControlElement | undefined;
   readonly focus = new FocusKeeper();
   /** The radio groups in `records`, during an update. */
   private groups: Kept[] = [];
@@ -120,6 +125,7 @@ export class UserState implements FieldRule {
     this.focus.detach();
     this.wrapper = null;
     this.current = undefined;
+    this.last = undefined;
     this.kept.clear();
     this.records.clear();
     this.saves.clear();
@@ -261,8 +267,8 @@ export class UserState implements FieldRule {
       const focused = k.el === this.current;
       // Not when the user leaves the field: the click on a button that sends it comes after that.
       if (!focused) this.writeWaiting(k, LOCKS);
-      const isRead = !!read?.includes(k.el.name);
-      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused }));
+      const isRead = read?.includes(k.el.name);
+      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isLast: k.el === this.last }));
     }
   }
 
@@ -409,6 +415,7 @@ export class UserState implements FieldRule {
     if (this.changing || !(target instanceof Element) || target === before) return;
     const isField = this.wrapper?.contains(target) && kindOf(target);
     this.current = isField ? (target as ControlElement) : undefined;
+    if (isField && !NO_TEXT.has(isField)) this.last = this.current;
     this.served = undefined;
     if (before) this.left(before);
   }
@@ -442,7 +449,7 @@ export class UserState implements FieldRule {
       this.findGroup(known);
       return known;
     }
-    const field = rule.newField(serverValue({ el, kind, group }));
+    const field = rule.newField(serverValue({ el, kind, group }), NO_TEXT.has(kind));
     const k: Kept = { el, kind, group, form: el.form, field };
     k.field = { ...field, open: [...this.savesOf(k)] };
     this.records.add(k);
