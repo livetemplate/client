@@ -159,7 +159,7 @@ describe("a <details> menu, after an action that started inside it", () => {
   };
   const reply = (result: string, automatic = false) => ({ from: { n: 1, automatic }, ended: [{ n: 1, result }] });
 
-  it("stays open if the action changed nothing on the page", () => {
+  it("stays open as long as nothing changes on the page", () => {
     page("a");
     find("details").setAttribute("open", "");
     client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("button"), event: "click" });
@@ -227,11 +227,6 @@ describe("a <details> menu, after an action that started inside it", () => {
       expect(menu.open).toBe(true);
     });
 
-    it("stays open if the action was refused", () => {
-      const menu = answer("refused");
-      push();
-      expect(menu.open).toBe(true);
-    });
 
     it("stays open if the user goes on in a field in it", () => {
       const menu = answer("accepted", FORM);
@@ -257,8 +252,33 @@ describe("a <details> menu, after an action that started inside it", () => {
     expect(send(true)).toBe(true);
   });
   it("stays open after an error", () => expect(choose("button", reply("refused"))).toEqual([true, true]));
-  it("stays open after an automatic save", () => expect(choose("button", reply("accepted", true))).toEqual([true, true]));
-  it("stays open after a push", () => expect(choose("button", { from: "push" })).toEqual([true, true]));
+  it("closes with the push of a different person that comes before the answer, as before", () => expect(choose("button", { from: "push" })).toEqual([false, false]));
+
+  it.each<[string, string, string | undefined, boolean]>([
+    ["a form around it", "<form><details><summary>Menu</summary><button>a</button></details></form>", "form", false],
+    ["a radio button in it that sends the form", `<details><summary>Menu</summary><form><input type="radio" name="r"></form></details>`, "form", false],
+    ["a link in it with a script that sends a form beside it", `<details><summary>Menu</summary><a href="#x">a</a></details><form></form>`, "form", false],
+    ["a script that sends a message", "<details><summary>Menu</summary><button>a</button></details>", undefined, false],
+    ["an automatic save", "<details><summary>Menu</summary><button>a</button></details>", "button", true],
+  ])("with %s", (_, html, element, automatic) => {
+    client.updateDOM(wrapper, { s: [`${html}<p>`, "</p>"], 0: "a" });
+    find("details").setAttribute("open", "");
+    find("summary").focus();
+    find("details button,details input,details a").focus();
+    client.user.saveStarts({ n: 1, automatic }, {}, element ? { element: find(element), event: element === "form" ? "submit" : "click" } : {});
+    client.updateDOM(wrapper, { 0: "b" });
+    expect(find<HTMLDetailsElement>("details").open).toBe(automatic);
+  });
+
+  it("stays open after a push, if the user only opened it and a script sends something", () => {
+    page("a");
+    find("summary").tabIndex = 0;
+    find("summary").focus();
+    find("details").setAttribute("open", "");
+    client.user.saveStarts({ n: 1, automatic: false }, {});
+    page("b");
+    expect(find<HTMLDetailsElement>("details").open).toBe(true);
+  });
   it("stays open if the action started in its <summary>", () => expect(choose("b", reply("accepted"))).toEqual([true, true]));
   it("stays open if the template says open", () => expect(choose("button", reply("accepted"), " open")).toEqual([true, false]));
   it("stays open with lvt-ignore-attrs", () => expect(choose("button", reply("accepted"), " lvt-ignore-attrs")).toEqual([true, false]));

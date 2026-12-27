@@ -543,7 +543,7 @@ export class LiveTemplateClient {
         getWrapperElement: () => this.wrapperElement,
         handleNavigationResponse: (html: string, destinationHref: string) =>
           this.handleNavigationResponse(html, destinationHref),
-        sendNavigate: (href, link) => this.sendNavigate(href, link),
+        sendNavigate: (href) => this.sendNavigate(href),
         // Only take the in-band fast path when the WS is actually OPEN.
         // If WS is CONNECTING or CLOSED, falling through to the normal fetch
         // path is safer: pushState fires after the fetch resolves (not before),
@@ -1667,7 +1667,7 @@ export class LiveTemplateClient {
    *               are consumed; the pathname is assumed to match the
    *               current page (caller checks same-handler first).
    */
-  private sendNavigate(href: string, link?: Element): boolean {
+  private sendNavigate(href: string): boolean {
     const url = new URL(href, window.location.origin);
     const data: Record<string, string> = {};
     // Note: duplicate keys (e.g. ?tag=a&tag=b) are last-write-wins here.
@@ -1727,7 +1727,6 @@ export class LiveTemplateClient {
     this.logger.debug("sendNavigate", { href, data });
     this.changeAutoWirer.flush(); // the next page can have other values
     this.send({ action: "__navigate__", data });
-    if (link) this.user.followed(link);
     return true;
   }
 

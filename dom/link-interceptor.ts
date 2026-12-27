@@ -11,7 +11,7 @@ export interface LinkInterceptorContext {
   // browser history state — only advancing the URL when the server will
   // actually receive the navigate eliminates the TOCTOU window where
   // the WS could close between canSendNavigate() and the actual send.
-  sendNavigate(href: string, link?: Element): boolean;
+  sendNavigate(href: string): boolean;
   // Returns true when an in-band navigate message can be sent (i.e.
   // WebSocket mode is active and the socket is OPEN). In HTTP mode or
   // when the WS is not yet open, this is false and the same-pathname
@@ -103,7 +103,7 @@ export class LinkInterceptor {
       }
 
       e.preventDefault();
-      this.navigate(target.href, true, undefined, target);
+      this.navigate(target.href);
     };
 
     (document as any)[listenerKey] = listenLast("click", listener);
@@ -160,8 +160,7 @@ export class LinkInterceptor {
   private async navigate(
     href: string,
     pushState: boolean = true,
-    prevHref: string = window.location.href,
-    link?: Element
+    prevHref: string = window.location.href
   ): Promise<void> {
     const targetURL = new URL(href, window.location.origin);
     const refURL = new URL(prevHref, window.location.origin);
@@ -206,7 +205,7 @@ export class LinkInterceptor {
         // If sent === false (defensive path — normally unreachable since
         // canSendNavigate() already checked readyState), fall through to
         // the normal fetch so the navigation isn't silently dropped.
-        const sent = this.context.sendNavigate(href, link);
+        const sent = this.context.sendNavigate(href);
         if (sent) {
           window.history.pushState(null, "", href);
           this.currentHref = href;
