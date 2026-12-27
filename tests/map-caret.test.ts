@@ -32,6 +32,24 @@ it.each(cases)("%s", (_name, from, after, want) => {
   expect(move(from, after)).toBe(want);
 });
 
+// "[" and "]" mark the text.
+it.each([
+  ["all marked text stays all of it", "[one two]", "one two three", "[one two three]"],
+  ["also if it is a different text", "[12]", "7", "[7]"],
+  ["a marked word that changes", "one two [more]", "one two four", "one two [four]"],
+  ["a marked word in the middle that changes", "one [two] more", "one 22222 more", "one [22222] more"],
+  ["text goes in after it", "one two [more]", "one two more text", "one two [more] text"],
+  ["text goes in directly before it", "one [two]", "one new two", "one new [two]"],
+  ["text goes in inside it", "a[bc]d", "ab-cd", "a[b-c]d"],
+  ["it goes away", "one [two] three", "one  three", "one [] three"],
+  ["the end goes away", "one [two three]", "one two", "one [two]"],
+  ["the case changes", "one [two]", "ONE TWO", "ONE [TWO]"],
+])("%s", (_name, from, after, want) => {
+  const [start, end] = [from.indexOf("["), from.indexOf("]") - 1];
+  const [a, b] = mapCaret(from.replace(/[[\]]/g, ""), after).marked(start, end);
+  expect(after.slice(0, a) + "[" + after.slice(a, b) + "]" + after.slice(b)).toBe(want);
+});
+
 it("keeps the order of two places, and never leaves the text", () => {
   const { upTo: rnd } = numbers(7);
   const text = () => Array.from({ length: rnd(14) }, () => "aAb \u{1F600}"[rnd(4)]).join("");
@@ -43,6 +61,8 @@ it("keeps the order of two places, and never leaves the text", () => {
       if (p < last || p > b.length) throw new Error(JSON.stringify([a, b, i, p, last]));
       last = p;
     }
+    const start = rnd(a.length + 1), [p, q] = to.marked(start, Math.min(a.length, start + 1 + rnd(5)));
+    if (p < 0 || q < p || q > b.length) throw new Error(JSON.stringify([a, b, start, p, q]));
     if (mapCaret(a, a)(rnd(a.length + 1)) > a.length) throw new Error("same");
   }
 });

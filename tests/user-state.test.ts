@@ -1,5 +1,6 @@
 import type { Values } from "./helpers/edit-world";
 import { ClientPage } from "./helpers/edit-page";
+import { LiveTemplateClient } from "../livetemplate-client";
 import { mockSockets } from "./helpers/mock-connect";
 
 const FIRST: Values = { note: "", title: "a", day: "", done: false, color: null, tags: [] };
@@ -641,4 +642,37 @@ it("a save of lvt-on:input is automatic, and one of lvt-on:change is not", () =>
   // Core says which fields the app read.
   const asks = mockSockets.flatMap((s) => s.sent.map((m: string) => JSON.parse(m))).filter((m) => !m.action.startsWith("__")).map((m) => m.reads);
   expect(asks).toEqual([true, true]);
+});
+
+describe("the caret, before the user typed something", () => {
+  const field = (html: string) => {
+    page.destroy();
+    document.body.innerHTML = `<div data-lvt-id="w"></div>`;
+    const wrapper = document.body.firstElementChild as HTMLElement;
+    const client: any = new LiveTemplateClient();
+    const [before, behind] = html.split("|");
+    const show = (value: string) => client.updateDOM(wrapper, { s: [before, behind], 0: value });
+    show("one two");
+    const el = wrapper.firstElementChild as HTMLInputElement;
+    el.focus();
+    return { el, show };
+  };
+
+  it.each([[`<input value="|">`], [`<textarea>|</textarea>`]])("stays with its words: %s", (html) => {
+    const { el, show } = field(html);
+    el.setSelectionRange(3, 3);
+    show("zero one two three");
+    expect([el.value, el.selectionStart, el.selectionEnd]).toEqual(["zero one two three", 8, 8]);
+    el.select();
+    show("four");
+    expect([el.value, el.selectionStart, el.selectionEnd]).toEqual(["four", 0, 4]);
+  });
+
+  it("is unknown in a number field, so the new number waits until the user leaves", () => {
+    const { el, show } = field(`<input type="number" value="|">`);
+    show("12");
+    expect([el.value, el.defaultValue]).toEqual(["", "12"]);
+    el.blur();
+    expect(el.value).toBe("12");
+  });
 });

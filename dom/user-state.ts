@@ -50,6 +50,8 @@ const VALUES = rule.HELD_WHILE_PART_TYPED;
 const LOCKS: readonly string[] = ["disabled", "readonly", "hidden", "inert"];
 const CLOCKS = new Set(["date", "time", "datetime-local", "month", "week"]);
 const CHOICES = new Set<Kind>(["radio", "one", "many"]);
+/** The browser does not say where the caret is. */
+const NO_CARET = new Set(["number", "email"]);
 /** While the user is in such a field, a write of an attribute can disturb it. */
 const TYPED = new Set<Kind>(["text", "one", "many"]);
 
@@ -96,7 +98,7 @@ export class UserState implements FieldRule {
   private changing = false;
 
   /** The saves without an answer. A field gets its record later, if the user did not change it yet. */
-  private readonly saves = new Map<number, { data: Readonly<Record<string, unknown>>; element?: Element }>();
+  private readonly saves = new Map<number, { data: Readonly<Record<string, unknown>>; element?: Element; link?: Element }>();
 
   /** The files that the user chose, by the last action that started before. */
   private readonly chosen = new WeakMap<Element, number>();
@@ -145,6 +147,7 @@ export class UserState implements FieldRule {
   /** The update is over. `cause` is missing if it failed, and then the next one decides. */
   end(cause?: Cause): void {
     this.changing = false;
+    if (cause) this.closeMenu(cause);
     this.open.end();
     this.restoreTicks?.();
     this.restoreTicks = undefined;
@@ -155,6 +158,19 @@ export class UserState implements FieldRule {
     if (cause) this.decide(cause);
     else this.showBefore();
     for (const k of this.records) k.choice = undefined;
+  }
+
+  /** The user chose something in a <details>, for example in a menu, and the action changed the page. */
+  private closeMenu({ from, ended }: Cause): void {
+    if (typeof from !== "object" || from.automatic || !ended?.some((e) => e.n === from.n && e.result === "accepted")) return;
+    const { element, link = element } = this.saves.get(from.n) ?? {};
+    if (link) this.open.closeAround(link);
+  }
+
+  /** The user clicked on this link, and the last action asks for its page. */
+  followed(link: Element): void {
+    const save = this.saves.get(this.host.newest());
+    if (save) save.link = link;
   }
 
   /** A failed update can have written a value already. The next one decides, so it must not look like the text of a script. */
@@ -182,6 +198,8 @@ export class UserState implements FieldRule {
       if (known.field.part || this.isTyping(el)) holdBack(known, to, VALUES);
       if (isInUse) holdBack(known, to, LOCKS);
       else forgetWaiting(known, LOCKS); // `to` has them
+      // Up to the first letter, the browser takes a new attribute as the text, and the caret goes to the start.
+      if (isInUse && kind === "text" && !el.validity.badInput) (el as HTMLInputElement).value = (el as HTMLInputElement).value;
       write();
     } else if (kind === "text" || kind === "file") {
       writeWithValue(el as HTMLInputElement, to as HTMLInputElement, write);
@@ -268,7 +286,7 @@ export class UserState implements FieldRule {
       // Not when the user leaves the field: the click on a button that sends it comes after that.
       if (!focused) this.writeWaiting(k, LOCKS);
       const isRead = read?.includes(k.el.name);
-      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isLast: k.el === this.last }));
+      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isLast: k.el === this.last, noCaret: focused && NO_CARET.has(k.el.type) }));
     }
   }
 

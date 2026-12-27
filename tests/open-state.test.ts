@@ -142,3 +142,27 @@ it("ctx.ResetField leaves a file that the user chose after the action", () => {
   client.user.decide({ from: { n: 2, automatic: false }, reset: ["photo"] });
   expect(value).toBe("");
 });
+
+describe("a <details> menu, after an action that started inside it", () => {
+  const page = (text: string, more = "") =>
+    client.updateDOM(wrapper, { s: [`<details${more}><summary><b>Menu</b></summary><details><button>a</button></details></details><p>`, "</p>"], 0: text });
+  /** The user opens both, clicks on an element, and the update comes. */
+  const choose = (selector: string, cause: object, more?: string): boolean[] => {
+    page("a", more);
+    wrapper.querySelectorAll("details").forEach((el) => el.setAttribute("open", ""));
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find(selector), event: "click" });
+    client.user.start(wrapper, cause);
+    find("p").textContent = "b";
+    client.user.end(cause);
+    return Array.from(wrapper.querySelectorAll("details"), (el) => el.open);
+  };
+  const reply = (result: string, automatic = false) => ({ from: { n: 1, automatic }, ended: [{ n: 1, result }] });
+
+  it("closes", () => expect(choose("button", reply("accepted"))).toEqual([false, false]));
+  it("stays open after an error", () => expect(choose("button", reply("refused"))).toEqual([true, true]));
+  it("stays open after an automatic save", () => expect(choose("button", reply("accepted", true))).toEqual([true, true]));
+  it("stays open after a push", () => expect(choose("button", { from: "push" })).toEqual([true, true]));
+  it("stays open if the action started in its <summary>", () => expect(choose("b", reply("accepted"))).toEqual([true, true]));
+  it("stays open if the template says open", () => expect(choose("button", reply("accepted"), " open")).toEqual([true, false]));
+  it("stays open with lvt-ignore-attrs", () => expect(choose("button", reply("accepted"), " lvt-ignore-attrs")).toEqual([true, false]));
+});

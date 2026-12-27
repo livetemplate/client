@@ -869,3 +869,24 @@ it("isIdle says when the attributes of a field say all", () => {
   }
   expect(rule.isIdle(field)).toBe(true);
 });
+
+describe("a field without a caret for a script, such as a number", () => {
+  const inField = { focused: true, noCaret: true };
+
+  it("shows a push only when the user leaves it", () => {
+    const d = after("10", gets({ ...push("12"), ...inField }));
+    expect(d).toMatchObject({ keptBack: true, field: { shown: "10" } });
+    expect(rule.userLeaves(d.field).write).toBe("12");
+    expect(rule.userLeaves(rule.userEdits(d.field, "5", 0).field).write).toBeUndefined();
+  });
+
+  it("shows the answer to an action of the user at once", () => {
+    expect(after("10", gets({ ...reply(click(1), "12"), ...inField })).write).toBe("12");
+  });
+
+  it("shows the value of a new connection when the user leaves it", () => {
+    const d = after("10", gets({ from: "connect", value: "12", ...inField }));
+    expect(d.write).toBeUndefined();
+    expect(rule.userLeaves(d.field).write).toBe("12");
+  });
+});

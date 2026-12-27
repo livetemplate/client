@@ -48,6 +48,11 @@ export interface Update {
   focused?: boolean;
   /** The user was in no other text field or select since this one. */
   isLast?: boolean;
+  /**
+   * The browser gives no caret and no marked text of this field, for example of a number.
+   * So a write that the user did not ask for would put the next letter in the wrong place.
+   */
+  noCaret?: boolean;
 }
 
 /** After so many saves without a proof, the oldest go. */
@@ -287,8 +292,8 @@ export function update(field: Field, u: Update): Decision {
   const isSaveReply = isReply && field.open.some((s) => s.n === action?.n);
   const save = [...field.open, f.edit?.accepted].find((s) => s && s.n === action?.n);
   const sentText = !f.part && !!save && sameValue(save.value, f.shown);
-  const isAutomatic = !!action?.automatic && !!u.focused;
-  const writeUnlessItWaits = () => (isAutomatic ? keep(f, "leave") : write(f));
+  const waits = !!u.focused && (action ? action.automatic : !!u.noCaret);
+  const writeUnlessItWaits = () => (waits ? keep(f, "leave") : write(f));
 
   if (u.reset) {
     if (!action || !f.edit || f.edit.made || f.edit.after < action.n) {
@@ -308,7 +313,8 @@ export function update(field: Field, u: Update): Decision {
   // 1
   if (u.from === "connect") {
     const isKnown = accepted || (!f.part && (!!f.edit?.sentBack || sameValue(f.shown, field.server)));
-    return firstTree(f, isKnown ? !isDraft || !isIn : isRead(f) && !isIn, changed, !isOld(field.edit, f.server));
+    const d = firstTree(f, isKnown ? !isDraft || !isIn : isRead(f) && !isIn, changed, !isOld(field.edit, f.server));
+    return waits && d.write !== undefined ? keep({ ...f, lost: [] }, "leave") : d;
   }
   if (f.part && u.focused) return changed ? keep(f, "leave") : stay(f);
   // 2

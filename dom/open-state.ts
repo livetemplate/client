@@ -54,6 +54,19 @@ export class OpenState {
     write();
   }
 
+  /**
+   * Closes each <details> around this element that the user opened, and that is closed in the
+   * template. Not if the element is in its <summary>, which stays in the page.
+   */
+  closeAround(element: Element): void {
+    for (let el = element.parentElement, inside = element; el; inside = el, el = el.parentElement) {
+      if (!(el instanceof HTMLDetailsElement) || inside.localName === "summary") continue;
+      if (this.server.get(el) !== false || hasAttribute(el, "lvt-ignore-attrs")) continue;
+      this.server.delete(el);
+      close(el);
+    }
+  }
+
   /** Shows the state of the server again. False if the element is none that opens. */
   reset(el: Element): boolean {
     if (opens(el)) {
