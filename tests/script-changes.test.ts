@@ -446,6 +446,25 @@ describe("a custom element that draws itself from its attributes", () => {
     }
   });
 
+  it("in many rows with a list in each, and the work grows only as much as the rows", () => {
+    const page = (n: number, v: string) => {
+      const rows = Array.from({ length: n }, (_, i) => ({ 0: `c${i}`, 1: v, 2: items("a", "b"), _k: `c${i}` }));
+      return { s: ["<p>", "</p>", ""], 0: v, 1: { s: ['<x-bar data-key="', '" v="', '"><ul>', "</ul></x-bar>"], m: { idKey: "0" }, d: rows } };
+    };
+    const upgrades = (n: number) => {
+      client.resetSessionState();
+      wrapper.innerHTML = "";
+      send(page(n, "5"));
+      const upgrade = jest.spyOn(customElements, "upgrade");
+      send({ 0: "7", 1: Array.from({ length: n }, (_, i) => ["u", `c${i}`, { 1: "7" }]) });
+      const { length } = upgrade.mock.calls;
+      upgrade.mockRestore();
+      expect([...wrapper.querySelectorAll("x-bar")].filter((el) => el.innerHTML === $("x-bar").innerHTML && el.textContent === "7ab")).toHaveLength(n);
+      return length;
+    };
+    expect(upgrades(160)).toBeLessThan(upgrades(40) * 5);
+  });
+
   it("and runs only one time for each update, and not if only a list beside it changes", () => {
     send({ s: ["<p>", '</p><div><x-price v="5"></x-price></div>', ""], 0: "a", 1: items("a") });
     drawn.length = 0;

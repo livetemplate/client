@@ -334,7 +334,8 @@ export class Plan {
       drawsContent.add(kind);
     }
     this.fillRows(to);
-    if (++this.drawings > FEW && !this.onlyRows) return this.drawAll();
+    // One time: those with rows left out are not in it, and they draw themselves one by one.
+    if (++this.drawings === FEW && !this.onlyRows) return this.drawAll();
     this.run(to, () => customElements.upgrade(to));
     this.look(findFrom(to, LOOK_INSIDE));
   }
