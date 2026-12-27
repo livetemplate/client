@@ -355,7 +355,7 @@ export class Plan {
   /** A custom element can draw itself, for example from its attributes, and the template has nothing for it. */
   private leavesContent(live: Element, to: Element): boolean {
     if (!nameOf(to).includes("-")) return false;
-    if (isEmpty(to) && !this.marks?.parts.has(to)) return !isEmpty(live) && this.memory.hasDrawn(live);
+    if (isEmpty(to) && !this.marks?.parts.has(to)) return !isEmpty(live) && this.memory.hasDrawn(live, to);
     this.memory.fills(live);
     return false;
   }

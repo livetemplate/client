@@ -1,6 +1,7 @@
 import type { TreeNode } from "../types";
 import type { NodeKeys } from "../utils/node-key";
 import { contains, isInPage, parentOf } from "../utils/read-node";
+import type { FirstContent } from "./first-content";
 
 /** What Patch remembers of one page. */
 export class PageMemory {
@@ -26,6 +27,8 @@ export class PageMemory {
   readonly back = new Set<Node>();
   /** The custom elements that drew their content themselves. */
   private readonly drawn = new WeakSet<Node>();
+  /** During the first update. */
+  first: FirstContent | undefined;
   /** How often this update itself changed the children of an element. */
   private own = new Map<Node, number>();
 
@@ -128,9 +131,9 @@ export class PageMemory {
     for (const el of els) if (before || !this.own.has(el)) this.drawn.add(el);
   }
 
-  /** Whether the content of a custom element is its own, and not from the template. */
-  hasDrawn(el: Element): boolean {
-    if (this.seen && !this.seen.has(el)) this.drawn.add(el); // nobody saw where it came from
+  /** Whether the content of a custom element is its own. The template has none for `to`. */
+  hasDrawn(el: Element, to: Element): boolean {
+    if (this.first?.isOwn(el, to)) this.drawn.add(el);
     return this.drawn.has(el);
   }
 

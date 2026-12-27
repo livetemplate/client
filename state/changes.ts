@@ -166,7 +166,7 @@ export class Changes {
 
   /** On a page without updates, a script can make new elements for hours. */
   private forgetGone(): void {
-    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.roots, this.drawn, this.back];
+    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.edited, this.roots, this.drawn, this.back];
     if (all.every(({ size }) => size < this.enough)) return;
     for (const nodes of all) for (const n of nodes.keys()) if (!contains(this.element, n)) nodes.delete(n as Element);
     this.enough = Math.max(FEW, ...all.map(({ size }) => 2 * size));

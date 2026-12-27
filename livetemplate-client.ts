@@ -46,6 +46,7 @@ import { ChangeAutoWirer } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
+import { FirstContent } from "./state/first-content";
 import { UserState, type Cause } from "./dom/user-state";
 import { kindOf } from "./dom/controls";
 import { originOf, type Origin as SentFrom } from "./state/origins";
@@ -192,6 +193,8 @@ export class LiveTemplateClient {
   private changes: Changes | undefined;
   /** The changes of the update that runs now, for the look after it. */
   private lookAt: Changes | undefined;
+  /** The handlers start again, so the next look for lvt-* attributes reads the full page. */
+  private looksAtAll = false;
   /** What the user typed in an editor of the page, until the user leaves it. */
   private readonly edited = new Set<Node>();
   private readonly texts = new DirectTexts();
@@ -1018,8 +1021,12 @@ export class LiveTemplateClient {
     this.eventDelegator.setupWindowEventDelegation();
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
-    this.forgetChanges();
-    this.changes = new Changes(this.wrapperElement, this.edited).watch(true);
+    if (this.changes?.element !== this.wrapperElement) {
+      this.forgetChanges();
+      this.memory.touch(undefined); // nobody saw what scripts did until now
+      this.changes = new Changes(this.wrapperElement, this.edited).watch(true);
+    }
+    this.looksAtAll = true;
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
@@ -1169,6 +1176,7 @@ export class LiveTemplateClient {
     this.repair.reset();
     this.actions.reset();
     this.resetSessionState();
+    this.forgetChanges();
   }
 
   // resetSessionState forgets the session. Called by disconnect(), which also forgets
@@ -1183,7 +1191,9 @@ export class LiveTemplateClient {
     this.treeRenderer.reset();
     this.shownAnswers = [];
     this.domBehindState = false;
-    this.forgetChanges();
+    // The notes about the scripts stay, because the page stays too.
+    this.lookAt = undefined;
+    this.looksAtAll = true;
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
     this.loadingIndicator.hide();
@@ -2325,8 +2335,10 @@ export class LiveTemplateClient {
       return false;
     }
     const { shown } = this;
+    const isAsShown = shown?.element === element && !domBehindState && this.isRight;
+    if (!isAsShown) this.texts.forget();
     const wrote = this.show(element, merged, hooks, watch, rules);
-    if (wrote && shown?.element === element) this.texts.learn(element, shown.tree, merged.tree, update, wrote);
+    if (wrote && isAsShown) this.texts.learn(element, shown.tree, merged.tree, update, wrote);
     else this.texts.forget();
     this.treeRenderer.keep(merged.tree);
     this.shown = { element, tree: merged.tree };
@@ -2347,12 +2359,17 @@ export class LiveTemplateClient {
     else setTimeout(note, 50);
   }
 
+  /** The page is as the last tree says, but not in an element that the client leaves alone. */
+  private get isRight(): boolean {
+    return this.memory.isRight && !this.user.owes && !!this.changes?.isQuiet;
+  }
+
   /** The short way for a message that changes only texts of which the place is known. */
   private writeTexts(element: Element, update: TreeNode, { tree, changed }: Merged): boolean {
-    const { changes, shown, memory } = this;
-    if (!changed || !changes || this.record || this.domBehindState || shown?.element !== element) return false;
+    const { changes, shown } = this;
+    if (!changed || !changes || this.looksAtAll || this.record || this.domBehindState || shown?.element !== element) return false;
     const writes = this.texts.find(shown.tree, tree, update);
-    if (!writes || !memory.isRight || this.user.owes || !changes.isQuiet) return false;
+    if (!writes || !this.isRight) return false;
     for (const [node, text] of writes) node.data = text;
     changes.leaveOut();
     this.treeRenderer.keep(tree);
@@ -2378,7 +2395,6 @@ export class LiveTemplateClient {
 
     this.stage = "patch";
     const parents = changes?.takeParents();
-    if (parents?.size !== 0) this.texts.forget(); // a script can have put a different text node there
     memory.touch(parents?.keys());
     memory.scriptChanged(changes?.takeChanged() ?? []);
     memory.cameBack(changes?.takeBack() ?? []);
@@ -2388,7 +2404,8 @@ export class LiveTemplateClient {
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
-    this.lookAt = changes;
+    this.lookAt = this.looksAtAll ? undefined : changes;
+    memory.first = shown ? undefined : new FirstContent(tree, wanted, (html) => parsePage(element, html));
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
     decide(rules, shown ? "z7" : "z3");
     try {
@@ -2403,6 +2420,7 @@ export class LiveTemplateClient {
       const full = render(tree);
       patch(element, parsePage(element, full.html), hooks, memory, full);
     } finally {
+      memory.first = undefined;
       if (memory.touchedInUpdate(watch.patched())) wrote = undefined;
       memory.drew(watch.takeDrawn());
       if (this.lookAt !== watch) watch.stop();
@@ -2441,6 +2459,7 @@ export class LiveTemplateClient {
     // same elements, so they are skipped unless an element was added or got a
     // new lvt-* attribute.
     const changes = this.lookAt;
+    this.looksAtAll = false;
     // It notes what a handler adds for the handlers after it, and `this.changes` for the
     // next look. After a direct write, both are the same.
     const isOwn = changes !== this.changes;

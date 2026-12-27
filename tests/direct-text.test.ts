@@ -153,6 +153,89 @@ it("also in a form with a field that hides a member", () => {
   isRight();
 });
 
+/** Two texts from one slot, two slots with equal texts, and places where the client writes no text. */
+const EQUAL = [
+  "<h1>", "</h1><p>", "</p><p>", "</p><div lvt-ignore>", "</div><template><i>", "</i></template><p>n: ", " of ", "</p><b>", "</b>",
+];
+const WORDS = ["0", "1", "2", "On"];
+
+describe("equal texts", () => {
+  const send = (update: any) => (compares(update), Array.from(wrapper.children, (el) => el.textContent));
+  /** The number is in the page two times, or in an element that the client leaves alone. */
+  const equal = (html: string[], ...values: string[]) => send({ s: html, ...values });
+
+  it("both change after a script wrote one of them before the answer", () => {
+    equal(["<b>", "</b><i>", "</i>"], "41", "41");
+    $("b").textContent = "42";
+    for (const n of ["42", "43", "44"]) expect(send({ 0: n, 1: n })).toEqual([n, n]);
+    expect(compares({ 0: "45", 1: "45" })).toBe(false);
+    expect(send({ 0: "46" })).toEqual(["46", "45"]);
+  });
+
+  it("do not need a comparison each time if they are always the same", () => {
+    equal(["<b>", "</b><i>", "</i>"], "1", "1");
+    send({ 0: "2", 1: "2" });
+    expect(compares({ 0: "3", 1: "3" })).toBe(false);
+    expect([$("b").textContent, $("i").textContent]).toEqual(["3", "3"]);
+  });
+
+  it.each(["<div lvt-ignore>", "<div contenteditable>", "<template>"])("one is in a %s", (tag) => {
+    equal(["<b>", `</b>${tag}`, `</${tag.match(/\w+/)![0]}>`], "20", "20");
+    send({ 0: "21", 1: "21" });
+    for (const n of ["25", "27", "29"]) expect(send({ 1: n })[0]).toBe("21");
+  });
+
+  it("not in an element that got lvt-ignore later", () => {
+    equal(["<b>", "</b>"], "Off");
+    for (const text of ["On", "Off"]) send({ 0: text });
+    $("b").setAttribute("lvt-ignore", "");
+    for (const text of ["On", "Off", "On", "Off", "On"]) expect(send({ 0: text })).toEqual(["Off"]);
+  });
+});
+
+it("the page is the same as with a comparison for each of 12,000 random updates", () => {
+  /** What the page shows after each update, and how many updates the client compared. */
+  const play = (seed: number, isShort: boolean) => {
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const word = () => WORDS[next(WORDS.length)];
+    wrapper.replaceChildren();
+    client.disconnect();
+    client.wrapperElement = wrapper;
+    client.user.attach(wrapper);
+    client.texts.find = isShort ? client.texts.constructor.prototype.find : () => undefined;
+    client.updateDOM(wrapper, { s: EQUAL, ...Array(8).fill("0") });
+    const pages: string[] = [];
+    let compared = 0;
+    for (let i = 0; i < 60; i++) {
+      if (next(6) === 0) {
+        const els = wrapper.querySelectorAll("h1,p,b,div");
+        const [el, other] = [els[next(els.length)], els[next(els.length)]];
+        const text = word();
+        [
+          () => (el.textContent = text),
+          () => (el.firstChild as Text | null)?.replaceData(0, 1, text),
+          () => el.toggleAttribute("lvt-ignore"),
+          () => el.toggleAttribute("contenteditable"),
+          () => el.append(other.firstChild ?? text),
+        ][next(5)]();
+      }
+      const update: any = {};
+      const text = word();
+      for (let n = next(3); n >= 0; n--) update[next(8)] = next(3) ? text : word();
+      if (compares(update)) compared++;
+      pages.push(wrapper.innerHTML);
+    }
+    return { pages, compared };
+  };
+  let less = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const [quick, slow] = [play(seed * 7919, true), play(seed * 7919, false)];
+    expect({ seed, pages: quick.pages }).toEqual({ seed, pages: slow.pages });
+    less += slow.compared - quick.compared;
+  }
+  expect(less).toBeGreaterThan(1000);
+});
+
 it("is the page of the server after each of 6,000 random updates, with a script between them", () => {
   let seed = 11;
   const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;

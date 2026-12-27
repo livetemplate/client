@@ -1,13 +1,17 @@
 import type { TreeNode } from "../types";
-import { closest, findAll, parentElementOf } from "../utils/read-node";
+import { closest, findAll, isInPage, parentElementOf } from "../utils/read-node";
 
 /** One text of the page, from tag to tag, before and after a message changed a slot in it. */
 interface Changed {
-  /** The path of the slot. */
-  at: string;
   /** Undefined if a part of it is no plain text. */
   was: string | undefined;
   now: string | undefined;
+}
+
+/** The text nodes of these texts. If there are more, nobody knows which one is which. */
+interface Known {
+  at: readonly string[];
+  nodes: readonly Text[];
 }
 
 /** What Patch wrote in a text node. */
@@ -22,63 +26,85 @@ const LONG = 60_000;
  * Most updates of a small page change one text, for example a count. The first time, the
  * client compares the page and learns which text node has the slot. After that it writes the
  * text there, if nothing else can differ from the page of the server. It forgets all at each
- * update that changes more than texts.
+ * update that changes more than texts, and if a script changed the page.
  */
 export class DirectTexts {
-  /** The text nodes, by the path of a slot in them. */
-  private nodes = new Map<string, Text>();
+  /** By the place of the text in the tree. */
+  private known = new Map<string, Known>();
 
   forget(): void {
-    if (this.nodes.size > 0) this.nodes = new Map();
+    if (this.known.size > 0) this.known = new Map();
   }
 
   /** The text nodes and their new texts. Undefined if the message has something else, or if one is not known. */
   find(old: TreeNode, now: TreeNode, message: TreeNode): [Text, string][] | undefined {
-    if (this.nodes.size === 0) return undefined;
+    if (this.known.size === 0) return undefined;
     const changed = textsIn(old, now, message);
     if (!changed) return undefined;
     const writes: [Text, string][] = [];
-    for (const { at, was, now: text } of changed) {
-      const node = this.nodes.get(at);
-      if (!node || text === undefined || node.data !== was) return undefined;
-      writes.push([node, text]);
+    const done = new Set<Known>();
+    for (const [at, { was, now: text }] of changed) {
+      const known = this.known.get(at);
+      if (!known || text === undefined) return undefined;
+      if (done.has(known)) continue;
+      done.add(known);
+      // Texts of which nobody knows which one is which must all get the same.
+      if (known.at.length > 1 && known.at.some((other) => changed.get(other)?.now !== text)) return undefined;
+      for (const node of known.nodes) {
+        if (node.data !== was) return undefined;
+        writes.push([node, text]);
+      }
     }
     return writes;
   }
 
-  /** An update changed nothing but these texts. */
+  /**
+   * An update changed nothing but these texts, and before it the page was as the old tree
+   * says. A text can be missing in `writes`, for example with lvt-ignore. Then an equal one
+   * can be of a different slot, so it counts only if each of the slots has one.
+   */
   learn(root: Element, old: TreeNode, now: TreeNode, message: TreeNode, writes: readonly TextWrite[]): void {
     const changed = textsIn(old, now, message);
     if (!changed || findAll(root, "[lvt-guard]").length) return this.forget();
-    for (const { at, was, now: text } of changed) {
-      if (was === undefined || text === undefined) continue;
-      const found = writes.filter(([, a, b]) => a === was && b === text);
-      const [node] = found[0] ?? [];
-      // Two texts of the page can change from the same text to the same text.
-      const parent = node && parentElementOf(node);
-      if (found.length === 1 && node instanceof Text && !(parent && closest(parent, SPECIAL))) this.nodes.set(at, node);
+    const alike = new Map<string, string[]>();
+    for (const [at, { was, now: text }] of changed) {
+      if (was === undefined || text === undefined) return;
+      const both = `${was}<${text}`;
+      alike.set(both, [...(alike.get(both) ?? []), at]);
     }
+    alike.forEach((at, both) => {
+      const nodes = writes.filter(([, a, b]) => `${a}<${b}` === both).map(([node]) => node);
+      if (nodes.length === at.length && nodes.every(isPlain)) for (const one of at) this.known.set(one, { at, nodes });
+    });
   }
 }
 
+/** The browser reads and shows it as the template has it, and the client sees when a script changes it. */
+function isPlain(node: ChildNode): node is Text {
+  const parent = parentElementOf(node);
+  return node instanceof Text && !!parent && isInPage(node) && !closest(parent, SPECIAL);
+}
+
 /** Undefined if the message changes something that is no text. */
-function textsIn(old: any, now: any, message: any, path = "", into: Changed[] = []): Changed[] | undefined {
+function textsIn(old: any, now: any, message: any, path = "", into = new Map<string, Changed>()): Map<string, Changed> | undefined {
   for (const slot in message) {
     const [was, value] = [old[slot], message[slot]];
-    const at = `${path}.${slot}`;
     if (typeof value === "string") {
       if (typeof was !== "string") return undefined;
-      if (value !== was) into.push({ at, was: textAround(old, +slot), now: textAround(now, +slot) });
+      if (value === was) continue;
+      const from = textAround(old, +slot);
+      // Two slots can be in one text.
+      into.set(`${path}.${from ? from.at : slot}`, { was: from?.text, now: textAround(now, +slot)?.text });
     } else {
       const isPart = value && typeof value === "object" && !Array.isArray(value) && !value.s && !value.d;
-      if (!isPart || !was || typeof was !== "object" || was.d || !textsIn(was, now[slot], value, at, into)) return undefined;
+      if (!isPart || !was || typeof was !== "object" || was.d || !textsIn(was, now[slot], value, `${path}.${slot}`, into)) return undefined;
     }
   }
   return into;
 }
 
 /** The text from the tag before the slot to the tag after it, with the other slots in it. */
-function textAround(part: any, slot: number): string | undefined {
+function textAround(part: any, slot: number): { at: number; text: string } | undefined {
   const { s } = part;
   if (!s || !(slot + 1 < s.length)) return undefined;
   let text = part[slot];
@@ -97,5 +123,5 @@ function textAround(part: any, slot: number): string | undefined {
   }
   text += s[to].slice(0, s[to].indexOf("<"));
   // The browser shows it as it is, and never leaves the text node out.
-  return text.length < LONG && !/[<>&\r\0]/.test(text) && text.trim() !== "" ? text : undefined;
+  return text.length < LONG && !/[<>&\r\0]/.test(text) && text.trim() !== "" ? { at: from, text } : undefined;
 }

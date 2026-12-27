@@ -6,6 +6,7 @@
  */
 import { LiveTemplateClient } from "../livetemplate-client";
 import { Changes } from "../state/changes";
+import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
 
 let client: any;
 let wrapper: HTMLElement;
@@ -318,6 +319,96 @@ describe("an element that draws itself", () => {
   });
 });
 
+/** The template has a text for it, or none. */
+const BADGE: [string, any, any][] = [
+  ["a slot", { s: ["<x-badge>", "</x-badge>"], 0: "3 new" }, { s: ["<x-badge>", "</x-badge>"], 0: "" }],
+  ["{{if}} around a text", { s: ["<x-badge>", "</x-badge>"], 0: { s: ["3 new"] } }, { s: ["<x-badge>", "</x-badge>"], 0: "" }],
+  ["{{if}} around the element", { s: ["", ""], 0: { s: ["<x-badge>3 new</x-badge>"] } }, { s: ["", ""], 0: { s: ["<x-badge></x-badge>"] } }],
+  ["a row", { s: ["<ul>", "</ul>"], 0: { s: ["<li><x-badge>", "</x-badge></li>"], d: [{ 0: "3 new", _k: "1" }], m: { idKey: "_k" } } },
+    { s: ["<ul>", "</ul>"], 0: { s: ["<li><x-badge>", "</x-badge></li>"], d: [{ 0: "", _k: "1" }], m: { idKey: "_k" } } }],
+];
+/** With a list and a second text, as most pages have. */
+const around = ({ s, ...slots }: any, n: string) => ({
+  s: ["<ol>", "</ol><p>", `</p>${s[0]}`, ...s.slice(1)],
+  0: { s: ROW, d: [row("a")], m: { idKey: "0" } }, 1: n, 2: slots[0],
+});
+const badge = () => $("x-badge").outerHTML;
+
+describe.each(BADGE)("a custom element whose text comes from the template, with %s", (_, full, empty) => {
+  beforeAll(() => void (customElements.get("x-badge") ?? customElements.define("x-badge", class extends HTMLElement {})));
+
+  it("gets empty after a lost connection", () => {
+    send(around(full, "1"));
+    client.resetSessionState();
+    send(around(full, "2"));
+    expect(badge()).toBe("<x-badge>3 new</x-badge>");
+    send({ 2: around(empty, "")[2] });
+    expect(badge()).toBe("<x-badge></x-badge>");
+  });
+
+  it("gets empty if the text went while the connection was lost", () => {
+    send(around(full, "1"));
+    client.resetSessionState();
+    send(around(empty, "2"));
+    expect(badge()).toBe("<x-badge></x-badge>");
+  });
+
+  it("gets empty if the text went between the page and the first tree", () => {
+    send(around(full, "1"));
+    const { innerHTML } = wrapper;
+    client.disconnect();
+    wrapper.innerHTML = innerHTML;
+    client.wrapperElement = wrapper;
+    send(around(empty, "2"));
+    expect(badge()).toBe("<x-badge></x-badge>");
+  });
+});
+
+describe("a custom element that drew itself before the client started", () => {
+  const drawn = (html: string) => class extends HTMLElement { connectedCallback() { this.innerHTML = html; } };
+  beforeAll(() => {
+    customElements.define("x-time", drawn("3 min ago"));
+    customElements.define("x-chart", drawn("<svg></svg>"));
+  });
+
+  it.each<[string, string, any]>([
+    ["a text, directly in the template", "<x-time>3 min ago</x-time>", { s: ["<p>", "</p><x-time></x-time>"], 0: "1" }],
+    ["a text, in a row", "<x-time>3 min ago</x-time>", { s: ["", ""], 0: { s: ["<p>", "</p><x-time></x-time>"], d: [{ 0: "1" }] } }],
+    ["an element, in {{if}}", "<x-chart><svg></svg></x-chart>", { s: ["<p></p>", ""], 0: { s: ["<x-chart></x-chart>"] } }],
+  ])("keeps %s", (_, html, tree) => {
+    wrapper.innerHTML = `<p>1</p>${html}`;
+    send(tree);
+    expect(wrapper.lastElementChild!.outerHTML).toBe(html);
+    client.resetSessionState();
+    send(tree);
+    expect(wrapper.lastElementChild!.outerHTML).toBe(html);
+  });
+
+  it("but not a text that can be from another branch: nobody knows it", () => {
+    wrapper.innerHTML = "<p></p><x-time></x-time>";
+    send({ s: ["<p></p>", ""], 0: { s: ["<x-time></x-time>"] } });
+    expect($("x-time").textContent).toBe("");
+  });
+});
+
+it("an update after the page called connect() again puts back what a script changed in a row", async () => {
+  installMockWebSocket();
+  installFetchStub();
+  /** The first tree of the connection comes. */
+  const connect = async () => {
+    const connecting = client.connect();
+    await new Promise((done) => setTimeout(done));
+    mockSockets[mockSockets.length - 1].simulateOpen();
+    await connecting;
+    client.receive(JSON.stringify({ tree: page(), meta: { success: true, errors: {} } }));
+  };
+  await connect();
+  $(`${A} button`).textContent = "Saving...";
+  mockSockets[mockSockets.length - 1].close();
+  await connect();
+  expect($(`${A} button`).textContent).toBe("Add");
+});
+
 describe("the notes about the changes of scripts", () => {
   /** jsdom gives the records to an observer after the script, as a browser does. */
   const records = () => new Promise((done) => setTimeout(done));
@@ -333,5 +424,25 @@ describe("the notes about the changes of scripts", () => {
     const held = [...changes.changed].filter((node: Node) => !root.contains(node));
     expect(held.length).toBeLessThanOrEqual(200);
     changes.stop?.();
+  });
+
+  it("nor those of an editor that draws itself while the user is in it", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    root.innerHTML = `<div tabindex="0"><p></p></div>`;
+    const editor = root.firstElementChild as HTMLElement;
+    Object.defineProperty(editor, "isContentEditable", { value: true }); // not in jsdom
+    editor.focus();
+    const edited = new Set<Node>();
+    const changes = new Changes(root, edited).watch(true);
+    for (let i = 0; i < 300; i++) {
+      editor.innerHTML = `<p><b>${i}</b></p>`;
+      await records();
+      editor.querySelector("b")!.textContent = "x";
+      await records();
+    }
+    expect(edited.size).toBeGreaterThan(0);
+    expect(edited.size).toBeLessThanOrEqual(200);
+    changes.stop();
   });
 });
