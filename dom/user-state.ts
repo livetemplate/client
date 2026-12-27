@@ -83,8 +83,10 @@ export class UserState implements FieldRule {
   private wrapper: Element | null = null;
   /** The field that the user is in. It stays when the user goes to a different window. */
   private current: ControlElement | undefined;
-  /** The last text field or select with the focus. The user can come back to it from a button. */
+  /** The last text field or select with the focus. */
   private last: ControlElement | undefined;
+  /** An update changed the page after the user left `last`, and the user did nothing since then. */
+  private isNear = false;
   readonly focus = new FocusKeeper();
   /** The last update kept attributes on the field that the user is in, and a later one writes them. */
   private keeps = false;
@@ -147,9 +149,9 @@ export class UserState implements FieldRule {
   }
 
   /** The update is over. `cause` is missing if it failed, and then the next one decides. */
-  end(cause?: Cause): void {
+  end(cause?: Cause, changed = false): void {
     this.changing = false;
-    if (cause) this.closeMenu(cause);
+    if (cause && changed) this.closeMenu(cause);
     this.open.end();
     this.restoreTicks?.();
     this.restoreTicks = undefined;
@@ -160,6 +162,9 @@ export class UserState implements FieldRule {
     if (cause) this.decide(cause);
     else this.showBefore();
     for (const k of this.records) k.choice = undefined;
+    if (!changed) return;
+    this.isNear = true;
+    this.focus.pageChanged();
   }
 
   /** The user chose something in a <details>, for example in a menu, and the action changed the page. */
@@ -275,6 +280,7 @@ export class UserState implements FieldRule {
 
   /** A new element is in the page. */
   added(el: Element): void {
+    this.focus.added(el);
     if (!this.groups.length) return;
     for (const radio of findFrom(el, 'input[type="radio" i]')) this.sawRadio(getAttribute(radio, "name"));
   }
@@ -301,7 +307,7 @@ export class UserState implements FieldRule {
       // Not when the user leaves the field: the click on a button that sends it comes after that.
       if (!focused) this.writeWaiting(k, LOCKS);
       const isRead = read?.includes(k.el.name);
-      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isLast: k.el === this.last, noCaret: focused && NO_CARET.has(k.el.type) }));
+      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isNear: k.el === this.last && this.isNear, noCaret: focused && NO_CARET.has(k.el.type) }));
     }
   }
 
@@ -400,6 +406,8 @@ export class UserState implements FieldRule {
     ["compositionend", (e) => this.composed(e)],
     ["focus", (e) => this.enter(e.target)],
     ["blur", (e) => this.leave(e.target)],
+    ["pointerdown", () => (this.isNear = false)],
+    ["keydown", () => (this.isNear = false)],
   ]);
 
   private edited(e: Event): void {

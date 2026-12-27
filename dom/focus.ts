@@ -1,5 +1,5 @@
 import { cssEscape } from "../utils/css-escape";
-import { closest, contains, findAll, getAttribute, isInPage, matches, nameOf } from "../utils/read-node";
+import { closest, contains, findAll, findFrom, getAttribute, isInPage, matches, nameOf } from "../utils/read-node";
 import { mapCaret } from "./caret";
 import { kindOf, type Kind } from "./controls";
 
@@ -44,8 +44,10 @@ export class FocusKeeper {
   private field: Focused | undefined;
   /** The last button that the user pressed. Safari gives it no focus. */
   private pressed: Element | null = null;
-  /** The user sent the form of this field with a button, and did nothing else since then. */
-  private sent: { n: number; field: Focused; button: Element; isAnswered?: boolean } | undefined;
+  /** The user sent a form with a button, in most cases from a field of it, and did nothing else since then. */
+  private sent: { n: number; field?: Focused; button: HTMLElement; hasUpdate?: boolean; isAnswered?: boolean } | undefined;
+  /** During an update: the first new element with `autofocus`. */
+  private fresh: HTMLElement | undefined;
   /** The text field that had the focus before the element that has it now, if this is no field. */
   private cameFrom: Focused | undefined;
 
@@ -62,7 +64,7 @@ export class FocusKeeper {
 
   detach(): void {
     for (const [type, listener] of this.listeners) document.removeEventListener(type, listener, true);
-    this.root = this.before = this.waits = this.cameFrom = this.field = this.sent = undefined;
+    this.root = this.before = this.waits = this.cameFrom = this.field = this.sent = this.fresh = undefined;
     this.pressed = null;
   }
 
@@ -78,14 +80,20 @@ export class FocusKeeper {
     const { field, root } = this;
     const { activeElement: at, body } = document;
     const button = at && at !== body ? at : this.pressed;
-    if (!field || !root || !contains(root, field.el) || !isButton(button) || button.form !== form) return;
-    if ((field.el as HTMLInputElement).form === form) this.sent = { n, field, button };
+    if (!root || !isButton(button) || button.form !== form) return;
+    const isOwn = field && contains(root, field.el) && (field.el as HTMLInputElement).form === form;
+    this.sent = { n, field: isOwn ? field : undefined, button };
+  }
+
+  /** An update changed the page. */
+  pageChanged(): void {
+    if (this.sent) this.sent.hasUpdate = true;
   }
 
   /** The action with this number is over. Its form can still be locked. */
   answered(n: number, result: string): void {
     if (this.sent?.n !== n) return;
-    if (result === "lost") this.sent = undefined;
+    if (result === "lost" || !this.sent.hasUpdate) this.sent = undefined;
     else {
       this.sent.isAnswered = true;
       this.backToField();
@@ -104,7 +112,7 @@ export class FocusKeeper {
     const { sent, root } = this;
     if (!sent?.isAnswered || !root) return;
     const { activeElement: at, body } = document;
-    if (at && at !== body && at !== sent.button) return void (this.sent = undefined);
+    if (!sent.field || (at && at !== body && at !== sent.button)) return void (this.sent = undefined);
     const el = sameElement(root, sent.field);
     if (!el || !canHaveFocus(el)) return;
     this.sent = this.waits = undefined;
@@ -135,6 +143,11 @@ export class FocusKeeper {
     this.before = el && el !== document.body && root.contains(el) ? stateOf(el) : undefined;
   }
 
+  /** The update brings a new element. */
+  added(el: Element): void {
+    if (this.sent && !this.fresh) this.fresh = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
+  }
+
   /** The update takes elements away. */
   leaving(): void {
     const { before, cameFrom, sent, root } = this;
@@ -143,12 +156,26 @@ export class FocusKeeper {
     for (const focused of [before, before && cameFrom, sent?.field]) if (focused) focused.sameName = fieldsLike(root, focused.el);
   }
 
+  /** A form can open its next step. As after a page load, the new element with `autofocus` then has the focus. */
+  private followsAutofocus(): boolean {
+    const { fresh, sent, root } = this;
+    this.fresh = undefined;
+    if (!fresh || !sent || !root || !isInPage(fresh) || (sent.field && sameElement(root, sent.field))) return false;
+    this.before = this.sent = undefined;
+    sent.button.blur(); // a locked element gets the focus later, and only if no other one has it
+    this.waits = undefined;
+    fresh.focus();
+    if (fresh !== document.activeElement && !canHaveFocus(fresh)) this.waits = { el: fresh };
+    return true;
+  }
+
   /**
    * After an update, or after something unlocked an element. If the element with the focus
    * is gone or hidden, the field gets it from which the user came to this element, for
    * example to a list of suggestions.
    */
   giveBack(): void {
+    if (this.followsAutofocus()) return;
     const { before = this.waits, root } = this;
     this.before = undefined;
     const { activeElement: at, body } = document;

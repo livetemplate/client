@@ -368,6 +368,7 @@ describe("the focus after the user sent a form with a click", () => {
 
   it("goes back when the client opens the form", () => {
     click(1);
+    page("an answer");
     find("[name=q]").disabled = true;
     client.user.saveEnds({ n: 1, result: "accepted" });
     expect(document.activeElement).toBe(send());
@@ -386,6 +387,71 @@ describe("the focus after the user sent a form with a click", () => {
     client.user.saveStarts({ n: 2, automatic: false }, {}, { element: send().form, event: "submit" });
     answer(2);
     expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  it("stays on the button if nothing changed on the page since the click", () => {
+    click(1);
+    client.user.saveEnds({ n: 1, result: "refused" });
+    client.user.focus.unlocked();
+    expect(document.activeElement).toBe(send());
+    click(2); // the message of a chat can come before the answer
+    page("a push");
+    client.user.saveEnds({ n: 2, result: "accepted" });
+    expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  describe("goes to the element with autofocus of the next step", () => {
+    const LAST = `<button name="send">Send</button></form>`;
+    /** The form is locked until the answer is in the page. */
+    const next = (html: string) => {
+      click(1);
+      wrapper.setAttribute("inert", ""); // jsdom takes the focus from no locked button
+      send().blur();
+      wrapper.removeAttribute("inert");
+      show(html);
+      client.user.saveEnds({ n: 1, result: "accepted" });
+      wrapper.querySelectorAll<HTMLInputElement>(":disabled").forEach((el) => (el.disabled = false));
+      client.user.focus.unlocked();
+    };
+
+    it.each([
+      ["in the form", `<form name="chat"><input name="code" data-key="2" autofocus>${LAST}`],
+      ["outside the form", `<form name="chat">${LAST}<section><input name="code" autofocus></section>`],
+      ["in a dialog, and the form is gone", `<dialog open><textarea name="code" autofocus></textarea></dialog>`],
+    ])("%s", (_, html) => {
+      next(html);
+      expect(document.activeElement).toBe(find("[name=code]"));
+    });
+
+    it("also if the form locks it", () => {
+      next(`<form name="chat"><input name="code" data-key="2" autofocus disabled>${LAST}`);
+      expect(document.activeElement).toBe(find("[name=code]"));
+    });
+
+    it("also if no lock took the focus from the button, or if the form had no field", () => {
+      click(1);
+      show(`<form name="chat"><input name="code" data-key="2" autofocus>${LAST}`);
+      expect(document.activeElement).toBe(find("[name=code]"));
+      show(`<form name="chat">${LAST}`);
+      click(2);
+      show(`<form name="chat"><input name="code" data-key="3" autofocus>${LAST}`);
+      expect(document.activeElement).toBe(find("[name=code]"));
+    });
+
+    it("but not if the field of the user is still there", () => {
+      next(`<form name="chat"><input name="q" value="some text"><input name="code" autofocus>${LAST}`);
+      expect(document.activeElement).toBe(find("[name=q]"));
+    });
+
+    it("and not if the user went on to something else, or sent nothing", () => {
+      click(1);
+      find("a").focus();
+      show(`<form name="chat"><input name="code" data-key="2" autofocus>${LAST}<a href="#x">a link</a>`);
+      expect(document.activeElement).not.toBe(find("[name=code]"));
+      send().focus();
+      show(`<form name="chat"><input name="code" data-key="3" autofocus>${LAST}`);
+      expect(document.activeElement).toBe(send());
+    });
   });
 
   it("goes to the new field if the answer makes the form again", () => {

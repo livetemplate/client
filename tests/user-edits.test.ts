@@ -262,7 +262,7 @@ describe("an automatic save, for which the user did not ask", () => {
 
 describe("three values say who has the last word", () => {
   // The app keeps the text of Change() in its state, and a push loads the record again.
-  const isIn = { focused: true, isLast: true };
+  const isIn = { focused: true };
   const stored = (n: number, value: Value): Update => ({ ...reply(automatic(n), value), read: true, ...isIn });
   const typed = [edits("a my"), saves(automatic(1), "a my"), gets(stored(1, "a my"))];
   const isStored = [edits("mine"), saves(click(1), "mine"), gets({ ...reply(click(1), "mine"), read: true })];
@@ -272,12 +272,19 @@ describe("three values say who has the last word", () => {
     expect(after("a", ...typed, gets({ ...reply(click(2), "a"), read: false, ...where })).write).toBeUndefined(); // a button for something else
   });
 
-  it("each of the values that the server had in between is one from before", () => {
+  it("but not each value from in between: a click that goes back to an earlier text shows", () => {
     const steps = [...typed, edits("a my draft", 1), saves(automatic(2), "a my draft"), gets(stored(2, "a my draft"))];
-    const d = after("a", ...steps, gets({ ...push("a my"), ...isIn }));
-    expect(d).toMatchObject({ field: { shown: "a my draft" }, keptBack: false });
-    expect(rule.update(d.field, { ...push("a"), ...isIn }).write).toBeUndefined();
-    expect(rule.userLeaves(d.field).write).toBeUndefined();
+    expect(after("a", ...steps, gets({ ...reply(click(3), "a my"), read: false })).write).toBe("a my");
+  });
+
+  it("the value from before again shows if the page had something else after the user left the field", () => {
+    const isLeft = [...typed, gets(push("a my"))]; // an update that brings something else
+    expect(after("a", ...isLeft, gets({ ...reply(click(2), "a"), read: false })).write).toBe("a");
+    expect(after("a", ...isLeft, gets(push("a"))).write).toBe("a");
+    expect(after("a", ...isLeft, gets({ ...push("a"), isNear: true })).write).toBeUndefined();
+    // The answer to the save came between the click and its answer.
+    const steps = [edits("a my"), saves(automatic(1), "a my"), gets({ ...reply(automatic(1), "a my"), read: true })];
+    expect(after("a", ...steps, gets({ ...reply(click(2), "a"), read: false, isNear: true })).write).toBeUndefined();
   });
 
   it("a third value waits until the user left the field", () => {
@@ -301,6 +308,16 @@ describe("three values say who has the last word", () => {
     const tick = rule.newField(false, true);
     const steps = [edits(true), saves(automatic(1), true), gets(stored(1, true)), gets({ ...push(false), focused: true })];
     expect(steps.reduce<Decision>(({ field }, step) => step(field), { field: tick, keptBack: false, hold: [] }).write).toBe(false);
+  });
+
+  it("the value from before stays out while the user is in the field, and shows then, if the page had something else", () => {
+    const focused = { focused: true };
+    const steps = [edits("doing"), saves(automatic(1), "doing"), gets(stored(1, "doing")), gets(push("doing")), edits("done", 1), saves(automatic(2), "done")];
+    const isBack = [...steps, gets({ ...stored(2, "done"), ...focused }), gets({ ...push("open"), ...focused })];
+    expect(after("open", ...isBack).write).toBeUndefined();
+    expect(after("open", ...isBack, gets({ from: "push" })).write).toBe("open");
+    // The app possibly kept only the first text in its state.
+    expect(after("open", ...steps.slice(0, 2), gets({ ...stored(1, "doing"), ...focused }), gets({ ...push("open"), ...focused }), gets({ from: "push" })).write).toBeUndefined();
   });
 });
 

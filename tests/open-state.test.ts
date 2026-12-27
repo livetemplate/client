@@ -153,10 +153,20 @@ describe("a <details> menu, after an action that started inside it", () => {
     client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find(selector), event: "click" });
     client.user.start(wrapper, cause);
     find("p").textContent = "b";
-    client.user.end(cause);
+    client.user.end(cause, true);
     return Array.from(wrapper.querySelectorAll("details"), (el) => el.open);
   };
   const reply = (result: string, automatic = false) => ({ from: { n: 1, automatic }, ended: [{ n: 1, result }] });
+
+  it("stays open if the action changed nothing on the page", () => {
+    page("a");
+    find("details").setAttribute("open", "");
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("button"), event: "click" });
+    client.sentNow = { cause: reply("accepted") };
+    client.updateDOM(wrapper, {});
+    client.sentNow = undefined;
+    expect(find<HTMLDetailsElement>("details").open).toBe(true);
+  });
 
   it("closes", () => expect(choose("button", reply("accepted"))).toEqual([false, false]));
   it("closes also around a form with a field that hides parentElement", () => {
@@ -166,7 +176,7 @@ describe("a <details> menu, after an action that started inside it", () => {
     client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("button"), event: "click" });
     client.user.start(wrapper, reply("accepted"));
     find("p").textContent = "b";
-    client.user.end(reply("accepted"));
+    client.user.end(reply("accepted"), true);
     expect(find<HTMLDetailsElement>("details").open).toBe(false);
   });
   it("stays open after an error", () => expect(choose("button", reply("refused"))).toEqual([true, true]));

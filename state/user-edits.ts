@@ -46,8 +46,11 @@ export interface Update {
   reset?: boolean;
   /** The field has the focus. */
   focused?: boolean;
-  /** The user was in no other text field or select since this one. */
-  isLast?: boolean;
+  /**
+   * The user left it, was in no other text field or select since then, and did nothing since
+   * the last update. The released client gave the focus back to such a field.
+   */
+  isNear?: boolean;
   /**
    * The browser gives no caret and no marked text of this field, for example of a number.
    * So a write that the user did not ask for would put the next letter in the wrong place.
@@ -57,8 +60,6 @@ export interface Update {
 
 /** After so many saves without a proof, the oldest go. */
 const MOST_LOST = 8;
-/** So many values of the server from before the text of the user count as old ones. */
-const MOST_PAST = 8;
 
 interface Save {
   n: number;
@@ -66,8 +67,6 @@ interface Save {
   automatic?: boolean;
   /** What the server had when it started. */
   before?: Value;
-  /** For an accepted automatic one: its answer came before the user went to a different text field or select. */
-  wasIn?: boolean;
 }
 
 /** An edit goes when the client writes a value that is different from the text of the user. */
@@ -75,11 +74,12 @@ interface Edit {
   /** The value of the server from before the first edit. */
   before: Value;
   /**
-   * What the server had since then: first what it had after the last save that the user
-   * asked for, and then before and after the automatic ones. If the server sends one of
-   * these again, nobody wrote something new.
+   * The same, or what the server had after the last save that the user asked for. If the
+   * server has it again, the app possibly kept the text only in its state.
    */
-  past: readonly Value[];
+  base: Value;
+  /** An update had something else than `base` when the user was not in the field. If `base` comes after it, someone wrote it. */
+  isPast?: boolean;
   /** The last action that started before the first edit. A save up to it had the text of an earlier edit. */
   first: number;
   /** The last action that started before the last input. */
@@ -164,11 +164,11 @@ export function newField(server: Value, isBox = false): Field {
 export function userEdits(field: Field, value: Value, after: number, part = false): Decision {
   // A browser sends input and change after a click that already counted.
   if (!part && !field.part && sameValue(value, field.shown)) return stay(field);
-  const { before, past, first, accepted, read } = field.edit ?? { before: field.server, past: [field.server], first: after };
+  const { before, base, isPast, first, accepted, read } = field.edit ?? { before: field.server, base: field.server, first: after };
   return stay({
     ...field,
     shown: value,
-    edit: { before, past, first, after, accepted, read, sentBack: false },
+    edit: { before, base, isPast, first, after, accepted, read, sentBack: false },
     kept: field.kept && "save",
     part,
     clicked: undefined,
@@ -220,7 +220,7 @@ export function firstChoiceIs(field: Field, value: Value): Field {
     lost: lost.map(named),
     edit: edit && {
       ...edit,
-      past: edit.past.map((v) => name(v)!),
+      base: name(edit.base)!,
       accepted: edit.accepted && named(edit.accepted),
       read: edit.read && named(edit.read),
     },
@@ -278,14 +278,16 @@ export function userLeaves(field: Field): Decision {
 export function update(field: Field, u: Update): Decision {
   if (field.waiting) return stay({ ...field, waiting: [...field.waiting, u] });
 
-  const f = takeValue(endSaves(field, u), u);
+  const isThere = !!u.focused || !!u.isNear;
+  const f = passBase(takeValue(endSaves(field, u), u), u, isThere);
   const changed = !sameValue(f.server, field.server);
   const isEdit =
     f.edit && !f.edit.made &&
     (f.part || field.open.some((s) => !isUnread(field, s, u)) || hasOther(f, f.lost) || !sameValue(f.shown, field.server));
   const accepted = isAccepted(f);
   /** The user can go on with the text at any moment. */
-  const isIn = !!u.focused && !f.isBox;
+  const hasBase = !f.isBox && !!field.edit && sameValue(field.edit.base, f.server);
+  const isIn = !f.isBox && (!!u.focused || (!!u.isNear && hasBase));
 
   const action = typeof u.from === "object" ? u.from : undefined;
   const isReply = u.ended?.some((e) => e.n === action?.n && e.result !== "lost");
@@ -325,19 +327,20 @@ export function update(field: Field, u: Update): Decision {
   }
   // 3
   if (!changed) return f.kept === "save" && !f.open.length && canGo && (isSaveReply || !accepted || (isDraft && !isLoss)) ? writeUnlessItWaits() : stay(f);
-  // 4
-  if (isDraft && f.edit!.accepted!.wasIn && !f.isBox && isPast(field.edit, f.server) && !(isSaveReply && u.read !== false)) return stay(notSent(f));
-  // 5 and 6. The button for something else gets a value from before again: nobody wrote something new.
-  const isSame = !save && !f.isBox && isPast(field.edit, f.server);
-  const isLater = !!action && !!f.edit && action.n > f.edit.after && (action.automatic ? sentText : !isSame);
+  // 4. Not the answer to a save that the app read: there, the app decided it.
+  const isBase = hasBase && !field.edit!.isPast;
+  if (isDraft && isBase && !(isSaveReply && u.read !== false)) return stay(notSent(f));
+  // 5 and 6
+  const isLater = !!action && !!f.edit && action.n > f.edit.after && (action.automatic ? sentText : !!save || !(isBase || (hasBase && isThere)));
   if (isLater || !(isEdit || (isDraft && isIn && !f.edit!.made))) return writeUnlessItWaits();
   // 7 and 8
   return f.open.length || !canGo ? keep(f, "save") : writeUnlessItWaits();
 }
 
-/** The server has a value from before the last automatic saves again, for example because the app kept them only in its state. */
-function isPast(edit: Edit | undefined, value: Value): boolean {
-  return !!edit?.past.some((v) => sameValue(v, value));
+/** Notes if the page went on from `base`, as the released client did with the attribute. */
+function passBase(f: Field, { value }: Update, isThere: boolean): Field {
+  if (!f.edit || value === undefined || isThere) return f;
+  return { ...f, edit: { ...f.edit, isPast: !sameValue(f.server, f.edit.base) } };
 }
 
 /** The server does not have the text any more, but the app had it. */
@@ -348,7 +351,7 @@ function notSent(f: Field): Field {
 /** `u` can bring a new value of the server. The saves that end with it have ended already. */
 function takeValue(f: Field, { from, value, ended, held }: Update): Field {
   if (value === undefined || sameValue(value, f.server)) return f;
-  const { n: saved, automatic } = f.edit?.accepted ?? {};
+  const saved = f.edit?.accepted?.n;
   const fromSave =
     from === "full"
       ? !!held?.some((e) => e.result === "accepted" && f.open.some((s) => s.n === e.n && (!s.automatic || sameValue(s.value, value))))
@@ -358,21 +361,12 @@ function takeValue(f: Field, { from, value, ended, held }: Update): Field {
   const saves = [...f.lost, ...f.open, f.edit?.accepted, f.edit?.read];
   const isText = saves.some((s) => s && sameValue(s.value, value));
   const isOwn = fromSave || isText || isOld(f.edit, value) || saves.some((s) => s?.before !== undefined && sameValue(s.before, value));
-  const past = f.edit && (fromSave || isText) ? pastOf(f.edit, value, fromSave && !automatic) : f.edit?.past;
-  const edit = f.edit && { ...f.edit, past: past!, overtaken: f.edit.overtaken || !isOwn };
+  const edit = f.edit && { ...f.edit, overtaken: f.edit.overtaken || !isOwn };
   return { ...f, edit, server: value, isForeign: !isOwn, isOlder: isText && !sameValue(value, f.shown), fromSave };
 }
 
 function isOld(edit: Edit | undefined, value: Value): boolean {
-  return !!edit && (sameValue(edit.before, value) || isPast(edit, value));
-}
-
-/** A save that the user asked for ends what was before it. */
-function pastOf({ past }: Edit, value: Value, isAsked: boolean): readonly Value[] {
-  if (isAsked) return [value];
-  const [first, ...others] = past.filter((v, i) => i === 0 || !sameValue(v, value));
-  if (sameValue(first, value)) return past;
-  return [first, ...others.slice(2 - MOST_PAST), value];
+  return !!edit && (sameValue(edit.before, value) || sameValue(edit.base, value));
 }
 
 /** The app read the text that the field shows, and a different person then changed the value. */
@@ -448,13 +442,12 @@ function endSaves(field: Field, u: Update): Field {
     } else if (!isTaken && result !== "refused") lost = newestOf([...lost, save]);
     // Over HTTP, the answers can come in a different sequence.
     if (isTaken && edit && n > (edit.accepted?.n ?? 0)) {
-      const { accepted, sentBack, past } = edit;
-      const isSame = !!accepted && sameValue(accepted.value, save.value);
+      const isNew = n > edit.first;
       edit = {
         ...edit,
-        accepted: n > edit.first ? { ...save, wasIn: !!u.isLast || (isSame && !!accepted.wasIn) } : undefined,
-        sentBack: sentBack && sameValue(save.value, field.shown),
-        past: n <= edit.first ? past : !save.automatic ? [u.value ?? field.server] : save.before === undefined ? past : pastOf(edit, save.before, false),
+        accepted: isNew ? save : undefined,
+        sentBack: edit.sentBack && sameValue(save.value, field.shown),
+        ...(isNew && !save.automatic && { base: u.value ?? field.server, isPast: false }),
       };
       lost = lost.filter((s) => s.n > n);
     }

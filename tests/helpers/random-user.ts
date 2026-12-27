@@ -42,9 +42,11 @@ export class RandomUser {
     // Some runs have a bad network, because two faults one after the other are rare.
     const bad = chance(0.4);
 
+    /** The values that the server had, for example for an undo. */
+    const had: Values[] = [];
     const other = (): Values => {
       const name = pick(ALL);
-      return { [name]: pick(OTHERS[name]) };
+      return { [name]: had.length && chance(0.4) ? pick(had.slice(-6))[name] : pick(OTHERS[name]) };
     };
     const does = (): Does => ({
       answer: chance(0.25) ? "refused" : !http && chance(0.05) ? "unread" : "accepted",
@@ -142,6 +144,7 @@ export class RandomUser {
       const [name, , act] = all.find(([, k]) => (at -= k) < 0)!;
       add(this.done, name);
       act();
+      if (ALL.some((field) => w.server[field] !== had.at(-1)?.[field])) had.push({ ...w.server });
       if (page) await new Promise((done) => setTimeout(done));
     }
     w.settle();

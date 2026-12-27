@@ -135,6 +135,7 @@ export class ClientPage implements EditPage {
   }
 
   enter(name: string | undefined): void {
+    this.send(document.body, "pointerdown");
     if (name === undefined) (document.activeElement as HTMLElement).blur();
     else this.focus(this.field(name));
   }
@@ -142,6 +143,7 @@ export class ClientPage implements EditPage {
   act(by: "automatic" | "click" | "submit", names: string[], box?: string): number {
     const { client } = this;
     const { waiting } = client.changeAutoWirer;
+    if (by !== "automatic") this.send(document.body, "pointerdown");
     if (by === "automatic") {
       for (const [el, { send, timer }] of waiting) {
         if (el.name !== names[0]) continue;

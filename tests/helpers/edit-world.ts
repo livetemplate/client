@@ -109,8 +109,6 @@ interface Sent {
   read?: boolean;
   /** Its answer waited for a new connection, and the client then does not know what the app read. */
   waited?: boolean;
-  /** The user was in this field when the answer came. */
-  wasIn?: string;
 }
 
 /** Why the client looks at a field. */
@@ -198,8 +196,13 @@ export class EditWorld {
   private readonly composed: Cause[] = [];
   /** The fields that the user left after the last update. */
   private readonly waits = new Set<string>();
-  /** What the client got from the saves of the user since the last one that the user asked for. */
-  private readonly own: Record<string, Value[]> = {};
+  /** An update came after the user left `lastField`, and the user did nothing since then. */
+  private isNear = false;
+  /**
+   * What the client had when the user began to edit, or after the last save that the user asked
+   * for. `isPast`: the client then got something else while the user was not in the field.
+   */
+  private readonly base: Record<string, { value: Value; isPast: boolean }> = {};
   private readonly lastChange: Record<string, Cause | undefined> = {};
 
   constructor(
@@ -268,6 +271,7 @@ export class EditWorld {
     const left = this.focus;
     this.focus = name;
     if (name && !BOXES.has(name)) this.lastField = name;
+    this.isNear = false;
     if (left !== undefined) this.waits.add(left);
     this.say(`goes to ${name ?? "no field"}`);
     this.o.page?.enter(name);
@@ -505,6 +509,7 @@ export class EditWorld {
   private act(by: Sent["by"], names: string[], does: Does, box?: string): number {
     if (this.o.page) this.connect(); // without a socket, the client uses HTTP
     const n = this.notes(by, names, does, box);
+    if (by !== "automatic") this.isNear = false;
     if (this.o.page && this.o.page.act(by, names, box) !== n) this.fault("the client counts in a different way");
     for (const name of names) {
       const { [name]: field } = this.fields;
@@ -552,7 +557,7 @@ export class EditWorld {
       }
     }
     ended.push({ n: a.from, result: a.result });
-    Object.assign(this.sent.get(a.from)!, { wasIn: this.sent.get(a.from)!.by === "automatic" ? this.lastField : undefined, waited });
+    this.sent.get(a.from)!.waited = waited;
     if (a.read && a.result === "accepted" && this.sent.get(a.from)!.by === "automatic") this.sent.get(a.from)!.read = true;
     for (const { n, result } of ended) this.sent.get(n)!.ended = { result, t: ++this.t };
     return ended;
@@ -588,18 +593,17 @@ export class EditWorld {
       if (typed) this.sendsBack(name, typed, a);
       const u: Update = {
         from: typeof a.from === "number" ? this.sent.get(a.from)!.action : a.from,
-        value,
+        value: withPage ? this.received[name].value : undefined,
         ended,
         held: a.from === "full" ? this.heldBefore : undefined,
         read: a.read?.includes(name),
         reset: a.reset.includes(name),
         focused: this.focus === name,
-        isLast: this.lastField === name,
+        isNear: this.isNear && this.lastField === name,
       };
       if (this.focus === name) {
         if (!this.o.page) this.fields[name] = rule.lookAtPart(this.fields[name], !!this.part[name], this.last).field;
       }
-      this.notesOwn(name, a, value);
       const wasOpen = this.saves(name).some((s) => !s.ended || (ended.some((e) => e.n === s.action.n) && !(s.ended.result === "accepted" && this.isUnread(name, s))));
       const cause: Cause = { at: "update", answer: a, changed, value: this.received[name].value, before, wasOpen, saved: this.lastKnown(name)?.action.n, held: this.heldBefore };
       if (changed) this.lastChange[name] = cause;
@@ -608,15 +612,22 @@ export class EditWorld {
       }));
       this.decided(name, () => rule.update(this.fields[name], u), cause, ...after);
       if (!after.length) this.checkShows(name, cause, typed);
+      const { base: { [name]: base } } = this;
+      if (base && !this.isThere(name)) base.isPast = !same(this.received[name].value, base.value);
       for (const answer of [a, ...held]) if (answer.reset.includes(name)) this.wasReset(name, answer);
       if (a.from === "connect" && this.composing !== name) this.tookTree(name, this.received[name].value);
     }
+    this.isNear = true;
   }
 
-  private notesOwn(name: string, { from }: Answer, value: Value | undefined): void {
-    const s = typeof from === "number" ? this.sent.get(from) : undefined;
-    if (!s || !(name in s.fields) || !isAccepted(s)) return;
-    if (s.by === "automatic") this.own[name]?.push(...(s.told.has(name) ? [s.before[name]] : []), ...(value !== undefined ? [value] : []));
+  private isThere(name: string): boolean {
+    return this.focus === name || (this.isNear && this.lastField === name);
+  }
+
+  /** Possibly the app kept the text only in its state, and now read its database again. */
+  private isBase(name: string, value: Value): boolean {
+    const { base: { [name]: base } } = this;
+    return !!base && !BOXES.has(name) && same(base.value, value) && (!base.isPast || this.isThere(name));
   }
 
   /** The full page does not come any more, so the names in a reply that waited for it count now. */
@@ -680,7 +691,7 @@ export class EditWorld {
     const t = ++this.t;
     const typed: Partial<Typed> & Pick<Typed, "before" | "since" | "apart"> = this.typed[name] ?? { before: this.received[name].value, since: t, apart: t };
     const { before, since, kept, tree } = typed;
-    if (!this.typed[name]) this.own[name] = [before];
+    if (!this.typed[name]) this.base[name] = { value: before, isPast: false };
     this.typed[name] = { value, part, t, before, since, apart: showed ? t : typed.apart, kept, tree };
   }
 
@@ -824,11 +835,8 @@ export class EditWorld {
     const isLater = !!action && action.by !== "automatic" && action.t > typed.t;
     const isEdit = answer.from !== "connect" || !same(typed.value, before);
     if (this.focus === name && !isLater && !typed.made && isEdit) return true;
-    const known = this.saves(name).filter((s) => isAccepted(s) && s.told.has(name) && s.t > since && s.ended!.t > (typed.kept?.at ?? 0));
-    const others = known.map((s) => same(s.fields[name], saved.fields[name]));
-    const wasIn = known.slice(others.lastIndexOf(false) + 1).some((s) => s.wasIn === name);
     if (!typed.made && !same(saved.fields[name], typed.value)) return false;
-    return answer.from !== "connect" && wasIn && !same(value, before) && !!this.own[name]?.some((v) => same(v, value));
+    return answer.from !== "connect" && !same(value, before) && this.isBase(name, value);
   }
 
   /**
@@ -878,7 +886,7 @@ export class EditWorld {
       if (isPromise || same(got.value, s.fields[name]) || (changed && from === n && !this.isOlder(name, got.value))) {
         s.told.add(name);
         s.took?.add(name);
-        if (isPromise && s.t > (this.typed[name]?.since ?? 0)) this.own[name] = [got.value];
+        if (isPromise && s.t > (this.typed[name]?.since ?? 0)) this.base[name] = { value: got.value, isPast: false };
       }
     }
   }
@@ -891,7 +899,7 @@ export class EditWorld {
   /** The server had this value before, or it is an older text of the user. */
   private isOlder(name: string, value: Value): boolean {
     const typed = this.typed[name];
-    return !!typed && [typed.before, ...(this.own[name] ?? [])].some((v) => same(v, value));
+    return !!typed && [typed.before, this.base[name].value].some((v) => same(v, value));
   }
 
   /** The client cannot know if the server has the text of this save. */
@@ -916,7 +924,7 @@ export class EditWorld {
     if (!typed) {
       const waits = this.focus === name && this.isAutomatic(this.lastChange[name]!);
       if (!waits) this.fault(`${name} does not show the value of the server, and the user typed nothing`);
-    } else if (later && changed && !automatic && (name in s!.fields || BOXES.has(name) || !(this.isOlder(name, value) || this.saves(name).some((x) => same(x.fields[name], value)))) && !this.isInHand(name, this.lastKnown(name), cause)) {
+    } else if (later && changed && !automatic && (name in s!.fields || BOXES.has(name) || !this.isBase(name, value)) && !this.isInHand(name, this.lastKnown(name), cause)) {
       this.fault(`${name} does not show the answer to ${a.from}`);
     } else if (later && a.result && s!.box === name) {
       this.fault(`the box ${name} stays as the user clicked it`);
@@ -939,7 +947,7 @@ export class EditWorld {
     if (typed.kept && got.t <= typed.kept.at && same(got.value, typed.before)) return;
     const saves = this.saves(name);
     // The server has an older text of the user, or what it had before. The newest one stays.
-    if (saves.some((s) => same(s.fields[name], got.value)) || this.own[name]?.some((v) => same(v, got.value))) return;
+    if (saves.some((s) => same(s.fields[name], got.value)) || (this.isBase(name, got.value) && (!this.base[name].isPast || this.waits.has(name)))) return;
     // The server possibly has the text of an open, a lost or a doubtful save.
     if (saves.some((s) => !s.ended || (this.isDoubtful(name, s) && !same(s.fields[name], typed.value)))) return;
     // The value of someone else waits for the first update after the user left the field.

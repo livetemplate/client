@@ -2290,7 +2290,7 @@ export class LiveTemplateClient {
       this.record?.endOfMorph();
     }
     if (changed) this.user.focus.giveBack();
-    this.user.end(cause);
+    this.user.end(cause, changed);
     if (cause.from === "connect" || cause.from === "full") {
       this.endedUnseen = [];
       this.awaitsFirstTree = false;
