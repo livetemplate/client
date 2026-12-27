@@ -57,7 +57,7 @@ import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { goesOverSocket, PAGE_ATTRIBUTE, PageToken } from "./transport/page-token";
+import { goesOverSocket, otherPage, PAGE_ATTRIBUTE, PageToken, withoutToken } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -134,18 +134,13 @@ const MAX_MORPH_PASSES = 5;
 // input's value is the server's, as before.
 const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
 
-/** The server sent the browser to a page that is no message. */
-function isOtherPage(response: Response): boolean {
-  return response.redirected && !response.headers.get("Content-Type")?.includes("json");
-}
-
-/** Another page of the app can also answer with JSON, which is no message. */
-function isAnswer(text: string, action: string): boolean {
+/** An answer after a redirect. Another page of the app can also answer with JSON, which is no message. */
+function decodePage(text: string): PageMessage | undefined {
   try {
     const message = decode(text);
-    return message.kind === "page" && message.update.meta?.action === action;
+    return message.kind === "page" ? message : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1739,30 +1734,21 @@ export class LiveTemplateClient {
     try {
       const response = await this.post("HTTP request", body(), headers, { n });
       if (page !== this.page) return;
-      if (this.takeFromSocket(response, n, ws)) return;
-      const leave = () => {
+      let other = otherPage(response);
+      if (!other && this.takeFromSocket(response, n, ws)) return;
+      const text = other ? "" : await response.text();
+      if (page !== this.page) return;
+      const shown = response.redirected ? decodePage(text) : undefined;
+      if (response.redirected && !this.canShow(response.url, shown)) other ??= withoutToken(response.url);
+      if (other) {
         this.actions.end(n, "lost"); // the page stays if the address is a download
         this.formLifecycleManager.release(sent.submission);
-        this.performFullNavigation(response.url);
-      };
-      if (isOtherPage(response)) {
-        leave();
-        return;
-      }
-      const text = await response.text();
-      if (page !== this.page) return;
-      // The action redirected to another page of the app. An update of this page, or
-      // the answer to this action from another address, stays here.
-      if (
-        response.redirected &&
-        new URL(this.getLiveUrl(), location.href).href !== response.url &&
-        !isAnswer(text, action)
-      ) {
-        leave();
+        this.performFullNavigation(other);
         return;
       }
       // Only a page has the reply for which a form waits.
       if (this.actOnAnswer(text, n).kind !== "page") this.handleFailedRequest(action, sent);
+      if (shown) this.openRedirected(response.url, shown);
     } catch (error) {
       if (page !== this.page) return;
       this.logger.error("Failed to send HTTP request:", error);
@@ -1770,10 +1756,53 @@ export class LiveTemplateClient {
     }
   }
 
+  /** Can this page show the answer to a redirect? */
+  private canShow(address: string, answer: PageMessage | undefined): boolean {
+    if (this.isHere(address)) return true;
+    return answer !== undefined && (Boolean(answer.update.meta?.action) || new URL(address).origin === location.origin);
+  }
+
+  private isHere(address: string): boolean {
+    const [live] = new URL(this.getLiveUrl(), location.href).href.split("#");
+    return live === withoutToken(address).split("#")[0];
+  }
+
+  /**
+   * The answer to a redirect brought a whole page of the app, and the client shows it. The
+   * fetch used up the flash of this page, so the browser does not load it again. The old
+   * socket has a different page. After a status 307 the answer is the one of an action, and
+   * belongs to this page. An older core gives no name, and keeps its socket at the same address.
+   */
+  private openRedirected(address: string, { update: { meta, page: name } }: PageMessage): void {
+    if (meta?.action || (!name && this.isHere(address))) return;
+    this.showAddress(address);
+    if (this.useHTTP) return;
+    const epoch = ++this.navigationEpoch;
+    this.disconnect();
+    this.goToPage(name?.split(".")[0] ?? null);
+    const id = this.wrapperElement?.getAttribute("data-lvt-id")?.replace(/[\\"]/g, "\\$&");
+    this.connect(`[data-lvt-id="${id}"]`).catch((error) => {
+      if (epoch !== this.navigationEpoch) return;
+      this.logger.error("The page after a redirect has no connection:", error);
+      window.location.reload();
+    });
+  }
+
+  /** The page now has this address, and no request loads it. */
+  private showAddress(address: string): void {
+    const to = new URL(withoutToken(address), location.href);
+    const live = to.pathname + to.search;
+    // A client in a page of a different address does not change this address.
+    if (this.isHere(location.href) && to.href !== location.href) history.pushState(null, "", to);
+    this.liveUrlOverride = live;
+    this.webSocketManager.setLiveUrl(live);
+  }
+
   /** Does the answer to the request n come over the socket that was there when it started? */
   private takeFromSocket(response: Response, n: number, ws: WebSocket | null): boolean {
     const answer = goesOverSocket(response);
     if (!answer) return false;
+    if (answer.address) this.showAddress(answer.address);
     this.actions.answerOnSocket(n, answer.worked, ws !== null && ws === this.ws);
     // The network can take the socket away without a close. The form would wait for minutes.
     if (this.actions.waits(n)) this.probe(POSTED_ANSWER_MS);
@@ -1909,8 +1938,9 @@ export class LiveTemplateClient {
 
   /** Goes to the page to which the server sent an upload, for example to log in. */
   private follow(response: Response, page: number): void {
-    if (!isOtherPage(response)) return;
-    if (page === this.page) this.performFullNavigation(response.url);
+    const other = otherPage(response);
+    if (!other) return;
+    if (page === this.page) this.performFullNavigation(other);
     throw new Error("The server sent the browser to a different page");
   }
 
@@ -1937,6 +1967,7 @@ export class LiveTemplateClient {
         if (page !== this.page) return;
         const answer = this.actOnAnswer(text, n);
         if (answer.kind !== "page") throw new Error(UPLOAD_REFUSED);
+        if (response.redirected) this.openRedirected(response.url, answer);
         meta = answer.update.meta;
       }
     } catch (error) {

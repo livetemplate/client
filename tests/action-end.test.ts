@@ -753,6 +753,68 @@ describe("the end of an action", () => {
       expect([text()[1], events, ends]).toEqual(["other page", [], []]);
     });
 
+    describe("a redirect of a form with a file", () => {
+      const send = () =>
+        client.sendHTTPMultipart(form(), "save", new FormData(form()), client.formLifecycleManager.setActiveSubmission(form(), null, null));
+      const answer = (response: object) =>
+        (globalThis.fetch as jest.Mock).mockResolvedValue({ ok: true, redirected: false, url: "http://localhost/test", ...response });
+      const json = (message: object) => ({ headers: new Map([["Content-Type", "application/json"]]), text: async () => JSON.stringify(message) });
+      const noContent = (headers: object) => ({ status: 204, headers: new Map(Object.entries(headers)) });
+      let leave: jest.SpyInstance;
+
+      beforeEach(() => {
+        client.useHTTP = false;
+        leave = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+        history.replaceState(null, "", "/test");
+        client.liveUrlOverride = "/test";
+      });
+
+      it("to a different page loads this page one time", async () => {
+        answer(noContent({ "X-Lvt-Location": "./two?a=1" }));
+        send();
+        await tick();
+        expect(leave.mock.calls).toEqual([["http://localhost/two?a=1"]]);
+        expect([waits(), result()]).toEqual([false, [[1, "lost"]]]);
+      });
+
+      it("to a query of its own page gets the page over the socket", async () => {
+        const before = [socket(), history.length];
+        note().value = "typed";
+        send();
+        answer(noContent({ "X-Lvt-Done": "1", "X-Lvt-Address": "/test?tab=2#list" }));
+        send();
+        await tick();
+        expect(location.href).toBe("http://localhost/test?tab=2#list");
+        expect([leave.mock.calls.length, socket(), history.length]).toEqual([0, before[0], (before[1] as number) + 1]);
+        expect([client.getLiveUrl(), waits()]).toEqual(["/test?tab=2", true]);
+        receive({ tree: full("new"), meta: ok("save"), answers: 2 });
+        expect(text()[1]).toBe("new");
+      });
+
+      it("with status 307 has its update on the socket", async () => {
+        answer({ ...noContent({ "X-Lvt-Done": "1" }), redirected: true, url: "http://localhost/test?step=2" });
+        send();
+        await tick();
+        expect([leave.mock.calls.length, waits(), location.href]).toEqual([0, true, "http://localhost/test"]);
+        receive({ tree: { 1: "step 2" }, meta: ok("save"), answers: 1 });
+        expect([text()[1], waits()]).toEqual(["step 2", false]);
+      });
+
+      it.each([
+        ["a different page of an older core", "http://localhost/two", undefined, true],
+        ["the same page of an older core", "http://localhost/test", undefined, false],
+        ["the same page, which the browser had to load", "http://localhost/test", "abc.d", true],
+      ])("shows %s, with a socket for this page", async (_, url, name, renews) => {
+        const before = mockSockets.length;
+        answer({ redirected: true, url, ...json({ tree: full("shown"), meta: { success: true, errors: {} }, page: name }) });
+        send();
+        await tick();
+        expect([text()[1], location.href, leave.mock.calls.length]).toEqual(["shown", url, 0]);
+        expect([mockSockets.length - before, waits()]).toEqual([renews ? 1 : 0, false]);
+        if (renews) expect(socket().url).toMatch(name ? /\/test\?lvt-page=abc$/ : /\/two$/);
+      });
+    });
+
     it("a redirect of a page that went away does not leave the new one", async () => {
       const leave = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
       let answer!: (response: object) => void;
