@@ -92,6 +92,8 @@ interface Edit {
    * After a refused save it counts as lost, because the user needs the text to correct the error.
    */
   read?: Save;
+  /** The text of the last automatic save that the app refused. It possibly stored it, and a later page then has it. */
+  refused?: Value;
   /** A different person changed the value of the server after the last input of the user. */
   overtaken?: boolean;
   /** The server sent the text of the user back. */
@@ -164,11 +166,11 @@ export function newField(server: Value, isBox = false): Field {
 export function userEdits(field: Field, value: Value, after: number, part = false): Decision {
   // A browser sends input and change after a click that already counted.
   if (!part && !field.part && sameValue(value, field.shown)) return stay(field);
-  const { before, base, isPast, first, accepted, read } = field.edit ?? { before: field.server, base: field.server, first: after };
+  const { before, base, isPast, first, accepted, read, refused }: Partial<Edit> & Pick<Edit, "before" | "base" | "first"> = field.edit ?? { before: field.server, base: field.server, first: after };
   return stay({
     ...field,
     shown: value,
-    edit: { before, base, isPast, first, after, accepted, read, sentBack: false },
+    edit: { before, base, isPast, first, after, accepted, read, refused, sentBack: false },
     kept: field.kept && "save",
     part,
     clicked: undefined,
@@ -281,9 +283,11 @@ export function update(field: Field, u: Update): Decision {
   const isThere = !!u.focused || !!u.isNear;
   const f = passBase(takeValue(endSaves(field, u), u), u, isThere);
   const changed = !sameValue(f.server, field.server);
+  /** The user went back to the text of the server, and the app possibly stored a different one that it refused. */
+  const isBack = !!f.edit && f.edit.refused !== undefined && !sameValue(f.edit.refused, f.shown);
   const isEdit =
     f.edit && !f.edit.made &&
-    (f.part || field.open.some((s) => !isUnread(field, s, u)) || hasOther(f, f.lost) || !sameValue(f.shown, field.server));
+    (f.part || field.open.some((s) => !isUnread(field, s, u)) || hasOther(f, f.lost) || !sameValue(f.shown, field.server) || isBack);
   const accepted = isAccepted(f);
   /** The user can go on with the text at any moment. */
   const hasBase = !f.isBox && !!field.edit && sameValue(field.edit.base, f.server);
@@ -318,7 +322,7 @@ export function update(field: Field, u: Update): Decision {
   if (u.from === "connect") {
     // The value waits already, and nothing is new.
     if (isDraft && !changed && f.kept === "save" && !f.open.length && !f.lost.length) return stay(f);
-    const isKnown = accepted || (!f.part && (!!f.edit?.sentBack || sameValue(f.shown, field.server)));
+    const isKnown = accepted || (!f.part && (!!f.edit?.sentBack || (sameValue(f.shown, field.server) && !isBack)));
     const d = firstTree(f, isKnown ? !isDraft || !isIn : isRead(f) && !isIn, changed, !isOld(field.edit, f.server));
     return waits && d.write !== undefined ? keep({ ...f, lost: [] }, "leave") : d;
   }
@@ -438,12 +442,14 @@ function endSaves(field: Field, u: Update): Field {
       edit = { ...edit, read: save };
       lost = lost.filter((s) => s.n > n);
     } else if (!isTaken && result !== "refused") lost = newestOf([...lost, save]);
+    if (result === "refused" && save.automatic && edit) edit = { ...edit, refused: save.value };
     // Over HTTP, the answers can come in a different sequence.
     if (isTaken && edit && n > (edit.accepted?.n ?? 0)) {
       const isNew = n > edit.first;
       edit = {
         ...edit,
         accepted: isNew ? save : undefined,
+        refused: undefined,
         sentBack: edit.sentBack && sameValue(save.value, field.shown),
         ...(isNew && !save.automatic && { base: u.value ?? field.server, isPast: false }),
       };

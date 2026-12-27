@@ -320,6 +320,16 @@ describe("three values say who has the last word", () => {
     expect(rule.update(d.field, { from: "push" }).write).toBe("theirs");
   });
 
+  it("the app stores a text and refuses it, the user takes it back, and a push brings it: the user keeps the last word", () => {
+    const refusedAutomatic = { from: automatic(1), ended: [{ n: 1, result: "refused" as const }], focused: true };
+    const d = after("r2", edits("r1"), saves(automatic(1), "r1"), edits("r2", 1), gets(refusedAutomatic));
+    for (const from of ["push", "connect"] as const) {
+      const next = rule.update(d.field, { from, value: "r1", focused: true });
+      expect(next.write).toBeUndefined();
+      expect(next.field.shown).toBe("r2");
+    }
+  });
+
   it("a push always wins against a tick that an automatic save stored", () => {
     const tick = rule.newField(false, true);
     const steps = [edits(true), saves(automatic(1), true), gets(stored(1, true)), gets({ ...push(false), focused: true })];
