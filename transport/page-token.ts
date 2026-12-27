@@ -49,6 +49,15 @@ export class PageToken {
   }
 
   /**
+   * The addresses for a connection, in the order in which to try them. Middleware can check a
+   * signature over the whole query, and then it refuses the first one. The page then works as
+   * with an older client. After core gave the page an id, it knows the first one.
+   */
+  addressesOf(address: string): string[] {
+    return this.text && !this.text.includes(".") ? [this.addTo(address), address] : [this.addTo(address)];
+  }
+
+  /**
    * For a POST to `address`. A different origin gets none, because a new header needs its
    * permission, and an older server there can refuse. `n` is for an action whose answer can
    * come on the WebSocket.

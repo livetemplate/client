@@ -147,6 +147,78 @@ describe("the page of a client", () => {
     expect(socket().url).toBe(`wss://x.example/ws?k=1&lvt-page=${ID}`);
   });
 
+  // Middleware can check a signature over the whole query, and refuse what it did not sign.
+  describe("if the server refuses an address with it", () => {
+    const refuse = () => {
+      socket().onerror!(new Event("error"));
+      socket().close();
+    };
+    const urls = () => mockSockets.map(({ url }) => url);
+    const SIGNED = "wss://x.example/ws?sig=1";
+    let onError: jest.Mock;
+
+    beforeEach(() => {
+      onError = jest.fn();
+      client = new LiveTemplateClient({ logLevel: "silent", wsUrl: SIGNED, autoReconnect: true, reconnectDelay: 1, onError } as any);
+      jest.spyOn(Math, "random").mockReturnValue(0);
+    });
+
+    it("is left out, and the page works as with an older client", async () => {
+      delete (initial as any).page;
+      wrapper.setAttribute("data-lvt-page", NAME);
+      const connecting = client.connect();
+      await tick();
+      refuse();
+      socket().simulateOpen();
+      receive(initial);
+      await connecting;
+      expect(urls()).toEqual([`${SIGNED}&lvt-page=${NAME}`, SIGNED]);
+      expect(onError).not.toHaveBeenCalled();
+      expect(requests.map(({ method }) => method)).toEqual(["HEAD"]);
+      expect(wrapper.textContent).toContain("one");
+
+      // The same after a break.
+      socket().close();
+      await new Promise((done) => setTimeout(done, 20));
+      refuse();
+      expect(urls().slice(2)).toEqual([`${SIGNED}&lvt-page=${NAME}`, SIGNED]);
+    });
+
+    it("stays if core already knows the page, because the server is then only gone", async () => {
+      await connect(NAME);
+      socket().close();
+      await new Promise((done) => setTimeout(done, 20));
+      refuse();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(urls()).toEqual([`${SIGNED}&lvt-page=${NAME}`, `${SIGNED}&lvt-page=${ID}`]);
+    });
+
+    it("tries each address one time, and then uses HTTP", async () => {
+      wrapper.setAttribute("data-lvt-page", NAME);
+      const connecting = client.connect();
+      await tick();
+      refuse();
+      refuse();
+      await connecting;
+      expect(urls()).toHaveLength(2);
+      expect(client.useHTTP).toBe(true);
+    });
+
+    it("is left out over HTTP too", async () => {
+      hasWebSocket = "disabled";
+      const fetchPage = (globalThis.fetch as jest.Mock).getMockImplementation()!;
+      (globalThis.fetch as jest.Mock).mockImplementation((url: string, init: any) => {
+        const answer = fetchPage(url, init);
+        return init.method === "GET" && url.includes("lvt-page") ? Promise.resolve({ ok: false, status: 403 }) : answer;
+      });
+      await connect(NAME);
+      expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
+        "HEAD /a?q=a%2Fb", `GET /a?q=a%2Fb&lvt-page=${NAME}`, "GET /a?q=a%2Fb",
+      ]);
+      expect(wrapper.textContent).toContain("one");
+    });
+  });
+
   it("is in the requests of a client without a WebSocket", async () => {
     hasWebSocket = "disabled";
     await connect(NAME);

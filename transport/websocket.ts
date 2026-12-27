@@ -7,8 +7,11 @@ import { type PageToken, withoutToken } from "./page-token";
 export const SESSION_ENDED = 4001;
 
 export interface WebSocketTransportOptions {
-  /** A function runs again for each connection, because the address can change. */
-  url: string | (() => string);
+  /**
+   * A function runs again for each connection, because the address can change. It gives more
+   * than one address if the server can refuse the first one.
+   */
+  url: string | (() => string[]);
   autoReconnect?: boolean;
   reconnectDelay?: number;
   maxReconnectDelay?: number; // Maximum delay between reconnect attempts (default: 16000ms)
@@ -36,11 +39,16 @@ export class WebSocketTransport {
   connect(): void {
     this.manuallyClosed = false;
     this.clearReconnectTimer();
+    this.open(typeof this.options.url === "string" ? [this.options.url] : this.options.url());
+  }
 
-    this.socket = new WebSocket(typeof this.options.url === "string" ? this.options.url : this.options.url());
+  private open([url, ...others]: string[]): void {
+    this.socket = new WebSocket(url);
     const socket = this.socket;
+    let next = others.length > 0;
 
     socket.onopen = () => {
+      next = false;
       // Reset reconnect attempts on successful connection
       this.reconnectAttempts = 0;
       this.options.onOpen?.(socket);
@@ -51,6 +59,10 @@ export class WebSocketTransport {
     };
 
     socket.onclose = (event: CloseEvent) => {
+      if (next) {
+        this.open(others);
+        return;
+      }
       this.options.onClose?.(event);
       if (!this.manuallyClosed && this.options.autoReconnect && event.code !== SESSION_ENDED) {
         this.scheduleReconnect();
@@ -58,7 +70,7 @@ export class WebSocketTransport {
     };
 
     socket.onerror = (event: Event) => {
-      this.options.onError?.(event);
+      if (!next) this.options.onError?.(event);
     };
   }
 
@@ -226,7 +238,7 @@ export class WebSocketManager {
     }, 10000);
 
     this.transport = new WebSocketTransport({
-      url: () => this.getWebSocketUrl(),
+      url: () => this.getWebSocketUrls(),
       autoReconnect: this.config.options.autoReconnect,
       reconnectDelay: this.config.options.reconnectDelay,
       maxReconnectDelay: 16000, // 16 seconds maximum
@@ -312,11 +324,11 @@ export class WebSocketManager {
     return this.transport?.getSocket() ?? null;
   }
 
-  private getWebSocketUrl(): string {
+  private getWebSocketUrls(): string[] {
     const liveUrl = this.liveUrlOverride || this.config.options.liveUrl || "/live";
     const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = this.config.options.wsUrl || `${wsScheme}//${window.location.host}${liveUrl}`;
-    return this.config.pageToken?.addTo(url) ?? url;
+    return this.config.pageToken?.addressesOf(url) ?? [url];
   }
 
   private getLiveUrl(): string {
@@ -356,8 +368,10 @@ export async function fetchInitialState(
   pageToken?: PageToken,
   moved?: (url: string) => void
 ): Promise<Message | null> {
+  const [first, ...others] = pageToken?.addressesOf(liveUrl) ?? [liveUrl];
+  let refused = false;
   try {
-    const response = await fetch(pageToken?.addTo(liveUrl) ?? liveUrl, {
+    const response = await fetch(first, {
       method: "GET",
       credentials: "include",
       headers: {
@@ -365,7 +379,8 @@ export async function fetchInitialState(
       },
     });
 
-    if (!response.ok) {
+    refused = !response.ok;
+    if (refused) {
       throw new Error(`Failed to fetch initial state: ${response.status}`);
     }
     const url = response.redirected && withoutToken(response.url);
@@ -376,6 +391,7 @@ export async function fetchInitialState(
 
     return decode(await response.text());
   } catch (error) {
+    if (refused && others.length > 0) return fetchInitialState(liveUrl, logger, undefined, moved);
     logger?.warn("Failed to fetch initial state:", error);
     return null;
   }
