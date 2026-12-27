@@ -291,6 +291,7 @@ export function update(field: Field, u: Update): Decision {
 
   const action = typeof u.from === "object" ? u.from : undefined;
   const isReply = u.ended?.some((e) => e.n === action?.n && e.result !== "lost");
+  const isRefused = !!u.ended?.some((e) => e.n === action?.n && e.result === "refused");
   const isSaveReply = isReply && field.open.some((s) => s.n === action?.n);
   const save = [...field.open, f.edit?.accepted].find((s) => s && s.n === action?.n);
   const sentText = !f.part && !!save && sameValue(save.value, f.shown);
@@ -321,7 +322,6 @@ export function update(field: Field, u: Update): Decision {
   if (f.part && u.focused) return changed ? keep(f, "leave") : stay(f);
   // 2
   if (isReply && f.clicked === action?.n) {
-    const isRefused = u.ended!.some((e) => e.n === action?.n && e.result === "refused");
     if (isRefused || changed || !f.isUnknown) return write(f);
     return stay({ ...f, clicked: undefined });
   }
@@ -330,8 +330,8 @@ export function update(field: Field, u: Update): Decision {
   // 4. Not the answer to a save that the app read: there, the app decided it.
   const isBase = hasBase && !field.edit!.isPast;
   if (isDraft && isBase && !(isSaveReply && u.read !== false)) return stay(notSent(f));
-  // 5 and 6
-  const isLater = !!action && !!f.edit && action.n > f.edit.after && (action.automatic ? sentText : !!save || !(isBase || (hasBase && isThere)));
+  // 5 and 6. The answer to a refused automatic save decides nothing. Over HTTP it can bring an older text of the user.
+  const isLater = !!action && !!f.edit && action.n > f.edit.after && (action.automatic ? sentText && !isRefused : !!save || !(isBase || (hasBase && isThere)));
   if (isLater || !(isEdit || (isDraft && isIn && !f.edit!.made))) return writeUnlessItWaits();
   // 7 and 8
   return f.open.length || !canGo ? keep(f, "save") : writeUnlessItWaits();

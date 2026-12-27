@@ -333,6 +333,15 @@ describe("an automatic save whose field the app read", () => {
     expect(after("ok", ...isSaved, gets({ ...push("theirs"), focused: true }), gets({ from: "push" })).write).toBe("theirs");
   });
 
+  it("a refused save does not bring an older text back when the user leaves the field", () => {
+    // Over HTTP, the server renders the page with the state from before the action.
+    const refused = (n: number, value?: Value): Update => ({ ...reply(automatic(n), value, "refused"), read: true, focused: true });
+    const steps = [edits("aq"), saves(automatic(1), "aq"), edits("aqr", 1), saves(automatic(2), "aqr"), gets(refused(1)), gets(refused(2, "aq"))];
+    const d = after("", ...steps, rule.userLeaves);
+    expect(d.write).toBeUndefined();
+    expect(d.field.shown).toBe("aqr");
+  });
+
   it("writes nothing itself, so a refused text stays for the user", () => {
     expect(after("ok", ...isSaved).write).toBeUndefined();
     expect(after("ok", ...isSaved, gets(push("ok"))).write).toBeUndefined();

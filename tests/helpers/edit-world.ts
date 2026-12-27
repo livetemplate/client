@@ -856,6 +856,7 @@ export class EditWorld {
 
   private permitsAnswer(name: string, typed: Typed, s: Sent): Loss | undefined {
     if (s.t < typed.t) return undefined;
+    if (s.by === "automatic" && s.ended?.result === "refused") return undefined;
     if (same(s.fields[name], typed.value) && !typed.part) {
       return s.ended?.result === "refused"
         ? "answer to its own save, which the server refused"

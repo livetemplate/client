@@ -42,14 +42,16 @@ export class DirectTexts {
     const changed = textsIn(old, now, message);
     if (!changed) return undefined;
     const writes: [Text, string][] = [];
-    const done = new Set<Known>();
+    const done: Known[] = [];
     for (const [at, { was, now: text }] of changed) {
       const known = this.known.get(at);
       if (!known || text === undefined) return undefined;
-      if (done.has(known)) continue;
-      done.add(known);
-      // Texts of which nobody knows which one is which must all get the same.
-      if (known.at.length > 1 && known.at.some((other) => changed.get(other)?.now !== text)) return undefined;
+      if (known.at.length > 1) {
+        if (done.includes(known)) continue;
+        done.push(known);
+        // Nobody knows which one is which, so all must get the same.
+        if (known.at.some((other) => changed.get(other)?.now !== text)) return undefined;
+      }
       for (const node of known.nodes) {
         if (node.data !== was) return undefined;
         writes.push([node, text]);
