@@ -46,7 +46,6 @@ import { ChangeAutoWirer } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
-import { FirstContent } from "./state/first-content";
 import { UserState, type Cause } from "./dom/user-state";
 import { kindOf } from "./dom/controls";
 import { originOf, type Origin as SentFrom } from "./state/origins";
@@ -2367,7 +2366,7 @@ export class LiveTemplateClient {
   /** The short way for a message that changes only texts of which the place is known. */
   private writeTexts(element: Element, update: TreeNode, { tree, changed }: Merged): boolean {
     const { changes, shown } = this;
-    if (!changed || !changes || this.looksAtAll || this.record || this.domBehindState || shown?.element !== element) return false;
+    if (!changed || !changes || this.looksAtAll || this.record || this.domBehindState || this.memory.hasDrawn || shown?.element !== element) return false;
     const writes = this.texts.find(shown.tree, tree, update);
     if (!writes || !this.isRight) return false;
     for (const [node, text] of writes) node.data = text;
@@ -2398,14 +2397,12 @@ export class LiveTemplateClient {
     memory.touch(parents?.keys());
     memory.scriptChanged(changes?.takeChanged() ?? []);
     memory.cameBack(changes?.takeBack() ?? []);
-    memory.drew(changes?.takeDrawn() ?? [], true);
     watch.patch();
     this.user.compares();
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
     this.lookAt = this.looksAtAll ? undefined : changes;
-    memory.first = shown ? undefined : new FirstContent(tree, wanted, (html) => parsePage(element, html));
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
     decide(rules, shown ? "z7" : "z3");
     try {
@@ -2420,9 +2417,7 @@ export class LiveTemplateClient {
       const full = render(tree);
       patch(element, parsePage(element, full.html), hooks, memory, full);
     } finally {
-      memory.first = undefined;
       if (memory.touchedInUpdate(watch.patched())) wrote = undefined;
-      memory.drew(watch.takeDrawn());
       if (this.lookAt !== watch) watch.stop();
       // A script can change the page from here on, for example when a field gets the focus back.
       this.changes = new Changes(element, this.edited).watch(true);

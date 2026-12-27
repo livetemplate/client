@@ -38,6 +38,10 @@ export interface Rendered {
   lists: RowPlan[];
   /** The number of marks and empty rows in `html`. */
   marks: number;
+  /** Only rows of lists differ that are directly in the template of the page. */
+  onlyRows: boolean;
+  /** No tree was before it. */
+  isFirst: boolean;
   /** For each list that operations changed: which of its rows are in `html`. */
   rules: RuleDecision[];
 }
@@ -57,7 +61,8 @@ export function render(tree: TreeNode, old?: TreeNode, changes?: Merged["lists"]
   const html = old ? writer.part(tree, old, false) : fullHTML(tree);
   // It looks at the rows of each list, so the first update of the page does not have to.
   if (!old) placeAfter(CONTENT, tree);
-  return { html, slots, lists, marks: writer.marks, rules: old ? writer.rules() : [] };
+  const onlyRows = !!old && !!changes && Object.keys(tree).every((at) => tree[at] === old[at] || changes.has(tree[at]));
+  return { html, slots, lists, marks: writer.marks, onlyRows, isFirst: !old, rules: old ? writer.rules() : [] };
 }
 
 /** The HTML without marks, for a record or a listener. */

@@ -1,7 +1,6 @@
 import type { TreeNode } from "../types";
 import type { NodeKeys } from "../utils/node-key";
 import { contains, isInPage, parentOf } from "../utils/read-node";
-import type { FirstContent } from "./first-content";
 
 /** What Patch remembers of one page. */
 export class PageMemory {
@@ -25,10 +24,8 @@ export class PageMemory {
   private seen: WeakSet<Node> | undefined = new WeakSet();
   /** The elements that a script took out of the page and put back. Nobody saw what it did with them outside. */
   readonly back = new Set<Node>();
-  /** The custom elements that drew their content themselves. */
-  private readonly drawn = new WeakSet<Node>();
-  /** During the first update. */
-  first: FirstContent | undefined;
+  /** Custom elements draw themselves on this page, so each update of more than rows runs them, as a full parse in the page does. */
+  hasDrawn = false;
   /** How often this update itself changed the children of an element. */
   private own = new Map<Node, number>();
 
@@ -124,22 +121,6 @@ export class PageMemory {
     this.touch(touched);
     this.scriptChanged(touched ?? []);
     return touched?.length !== 0;
-  }
-
-  /** These custom elements were empty and got a content. `before`: not during an update, which can fill one itself. */
-  drew(els: Iterable<Node>, before = false): void {
-    for (const el of els) if (before || !this.own.has(el)) this.drawn.add(el);
-  }
-
-  /** Whether the content of a custom element is its own. The template has none for `to`. */
-  hasDrawn(el: Element, to: Element): boolean {
-    if (this.first?.isOwn(el, to)) this.drawn.add(el);
-    return this.drawn.has(el);
-  }
-
-  /** The template has a content for it now. */
-  fills(el: Element): void {
-    this.drawn.delete(el);
   }
 
   isTouched(parent: Element): boolean {

@@ -111,13 +111,6 @@ export function fill(el: Element, html: string): void {
   for (const n of nodesIn(target)) insertBefore(el, n, null);
 }
 
-/** An element with the name and the attributes of `el`, filled by the parser as `el` is. */
-export function parseIn(el: Element, html: string): Element {
-  const copy = cloneNode(el, false) as Element;
-  fill(copy, html);
-  return copy;
-}
-
 /**
  * Takes a node out of its parent. A handler for `blur` can run during the call. If it
  * takes the node out first, Chrome throws an error.

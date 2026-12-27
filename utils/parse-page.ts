@@ -7,16 +7,27 @@ import { fill, nameOf } from "./read-node";
  */
 let hidden: Document | undefined;
 
+function hiddenDocument(): Document {
+  if (hidden?.compatMode !== document.compatMode) {
+    const doctype = document.compatMode === "BackCompat" ? "" : "<!DOCTYPE html>";
+    hidden = new DOMParser().parseFromString(doctype, "text/html");
+  }
+  return hidden!;
+}
+
 /**
  * The new HTML of an element, in an element of the same kind, because the parser reads
  * a <tr> in a <div> in a different way.
  */
 export function parsePage(live: Element, html: string): Element {
-  if (hidden?.compatMode !== document.compatMode) {
-    const doctype = document.compatMode === "BackCompat" ? "" : "<!DOCTYPE html>";
-    hidden = new DOMParser().parseFromString(doctype, "text/html");
-  }
-  const wanted = hidden!.createElement(nameOf(live));
+  const wanted = hiddenDocument().createElement(nameOf(live));
   fill(wanted, html);
   return wanted;
+}
+
+/** An element with the name and the attributes of `el`, filled by the parser as `el` is. */
+export function parseIn(el: Element, html: string): Element {
+  const copy = hiddenDocument().importNode(el, false);
+  fill(copy, html);
+  return copy;
 }

@@ -8,10 +8,12 @@ import {
   documentOf,
   elementsIn,
   findFrom,
+  firstElementOf,
   firstOf,
   hasAttribute,
   insertBefore,
   isElement,
+  isEqual,
   isInPage,
   moveNode,
   nameOf,
@@ -21,6 +23,7 @@ import {
   removeNode,
   sameAttributes,
   setAttribute,
+  textOf,
   typeOf,
 } from "../utils/read-node";
 import type { TextWrite } from "./direct-text";
@@ -28,7 +31,7 @@ import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
 import {
-  NeedsAllRows, PageBefore, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place,
+  changesBy, NeedsAllRows, PageBefore, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place,
 } from "./patch-plan";
 import type { Rendered } from "./render";
 
@@ -96,6 +99,7 @@ export function patch(
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
     if (change.isOnlyTexts) wrote = change.texts;
+    if (!rendered?.onlyRows) memory.hasDrawn = plan.hasDrawn;
   });
   return wrote;
 }
@@ -150,9 +154,9 @@ function rowsDownTo(list: Element, edge: number): Element[] {
 
 /** Writes one element as the hooks permit. True if it wrote attributes, or if the page refused it. `inside` changes its content, if there is something to change. */
 function writeElement(
-  { live, to, refused, differs, field }: ElementPlan,
+  { live, to, refused, differs, field, draws }: ElementPlan,
   { hooks, memory }: PageBefore,
-  inside?: () => void
+  inside?: (redrawn: boolean) => void
 ): boolean {
   if (refused) {
     memory.refuse(live, refused);
@@ -161,12 +165,21 @@ function writeElement(
   const newAttributes = differs && !sameAttributes(live, to);
   if (newAttributes) hooks.before(live, to);
   const write = (): void => {
-    if (newAttributes) copyAttributes(live, to);
-    inside?.();
+    const redrawn = newAttributes && copyTo(live, to, draws);
+    inside?.(redrawn);
   };
   if (field) hooks.fields.update(live, to, write);
   else write();
   return newAttributes;
+}
+
+/** Gives `live` the attributes of `to`. True if this made a custom element change its own content. */
+function copyTo(live: Element, to: Element, draws: boolean): boolean {
+  const copy = (): void => copyAttributes(live, to);
+  if (draws && firstElementOf(live)) return changesBy(live, copy).some(({ type, target }) => type !== "attributes" || target !== live);
+  const text = draws ? textOf(live) : null;
+  copy();
+  return draws && (firstElementOf(live) !== null || textOf(live) !== text);
 }
 
 /** Carries out a plan. A script of the page can run here, and move or remove elements. */
@@ -190,12 +203,24 @@ class Change {
   }
 
   element(plan: ElementPlan): void {
-    const { content, inside } = plan;
-    const writeInside = (): void => {
+    const { live, to, content, inside } = plan;
+    const writeInside = (redrawn: boolean): void => {
+      if (redrawn) return this.drewAgain(live, to);
       content?.();
       if (inside) this.children(inside);
     };
-    if (writeElement(plan, this.page, content || inside ? writeInside : undefined) || content) this.isOnlyTexts = false;
+    if (writeElement(plan, this.page, content || inside || plan.draws ? writeInside : undefined) || content) this.isOnlyTexts = false;
+  }
+
+  /** The new attributes made a custom element draw itself, so its content is not the one of the plan. */
+  private drewAgain(live: Element, to: Element): void {
+    if (isEqual(live, to)) return;
+    const plan = new Plan(live, to, this.page);
+    const children = plan.planChildren(live, to, false, true);
+    plan.acrossParents();
+    const change = new Change(plan, this.page);
+    if (children) change.children(children);
+    change.finish();
   }
 
   children(plan: ChildrenPlan): void {

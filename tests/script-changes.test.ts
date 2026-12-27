@@ -300,14 +300,6 @@ describe("an element that draws itself", () => {
     expect([...wrapper.querySelectorAll("x-badge")].map((el) => el.innerHTML)).toEqual(["", ""]);
   });
 
-  it("keeps what it drew, if the template has nothing in it", () => {
-    const chart = (n: string) => ({ s: ['<my-chart data-n="', '"></my-chart>'], 0: n });
-    send(chart("1"));
-    $("my-chart").innerHTML = "<svg></svg>";
-    send({ 0: "2" });
-    expect($("my-chart").outerHTML).toBe('<my-chart data-n="2"><svg></svg></my-chart>');
-  });
-
   it("shows what the template has in it", () => {
     send({ s: ["<my-card>", "</my-card>"], 0: "one" });
     $("my-card").innerHTML = "<svg></svg>";
@@ -364,29 +356,129 @@ describe.each(BADGE)("a custom element whose text comes from the template, with 
   });
 });
 
-describe("a custom element that drew itself before the client started", () => {
-  const drawn = (html: string) => class extends HTMLElement { connectedCallback() { this.innerHTML = html; } };
+describe("a custom element that draws itself from its attributes", () => {
+  const drawn: string[] = [];
+  const define = (name: string, draw: (el: HTMLElement, v: string) => void) => customElements.define(name, class extends HTMLElement {
+    static observedAttributes = ["v"];
+    attributeChangedCallback() {
+      drawn.push(name);
+      draw(this, this.getAttribute("v")!);
+    }
+  });
   beforeAll(() => {
-    customElements.define("x-time", drawn("3 min ago"));
-    customElements.define("x-chart", drawn("<svg></svg>"));
+    define("x-price", (el, v) => void (el.textContent = `$${v}`));
+    define("x-chart", (el, v) => void (el.innerHTML = `<b>bar ${v}</b>`));
+    define("x-host", (el, v) => {
+      el.setAttribute("role", "img");
+      el.classList.add(`is-${v}`);
+    });
+    define("x-bar", (el, v) => {
+      if (!el.querySelector("h6")) el.prepend(document.createElement("h6"));
+      el.querySelector("h6")!.textContent = v;
+    });
+    define("x-turned", (el) => [...el.children].reverse().forEach((child) => el.append(child)));
+  });
+  beforeEach(() => void (drawn.length = 0));
+
+  const LIST = { s: ['<li data-key="', '">', "</li>"], m: { idKey: "0" } };
+  const items = (...keys: string[]) => ({ ...LIST, d: keys.map((k) => ({ 0: k, 1: k, _k: k })) });
+  /** What the browser shows for the first page. */
+  const PRICE = '<x-price v="5">$5</x-price>';
+
+  it.each<[string, any, (v: string) => string]>([
+    ["with nothing in it", { s: ['<x-price v="', '"></x-price>'], 0: "5" }, (v) => `<x-price v="${v}">$${v}</x-price>`],
+    ["with a line break in it", { s: ['<x-price v="', '">\n</x-price>'], 0: "5" }, (v) => `<x-price v="${v}">$${v}</x-price>`],
+    ["with an element", { s: ['<x-chart v="', '"></x-chart>'], 0: "5" }, (v) => `<x-chart v="${v}"><b>bar ${v}</b></x-chart>`],
+    ["with attributes", { s: ['<x-host v="', '" class="a"></x-host>'], 0: "5" }, (v) => `<x-host v="${v}" class="a is-${v}" role="img"></x-host>`],
+    ["beside the content of the template", { s: ['<x-bar v="', '"><i>a</i><i>b</i></x-bar>'], 0: "5" }, (v) => `<x-bar v="${v}"><h6>${v}</h6><i>a</i><i>b</i></x-bar>`],
+  ])("%s", (_, el, html) => {
+    for (const isInIf of [false, true]) {
+      const tree = (text: string, v: string) => ({ s: ["<div><p>", "</p>", "</div>"], 0: text, 1: { ...el, 0: v } });
+      const send1 = (text: string, v: string) => send(isInIf ? { s: ["", ""], 0: tree(text, v) } : tree(text, v));
+      wrapper.innerHTML = `<div><p>a</p>${html("5")}</div>`;
+      client.resetSessionState();
+      const live = $("div").lastElementChild!;
+      for (const [text, v] of [["a", "5"], ["b", "5"], ["c", "7"], ["d", "7"]]) {
+        send1(text, v);
+        expect($("div").innerHTML).toBe(`<p>${text}</p>${html(v)}`);
+      }
+      client.resetSessionState();
+      send1("e", "7");
+      expect($("div").innerHTML).toBe(`<p>e</p>${html("7")}`);
+      expect($("div").lastElementChild).toBe(live);
+    }
   });
 
-  it.each<[string, string, any]>([
-    ["a text, directly in the template", "<x-time>3 min ago</x-time>", { s: ["<p>", "</p><x-time></x-time>"], 0: "1" }],
-    ["a text, in a row", "<x-time>3 min ago</x-time>", { s: ["", ""], 0: { s: ["<p>", "</p><x-time></x-time>"], d: [{ 0: "1" }] } }],
-    ["an element, in {{if}}", "<x-chart><svg></svg></x-chart>", { s: ["<p></p>", ""], 0: { s: ["<x-chart></x-chart>"] } }],
-  ])("keeps %s", (_, html, tree) => {
-    wrapper.innerHTML = `<p>1</p>${html}`;
-    send(tree);
-    expect(wrapper.lastElementChild!.outerHTML).toBe(html);
-    client.resetSessionState();
-    send(tree);
-    expect(wrapper.lastElementChild!.outerHTML).toBe(html);
+  it("with its content in the template, which was not there yet when the browser made it", () => {
+    wrapper.innerHTML = "";
+    wrapper.insertAdjacentHTML("beforeend", '<x-turned v="1"></x-turned>');
+    $("x-turned").innerHTML = "<i>a</i><i>b</i>";
+    send({ s: ['<x-turned v="1"><i>a</i><i>b</i></x-turned>'] });
+    expect($("x-turned").innerHTML).toBe("<i>b</i><i>a</i>");
   });
 
-  it("but not a text that can be from another branch: nobody knows it", () => {
-    wrapper.innerHTML = "<p></p><x-time></x-time>";
-    send({ s: ["<p></p>", ""], 0: { s: ["<x-time></x-time>"] } });
+  it("also if it does something else each time that it draws", () => {
+    const turned = (v: string) => ({ s: ['<x-turned v="', '"><i>a</i><i>b</i></x-turned>'], 0: v });
+    for (const v of ["1", "2", "3"]) {
+      send(turned(v));
+      expect($("x-turned").outerHTML).toBe(`<x-turned v="${v}"><i>b</i><i>a</i></x-turned>`);
+    }
+  });
+
+  it.each([3, 80])("in %i new rows", (n) => {
+    const keys = Array.from({ length: n }, (_, i) => `k${i}`);
+    const rows = (text: string) => ({ s: ["<li>", ' <x-price v="5"></x-price></li>'], d: keys.map((k, i) => ({ 0: i === 1 ? text : k })) });
+    send({ s: ["<p>", "</p><ul>", "</ul>"], 0: "a", 1: "" });
+    for (const text of ["one", "two", "three"]) send({ 0: text, 1: rows(text) });
+    expect(wrapper.querySelectorAll("li")[1].innerHTML).toBe(`three ${PRICE}`);
+    expect([...wrapper.querySelectorAll("x-price")].filter((el) => el.outerHTML === PRICE)).toHaveLength(n);
+  });
+
+  it("with a list of the template in it, and its rows stay the same elements", () => {
+    const page = (v: string, list: any) => ({ s: ['<x-bar v="', '">', "</x-bar>"], 0: v, 1: list });
+    send(page("5", items("a", "b")));
+    const [a, b] = wrapper.querySelectorAll("li");
+    const texts = () => [...$("x-bar").children].map((el) => el.textContent).join();
+    for (const [update, now] of [[{ 0: "7" }, "7,a,b"], [{ 1: [["a", [{ 0: "c", 1: "c", _k: "c" }]]] }, "7,a,b,c"], [{ 0: "8" }, "8,a,b,c"], [{ 1: [["o", ["c", "b", "a"]]] }, "8,c,b,a"]] as const) {
+      send(update);
+      expect(texts()).toBe(now);
+      expect([a.isConnected, b.isConnected]).toEqual([true, true]);
+    }
+  });
+
+  it("and runs only one time for each update, and not if only a list beside it changes", () => {
+    send({ s: ["<p>", '</p><div><x-price v="5"></x-price></div>', ""], 0: "a", 1: items("a") });
+    drawn.length = 0;
+    send({ 0: "b" });
+    expect(drawn).toEqual(["x-price"]);
+    send({ 1: [["a", [{ 0: "b", 1: "b", _k: "b" }]]] });
+    expect(drawn).toEqual(["x-price"]);
+    expect($("x-price").outerHTML).toBe(PRICE);
+  });
+
+  it("also if it changes what is in its own content", () => {
+    define("x-deep", (el, v) => {
+      if (!el.querySelector("output")) el.append(document.createElement("output"));
+      el.querySelector("output")!.innerHTML = `<b>${v}</b> of ${el.querySelector("i")!.textContent}`;
+    });
+    send({ s: ['<x-deep v="', '"><i>', "</i></x-deep>"], 0: "1", 1: "a" });
+    for (const [v, text] of [["2", "b"], ["3", "c"], ["3", "d"]]) {
+      send({ 0: v, 1: text });
+      expect($("x-deep").innerHTML).toBe(`<i>${text}</i><output><b>${v}</b> of ${text}</output>`);
+    }
+  });
+
+  it("but not if it has lvt-ignore", () => {
+    send({ s: ['<x-price lvt-ignore v="', '"></x-price>'], 0: "5" });
+    send({ 0: "7" });
+    expect($("x-price").textContent).toBe("$5");
+  });
+
+  it("and loses what it drew if it does that only when it is in the page, as before", () => {
+    customElements.define("x-time", class extends HTMLElement { connectedCallback() { this.textContent = "3 min ago"; } });
+    send({ s: ["<p>", "</p><x-time></x-time>"], 0: "a" });
+    expect($("x-time").textContent).toBe("3 min ago");
+    send({ 0: "b" });
     expect($("x-time").textContent).toBe("");
   });
 });

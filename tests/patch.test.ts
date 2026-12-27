@@ -798,7 +798,7 @@ describe.each(MODES)("an update with %s", (_mode, skipRows) => {
     const rows = [item("a"), item("b")];
     const page = new PatchPage(pageOf(rows, ['<li><img src="', '">', "", "</li>"], "_k"), skipRows);
     page.find("ul").append(document.createElement("li"));
-    const parse = jest.spyOn(read, "parseIn");
+    const parse = jest.spyOn(read, "fill");
     page.send({ 0: "2" });
     const documents = parse.mock.calls.map(([e]) => e.ownerDocument);
     parse.mockRestore();

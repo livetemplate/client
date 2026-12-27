@@ -1,11 +1,13 @@
 import { chooseAsNew } from "../dom/controls";
-import { isKeyedByDataKey } from "../utils/node-key";
 import { countControlKeys } from "../utils/control-key";
 import { decodeKey } from "../utils/decode-key";
+import { isKeyedByDataKey } from "../utils/node-key";
+import { parseIn } from "../utils/parse-page";
 import {
   cloneOf,
   closest,
   contains,
+  copyAttributes,
   countOf,
   countOfNodes,
   documentOf,
@@ -14,6 +16,7 @@ import {
   findFrom,
   firstElementOf,
   firstOf,
+  getAttribute,
   htmlOf,
   insertBefore,
   isElement,
@@ -25,7 +28,6 @@ import {
   nextOf,
   nodesIn,
   parentOf,
-  parseIn,
   removeNode,
   shadowOf,
   textOf,
@@ -131,6 +133,8 @@ export interface ElementPlan {
   /** Something differs, so the attributes are written. */
   differs: boolean;
   field: boolean;
+  /** A custom element with all of its new HTML. New attributes can make it draw itself again. */
+  draws: boolean;
   inside?: ChildrenPlan;
   /** The content is replaced as a whole. */
   content?: (() => void) | null;
@@ -236,6 +240,14 @@ export class Plan {
   /** Those with something in them that `isEqualNode` does not answer. */
   private readonly looks = new Set<Node>();
   private readonly hasShadows: boolean;
+  /** A custom element drew itself in the new HTML. */
+  hasDrawn = false;
+  /** Most pages have no `is="..."`, and a look at each element takes time. */
+  private readonly hasIs: boolean;
+  /** How many elements drew themselves one by one. */
+  private drawings = 0;
+  /** The update changes only rows of lists that are directly in the template of the page. */
+  private readonly onlyRows: boolean;
   /** The open <details> of the new HTML that are in a group. */
   readonly opened = new Set<Element>();
 
@@ -270,6 +282,8 @@ export class Plan {
     this.pairing = new Pairing(memory.keys);
     this.lists = rendered?.lists ?? [];
     this.slots = rendered?.slots ?? [];
+    this.onlyRows = rendered?.onlyRows ?? false;
+    this.hasIs = !!rendered?.html.includes(" is=");
     if (rendered && rendered.marks + rendered.lists.length > 0) {
       this.marks = takeMarks(to, rendered);
       if (this.marks.lost) throw new NeedsAllRows("the browser dropped a mark");
@@ -278,21 +292,82 @@ export class Plan {
         if (kept && count > 0) addPath(this.open, parentOf(el), to);
       });
     }
-    this.look(findFrom(to, LOOK_INSIDE));
+    // Also the elements that are equal: while the browser read the page, they had no content yet when they drew themselves.
+    if (rendered?.isFirst && hasCustom(rendered.html)) this.drawAll();
+    else this.look(findFrom(to, LOOK_INSIDE));
     this.hasShadows = findAll(to, "template[shadowrootmode]").length > 0;
   }
 
-  /** A listener had the new HTML of an element, and can have taken something out of it. */
-  private wasGiven(to: Element): void {
-    this.look(findFrom(to, LOOK_INSIDE));
-    this.marks?.parts.forEach((parts, parent) => {
-      if (!contains(to, parent)) return;
+  /** A script changed the children of these elements of the new HTML. */
+  private updateParts(parents: Iterable<Element>): void {
+    const { parts } = this.marks!;
+    for (const parent of parents) {
+      const before = parts.get(parent);
+      if (!before) continue;
       const isHere = (el: Element): boolean => parentOf(el) === parent;
-      this.marks!.parts.set(parent, parts.flatMap((part): Part[] => {
+      const now = before.flatMap((part): Part[] => {
         if (part.kind === "slot") return [{ ...part, els: part.els.filter(isHere) }];
         return part.kind === "empty" || isHere(part.el) ? [part] : [];
-      }));
-    });
+      });
+      const known = new Map<Element, Part>();
+      for (const part of now) if (part.kind !== "empty") for (const el of part.kind === "slot" ? part.els : [part.el]) known.set(el, part);
+      let at = 0;
+      for (const el of elementsIn(parent)) {
+        const part = known.get(el);
+        if (part) at = now.indexOf(part, Math.max(at - 1, 0)) + 1;
+        else now.splice(at++, 0, { kind: "static", el });
+      }
+      parts.set(parent, now);
+    }
+  }
+
+  /**
+   * A custom element draws itself in the new HTML, for example from its attributes, before the
+   * client compares it. Otherwise the update takes away what the element drew in the page.
+   */
+  private draw(to: Element, kind: CustomElementConstructor): void {
+    if (this.open.has(to) && !drawsContent.has(kind)) {
+      // Most elements draw nothing beside their rows, and then nobody needs all rows.
+      const alone = document.importNode(to, false);
+      customElements.upgrade(alone);
+      if (!firstOf(alone)) return copyAttributes(to, alone);
+      drawsContent.add(kind);
+    }
+    this.fillRows(to);
+    if (++this.drawings > FEW && !this.onlyRows) return this.drawAll();
+    this.run(to, () => customElements.upgrade(to));
+    this.look(findFrom(to, LOOK_INSIDE));
+  }
+
+  /** The class of a custom element, also of one with `is="..."`. */
+  private classOf(el: Element): CustomElementConstructor | undefined {
+    const name = (this.hasIs && getAttribute(el, "is")) || nameOf(el);
+    return name.includes("-") ? customElements.get(name.toLowerCase()) : undefined;
+  }
+
+  /** One call for all elements is quicker than one for each of them. */
+  private drawAll(): void {
+    const drawIn = (el: Element): void => {
+      if (!this.open.has(el)) customElements.upgrade(el);
+      else for (const inside of elementsIn(el)) drawIn(inside);
+    };
+    this.run(this.to, () => drawIn(this.to));
+    this.look(findFrom(this.to, LOOK_INSIDE));
+  }
+
+  /** Runs custom elements in the new HTML. */
+  private run(to: Element, work: () => void): void {
+    // None runs in the hidden document.
+    if (documentOf(this.to) !== document) document.adoptNode(this.to);
+    const changes = changesBy(to, work);
+    if (changes.length === 0) return;
+    this.hasDrawn = true;
+    if (this.marks) this.updateParts(new Set(changes.map(({ target }) => target as Element)));
+  }
+
+  private isInRow(to: Element): boolean {
+    for (let n: Node | null = to; n; n = parentOf(n)) if (this.marks?.rows.has(n as Element)) return true;
+    return false;
   }
 
   private look(els: Iterable<Element>): void {
@@ -314,11 +389,19 @@ export class Plan {
   /** Undefined: nothing to do. `same`: whether the two are equal, if that is known. */
   planElement(live: Element, to: Element, same: boolean | undefined, unsure: boolean): ElementPlan | undefined {
     const { hooks, memory, stale, refused } = this.page;
-    const look = this.needsALook(live, to);
+    let look = this.needsALook(live, to);
     same ??= this.isSame(live, to);
     // Most elements are equal, so the questions come after this.
     if (same && !look) return undefined;
-    const plan: ElementPlan = { live, to, differs: true, field: false };
+    const kind = this.classOf(to);
+    if (kind && !(to instanceof kind) && !hooks.skip(live)) {
+      if (this.onlyRows && !look && !this.page.changed.has(live) && !this.isInRow(to)) return undefined;
+      this.draw(to, kind);
+      same = this.isSame(live, to);
+      look = this.needsALook(live, to);
+      if (same && !look) return undefined;
+    }
+    const plan: ElementPlan = { live, to, differs: true, field: false, draws: kind !== undefined && !this.open.has(to) };
     // A listener reads it and can write in it, and the page then gets what it wrote.
     let asSent: Node | undefined;
     const inFull = (): Element => {
@@ -330,7 +413,11 @@ export class Plan {
       // The page is asked again later, and gets what the server sent each time.
       return { ...plan, refused: () => cloneOf(asSent ?? inFull(), true) as Element };
     }
-    if (asSent) this.wasGiven(to);
+    // A listener can have taken something out of it.
+    if (asSent) {
+      this.look(findFrom(to, LOOK_INSIDE));
+      if (this.marks) this.updateParts([...this.marks.parts.keys()].filter((parent) => contains(to, parent)));
+    }
     let written = hooks.own(live, to);
     if (hooks.skip(live)) {
       memory.leave(live, stale.has(live));
@@ -347,17 +434,9 @@ export class Plan {
 
     plan.differs = !same;
     plan.field = this.looks.has(to) && matches(to, FIELDS);
-    plan.content = this.leavesContent(live, to) ? null : contentOf(live, to);
+    plan.content = contentOf(live, to);
     if (plan.content === undefined) plan.inside = this.planChildren(live, to, same, unsure);
     return same && !plan.field && !plan.content && !plan.inside ? undefined : plan;
-  }
-
-  /** A custom element can draw itself, for example from its attributes, and the template has nothing for it. */
-  private leavesContent(live: Element, to: Element): boolean {
-    if (!nameOf(to).includes("-")) return false;
-    if (isEmpty(to) && !this.marks?.parts.has(to)) return !isEmpty(live) && this.memory.hasDrawn(live, to);
-    this.memory.fills(live);
-    return false;
   }
 
   planChildren(live: Element, to: Element, same: boolean, unsure: boolean): ChildrenPlan | undefined {
@@ -893,6 +972,7 @@ export class Plan {
     const filled = parts.get(el)?.flatMap((part) => (part.kind === "rows" && part.kept ? this.fillRun(part, [{ texts: [], row: part }], new Map()) : [part]));
     if (filled) parts.set(el, filled);
     for (const inside of elementsIn(el)) this.fillRows(inside);
+    this.open.delete(el);
     chooseAsNew(el);
   }
 
@@ -1129,7 +1209,27 @@ function walkRows<T>(live: Element, rows: T[], of: (el: Element) => T, els?: Ele
 /** Only spaces and comments. */
 const isBlank = (html: string): boolean => !html.replace(/<!--[^]*?-->/g, "").trim();
 
-const isEmpty = (el: Element): boolean => !firstElementOf(el) && !textOf(el)!.trim();
+/** Whether the page has a class for an element in the HTML. */
+function hasCustom(html: string): boolean {
+  const names = new Set(html.match(/<[a-z][^\s/>]*-[^\s/>]*|\sis=[^\s>]*/gi));
+  return [...names].some((name) => customElements.get(name.toLowerCase().replace(/^<|^\sis=|["']/g, "")));
+}
+
+/** What `work` changes in an element and on it. */
+export function changesBy(el: Element, work: () => void): MutationRecord[] {
+  const observer = new MutationObserver(() => {});
+  observer.observe(el, { childList: true, subtree: true, attributes: true, characterData: true });
+  work();
+  const records = observer.takeRecords();
+  observer.disconnect();
+  return records;
+}
+
+/** After so many, all of the others draw themselves together. */
+const FEW = 10;
+
+/** Those that draw something in themselves, also without their rows. */
+const drawsContent = new WeakSet<CustomElementConstructor>();
 
 /** Whether two elements follow each other, with only these texts and comments between them. */
 function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {

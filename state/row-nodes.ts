@@ -1,5 +1,6 @@
 import type { TreeNode } from "../types";
-import { documentOf, elementsIn, isElement, nodesIn, parseIn } from "../utils/read-node";
+import { parseIn } from "../utils/parse-page";
+import { documentOf, elementsIn, isElement, nodesIn } from "../utils/read-node";
 import { fullHTML, textsAround } from "./render";
 import type { RowForm } from "./row-element";
 
