@@ -23,6 +23,7 @@ import {
   setAttribute,
   typeOf,
 } from "../utils/read-node";
+import type { TextWrite } from "./direct-text";
 import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
@@ -69,17 +70,18 @@ const HEAVY = "iframe,video,audio,object,embed,dialog[open]";
 /** With more moves than this, nobody watches the scripts that run during an update. */
 const MANY = 50;
 
-/** The children of `live` become the children of `to`. */
+/** The children of `live` become the children of `to`. Gives the texts that it wrote, if it wrote nothing else. */
 export function patch(
   live: Element,
   to: Element,
   hooks: PatchHooks,
   memory: PageMemory,
   rendered?: Rendered
-): void {
+): readonly TextWrite[] | undefined {
   // It throws NeedsAllRows before it changes something, so the page is not broken then.
   const page = new PageBefore(live, hooks, memory);
   const plan = new Plan(live, to, page, rendered);
+  let wrote: readonly TextWrite[] | undefined;
   memory.update(live, () => {
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
@@ -93,7 +95,9 @@ export function patch(
     }
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
+    if (change.isOnlyTexts) wrote = change.texts;
   });
+  return wrote;
 }
 
 interface Scrolled {
@@ -144,13 +148,16 @@ function rowsDownTo(list: Element, edge: number): Element[] {
   return rows.slice(0, from + 1);
 }
 
-/** Writes one element as the hooks permit. `inside` changes its content, if there is something to change. */
+/** Writes one element as the hooks permit. True if it wrote attributes, or if the page refused it. `inside` changes its content, if there is something to change. */
 function writeElement(
   { live, to, refused, differs, field }: ElementPlan,
   { hooks, memory }: PageBefore,
   inside?: () => void
-): void {
-  if (refused) return memory.refuse(live, refused);
+): boolean {
+  if (refused) {
+    memory.refuse(live, refused);
+    return true;
+  }
   const newAttributes = differs && !sameAttributes(live, to);
   if (newAttributes) hooks.before(live, to);
   const write = (): void => {
@@ -159,6 +166,7 @@ function writeElement(
   };
   if (field) hooks.fields.update(live, to, write);
   else write();
+  return newAttributes;
 }
 
 /** Carries out a plan. A script of the page can run here, and move or remove elements. */
@@ -166,6 +174,9 @@ class Change {
   /** Gone elements whose parent did change. */
   private readonly leaving: [Element, Element][] = [];
   private readonly placed = new Set<Element>();
+  readonly texts: TextWrite[] = [];
+  /** It wrote no attribute and no content as a whole, and no node came, went or moved. */
+  isOnlyTexts = true;
   /** How many elements came or moved. */
   private moves = 0;
   private readonly hooks: PatchHooks;
@@ -184,11 +195,11 @@ class Change {
       content?.();
       if (inside) this.children(inside);
     };
-    writeElement(plan, this.page, content || inside ? writeInside : undefined);
+    if (writeElement(plan, this.page, content || inside ? writeInside : undefined) || content) this.isOnlyTexts = false;
   }
 
   children(plan: ChildrenPlan): void {
-    for (const [text, value] of plan.texts) if (text.nodeValue !== value) text.nodeValue = value;
+    for (const [text, value] of plan.texts) this.write(text, value);
     if (plan.places) return this.arrange(plan, plan.places);
     if (plan.plans.some(({ differs }) => differs)) this.memory.noteRows(plan.live, new Map());
     for (const inside of plan.plans) this.element(inside);
@@ -300,7 +311,7 @@ class Change {
       if (isElement(n)) {
         if (this.placed.has(n)) break; // a script changed the order
       } else if (i < wanted.length && typeOf(n) === typeOf(wanted[i])) {
-        if (n.nodeValue !== wanted[i].nodeValue) n.nodeValue = wanted[i].nodeValue;
+        this.write(n, wanted[i].nodeValue);
         i++;
       } else this.remove(n);
       n = after;
@@ -381,18 +392,28 @@ class Change {
     return new Set(moving.filter((el) => paths.has(el)));
   }
 
+  private write(text: ChildNode, value: string | null): void {
+    const was = text.nodeValue;
+    if (was === value) return;
+    this.texts.push([text, was, value]);
+    text.nodeValue = value;
+  }
+
   private insert(parent: Node, node: Node, next: Node | null): void {
+    this.isOnlyTexts = false;
     this.memory.changes(parent);
     insertBefore(parent, node, next);
   }
 
   private move(parent: Element, node: Node, next: Node | null): void {
+    this.isOnlyTexts = false;
     this.memory.changes(parentOf(node));
     this.memory.changes(parent);
     moveNode(parent, node, next);
   }
 
   private remove(node: ChildNode): void {
+    this.isOnlyTexts = false;
     this.memory.changes(parentOf(node));
     removeNode(node);
   }

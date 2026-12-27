@@ -39,6 +39,11 @@ export class PageMemory {
     return [...this.broken].some(isInPage) || [...this.refused].some(([el, to]) => isInPage(el) && !refuses(el, to));
   }
 
+  /** Whether each element took its last update, and an update compared all that scripts changed. */
+  get isRight(): boolean {
+    return !this.seen && this.changed.size + this.back.size + this.refused.size + this.broken.size === 0;
+  }
+
   /**
    * Runs one update of what is in `root`. If it stops with an error, the page can have a
    * part of it. Then no row is known, and the next update compares all that is in `root`.
@@ -107,11 +112,15 @@ export class PageMemory {
     if (parent) this.own.set(parent, (this.own.get(parent) ?? 0) + 1);
   }
 
-  /** After an update: how often the children of each element changed. If that is more than the update did, a script did it too. */
-  touchedInUpdate(changed: Map<Node, number> | undefined): void {
+  /**
+   * After an update: how often the children of each element changed. If that is more than the
+   * update did, a script did it too, and the answer is true.
+   */
+  touchedInUpdate(changed: Map<Node, number> | undefined): boolean {
     const touched = changed && [...changed.keys()].filter((parent) => changed.get(parent) !== this.own.get(parent));
     this.touch(touched);
     this.scriptChanged(touched ?? []);
+    return touched?.length !== 0;
   }
 
   /** These custom elements were empty and got a content. `before`: not during an update, which can fill one itself. */

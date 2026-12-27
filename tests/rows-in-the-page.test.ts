@@ -4,6 +4,7 @@
  */
 import { openPopovers } from "./helpers/open-popovers";
 import { LiveTemplateClient } from "../livetemplate-client";
+import { noteRows } from "../state/note-rows";
 import { fullHTML } from "../state/render";
 import { expectSame, parse } from "./helpers/patch-page";
 
@@ -333,6 +334,18 @@ describe("a list without a key", () => {
     expect([texts(), document.activeElement]).toEqual([["Eve", "Bob", "mine"], mine]);
   });
 
+  it("the rows are known after the first tree, also if a script moves them before the first update", () => {
+    const texts = ["a", "", "", "b"];
+    send({ s: ["<ul>", "</ul>"], 0: { s: LINE, d: lines(texts), m: { idKey: "_k" } } });
+    noteRows(wrapper, client.shown.tree, client.memory);
+    const els = all("li");
+    $("ul").append(els[1]);
+    els[2].before(els[3]);
+    send({ 0: ops(texts, ["a", "", "", "b", "c"]) });
+    expect(all("li").slice(0, 4)).toEqual(els);
+    isRight();
+  });
+
   it("each line keeps its place in 300 random lists", () => {
     let seed = 5;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
@@ -342,6 +355,51 @@ describe("a list without a key", () => {
       const now = before.map((text, i) => (i === at ? "new" : text));
       expect(placesAfter(before, now)).toBe(before.map((_, i) => i).join(" "));
       wrapper.innerHTML = "";
+    }
+  });
+});
+
+/**
+ * The first update after a script moved rows. The rows are known (`noteRows`), or the client
+ * finds them by their key. Each row keeps its element, and the page is the one of the server.
+ */
+describe.each([
+  ["directly in the element", ["<h1>", "</h1><ul>", "</ul>"], LI],
+  ["with texts between them", ["<h1>", "</h1><ul>\n", "\n</ul>"], ['\n  <li data-key="', '">', "</li>"]],
+  ["beside an element", ["<h1>", "</h1><ul><li>head</li>", "</ul>"], LI],
+])("after a script moved rows, %s", (_, s, statics) => {
+  it.each([true, false])("the page is right in 400 random lists, with noted rows: %s", (isNoted) => {
+    let seed = 3;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let run = 0; run < 400; run++) {
+      wrapper.innerHTML = "";
+      const names = Array.from({ length: 2 + next(9) }, (_, i) => `k${i}`);
+      send({ s, 0: "1", 1: list(names, statics) });
+      if (isNoted) noteRows(wrapper, client.shown.tree, client.memory);
+      const byKey = new Map(all("li[data-key]").map((el) => [el.getAttribute("data-key"), el]));
+      const ul = $("ul");
+      let isCopy = false;
+      for (let n = next(4); n >= 0; n--) {
+        const els = all("li[data-key]");
+        const el = els[next(els.length)];
+        const place = ul.childNodes[next(ul.childNodes.length + 1)] ?? null;
+        const what = next(12);
+        if (what === 0 && els.length > 1) el.remove(), byKey.delete(el.getAttribute("data-key"));
+        else if (what === 1) ul.insertBefore(document.createElement("li"), place);
+        else if (what === 2) ul.insertBefore(el.cloneNode(true), place), (isCopy = true);
+        else if (what === 3) ul.insertBefore(document.createTextNode("x"), place);
+        else ul.insertBefore(el, place);
+      }
+      const other = names.slice().sort(() => next(3) - 1);
+      const change = ([
+        [["a", [row("new")]]], [["r", names[0]]], [["o", other]], [["p", [row("new")]], ["r", names[1]]], [["u", names[0], { 1: "text" }], ["o", other]],
+      ] as any[][])[next(5)];
+      // An order that is the same is no change, so the order of the script would stay.
+      if (change.length === 1 && change[0][0] === "o") change.push(["a", [row("new")]]);
+      if (next(2)) send({ 0: "2" });
+      send({ 1: change[1]?.[0] === "o" ? [...change, ["a", [row("new")]]] : change });
+      isRight();
+      if (!isCopy) for (const el of all("li[data-key]")) expect(byKey.get(el.getAttribute("data-key")) ?? el).toBe(el);
     }
   });
 });

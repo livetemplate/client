@@ -7,6 +7,7 @@ import {
   closest,
   contains,
   countOf,
+  countOfNodes,
   documentOf,
   elementsIn,
   findAll,
@@ -410,8 +411,13 @@ export class Plan {
       const list = places[start].row?.list;
       if (list === undefined) continue;
       let isSorted = false;
-      for (; places[end]?.row?.list === list; end++) isSorted ||= places[end].at! < places[end - 1].at!;
-      if (!isSorted || !hasSameRows(this.lists[list])) continue;
+      let isOfServer = true;
+      for (; places[end]?.row?.list === list; end++) {
+        isSorted ||= places[end].at! < places[end - 1].at!;
+        isOfServer &&= places[end].row!.first > places[end - 1].row!.first;
+      }
+      // A listener of lvt:before-update can have sorted the new rows.
+      if (!isSorted || !isOfServer || !hasSameRows(this.lists[list])) continue;
       const rows = places.slice(start, end);
       if (rows.some(({ at }) => at === undefined)) continue;
       const texts = rows.map((place) => place.texts);
@@ -461,8 +467,9 @@ export class Plan {
       if (unit.kind === "list") lists.set(unit.list, this.memory.rowsOf(this.lists[unit.list].old, live));
     }
     const fit = unsure ? undefined : this.fit(live, to, units, lists);
-    const had = fit ? undefined : elementsIn(live).filter((el) => !this.adoptedLive.has(el));
-    const { before, keysTell } = fit ?? this.find(live, to, units, lists, had!, unsure);
+    const sorted = fit || unsure ? undefined : this.sortedRows(live, units, lists);
+    const had = fit || sorted ? undefined : elementsIn(live).filter((el) => !this.adoptedLive.has(el));
+    const { before, keysTell } = fit ?? sorted ?? this.find(live, to, units, lists, had!, unsure);
 
     const pairs = new Map<Element, Element>();
     const runs = new Map<Element, Place[]>();
@@ -475,14 +482,14 @@ export class Plan {
       pairs.set(wanted, el);
       return true;
     };
-    const free: Element[] = [];
+    const free: Element[] = sorted?.others ?? [];
     let start = 0;
     units.forEach((unit, u) => {
       const els = before[u];
       if (unit.kind === "list") {
         const known =
           lists.get(unit.list) !== undefined || fit?.placeTells || (keysTell && this.lists[unit.list].key !== undefined);
-        const rows = new PageRows(els, fit ? start : undefined, known, at);
+        const rows = new PageRows(els, sorted?.places ?? (fit ? start : undefined), known, at);
         for (const el of this.pairRows(unit.rows, this.lists[unit.list], rows, live, match, runs)) free.push(el);
       } else {
         if (fit) for (let i = 0; i < els.length; i++) at.set(els[i]!, start + i);
@@ -515,6 +522,57 @@ export class Plan {
       gone = gone.filter(isLeft);
     }
     return { pairs, runs, at, gone };
+  }
+
+  /**
+   * The usual case after a drag: the page has all rows of one list, and a script moved some.
+   * The rows are known, or each of them has its own key. It looks at each element one time.
+   */
+  private sortedRows(live: Element, units: Unit[], lists: KnownRows): (Found & { places: Int32Array; others: Element[] }) | undefined {
+    const [unit] = units;
+    if (units.length !== 1 || unit.kind !== "list" || this.adoptedLive.size > 0) return undefined;
+    const known = lists.get(unit.list);
+    return known ? this.rowsByElement(live, known) : this.rowsByKey(live, this.lists[unit.list]);
+  }
+
+  private rowsByElement(live: Element, known: (Element | undefined)[]): (Found & { places: Int32Array; others: Element[] }) | undefined {
+    const { places, others } = walkRows(live, known, (el) => el);
+    for (let i = places.indexOf(-1); i >= 0; i = places.indexOf(-1, i + 1)) {
+      const row = known[i];
+      const at = row && others.get(row);
+      if (at === undefined) return undefined;
+      places[i] = at;
+      others.delete(row!);
+    }
+    return { before: [known], keysTell: true, places, others: [...others.keys()] };
+  }
+
+  private rowsByKey(live: Element, plan: RowPlan): (Found & { places: Int32Array; others: Element[] }) | undefined {
+    const { old, key, form } = plan;
+    if (!old || !key || this.memory.hadRows(live)) return undefined;
+    const keys = old.d.map((_: unknown, i: number) => this.keyThen(plan, i));
+    const all = new Set(keys);
+    if (all.size !== keys.length || all.has(undefined)) return undefined;
+    const tag = form.tag.toUpperCase();
+    const els: Element[] = new Array(keys.length);
+    const isTag = (name: string): boolean => name === tag || name === form.tag;
+    const keyOf = (el: Element): string | undefined => (isTag(nameOf(el)) ? this.pairing.keyOf(el) : undefined);
+    const { places, others } = walkRows(live, keys, keyOf, els);
+    const byKey = new Map<string | undefined, Element | null>();
+    for (const el of others.keys()) {
+      const its = keyOf(el);
+      if (its !== undefined && all.has(its)) byKey.set(its, byKey.has(its) ? null : el);
+    }
+    for (let i = places.indexOf(-1); i >= 0; i = places.indexOf(-1, i + 1)) {
+      const el = byKey.get(keys[i]);
+      if (!el) return undefined;
+      byKey.delete(keys[i]);
+      places[i] = others.get(el)!;
+      els[i] = el;
+      others.delete(el);
+    }
+    // A second element with the key of a row is left.
+    return byKey.size > 0 ? undefined : { before: [els], keysTell: true, places, others: [...others.keys()] };
   }
 
   private unitsOf(parts: Part[], live: Element, to: Element): Unit[] {
@@ -750,7 +808,14 @@ export class Plan {
     const pieces: Place[] = [];
     const stale = rows.isKnown && this.page.staleIn(live);
     // If a script changed the children, the texts between the rows can be others too.
-    const isSure = rows.start !== undefined && !this.memory.isTouched(live);
+    const isSure = rows.isInOrder && !this.memory.isTouched(live);
+    const { lead, end: tail, varies } = plan.form;
+    const hasNoTexts = !isSure && !varies && lead + tail === "" && countOfNodes(live) === countOf(live);
+    const isAfter = (i: number): boolean => {
+      if (isSure) return true;
+      if (hasNoTexts) return rows.isAfter(from[i]);
+      return isBeside(rows.els[from[i] - 1]!, rows.els[from[i]]!, this.spaceBefore(plan, i, parent));
+    };
     const isBack = this.page.isBack(live);
     const parent = parentOf(el) as Element;
     const stays = (i: number): boolean => {
@@ -770,7 +835,7 @@ export class Plan {
         pieces.push({ texts: [], row: { list, first: start } });
         continue;
       }
-      while (i < end && from[i] === at + i - start && stays(i) && (isSure || isBeside(rows.els[from[i] - 1]!, rows.els[from[i]]!, this.spaceBefore(plan, i, parent)))) i++;
+      while (i < end && from[i] === at + i - start && stays(i) && isAfter(i)) i++;
       pieces.push({
         texts: start === first ? [] : this.spaceBefore(plan, start, parent),
         run: rows.takeRun(at, i - start),
@@ -946,8 +1011,8 @@ class PageRows {
 
   constructor(
     readonly els: (Element | undefined)[],
-    /** The place of the first one in the page. Undefined if they do not follow each other. */
-    readonly start: number | undefined,
+    /** The place of the first one in the page, or of each one if they do not follow each other. Undefined if only `at` has it. */
+    private readonly start: number | Int32Array | undefined,
     readonly isKnown: boolean,
     private readonly at: Map<Element, number>
   ) {
@@ -955,14 +1020,27 @@ class PageRows {
     this.left = els.length;
   }
 
+  get isInOrder(): boolean {
+    return typeof this.start === "number";
+  }
+
+  /** Whether this row comes directly after the one that was before it. */
+  isAfter(i: number): boolean {
+    const { start } = this;
+    if (start instanceof Int32Array) return start[i] === start[i - 1] + 1;
+    return this.placeOf(i) === this.placeOf(i - 1)! + 1;
+  }
+
   placeOf(i: number): number | undefined {
-    return this.start === undefined ? this.at.get(this.els[i]!) : this.start + i;
+    const { start } = this;
+    if (start === undefined) return this.at.get(this.els[i]!);
+    return typeof start === "number" ? start + i : start[i];
   }
 
   /** The caller pairs the row, or it is free again. */
   take(i: number): Element | undefined {
     const el = this.els[i];
-    if (el && this.start !== undefined) this.at.set(el, this.start + i);
+    if (el && this.start !== undefined) this.at.set(el, this.placeOf(i)!);
     return el;
   }
 
@@ -1026,6 +1104,27 @@ function contentOf(live: Element, to: Element): (() => void) | null | undefined 
 /** The server added, removed and moved no row. In a list without a key, a row that changed counts as a new one. */
 const hasSameRows = ({ old, now, from, form, isInRow }: RowPlan): boolean =>
   !isInRow && !form.varies && old?.d.length === now.d.length && from.every((at, i) => at === i);
+
+/**
+ * Goes over the elements of a parent and over its rows at the same time. Gives the place in
+ * the page of each row that comes in its order, or -1, and the place of all other elements.
+ */
+function walkRows<T>(live: Element, rows: T[], of: (el: Element) => T, els?: Element[]): { places: Int32Array; others: Map<Element, number> } {
+  const places = new Int32Array(rows.length).fill(-1);
+  const others = new Map<Element, number>();
+  let next = 0;
+  let place = 0;
+  for (let el = firstElementOf(live); el; el = nextElementOf(el), place++) {
+    const row = of(el);
+    // The row that should be here can be one that a script moved down.
+    if (next + 1 < rows.length && rows[next] !== row && rows[next + 1] === row) next++;
+    if (next < rows.length && rows[next] === row) {
+      if (els) els[next] = el;
+      places[next++] = place;
+    } else others.set(el, place);
+  }
+  return { places, others };
+}
 
 /** Only spaces and comments. */
 const isBlank = (html: string): boolean => !html.replace(/<!--[^]*?-->/g, "").trim();

@@ -49,6 +49,8 @@ import { Changes } from "./state/changes";
 import { UserState, type Cause } from "./dom/user-state";
 import { kindOf } from "./dom/controls";
 import { originOf, type Origin as SentFrom } from "./state/origins";
+import { DirectTexts, type TextWrite } from "./state/direct-text";
+import { noteRows } from "./state/note-rows";
 import { PageHooks } from "./state/page-hooks";
 import { NeedsAllRows, PageMemory, patch } from "./state/patch";
 import { fullHTML, render, rowIdsOf } from "./state/render";
@@ -192,6 +194,7 @@ export class LiveTemplateClient {
   private lookAt: Changes | undefined;
   /** What the user typed in an editor of the page, until the user leaves it. */
   private readonly edited = new Set<Node>();
+  private readonly texts = new DirectTexts();
   /** What the user made in the page, and the rule for it. */
   private readonly user = new UserState({
     newest: () => this.actions.newest,
@@ -2307,6 +2310,10 @@ export class LiveTemplateClient {
     const merged = this.treeRenderer.applyUpdate(update, record?.merge);
     this.stage = "render";
     record?.merged(merged.tree);
+    if (this.writeTexts(element, update, merged)) {
+      decide(rules, "z7");
+      return true;
+    }
 
     // The action still completed, so updateDOM uses its reply. Without it, an action
     // that changes nothing leaves its form locked. A page that waits for an earlier
@@ -2317,33 +2324,67 @@ export class LiveTemplateClient {
       decide(rules, "z1");
       return false;
     }
-    this.show(element, merged, hooks, watch, rules);
+    const { shown } = this;
+    const wrote = this.show(element, merged, hooks, watch, rules);
+    if (wrote && shown?.element === element) this.texts.learn(element, shown.tree, merged.tree, update, wrote);
+    else this.texts.forget();
     this.treeRenderer.keep(merged.tree);
     this.shown = { element, tree: merged.tree };
     this.domBehindState = false;
+    if (!shown) this.noteRowsLater();
     return true;
   }
 
-  /** Render and Patch. */
+  /** After the first tree, when the browser has time: see `noteRows`. */
+  private noteRowsLater(): void {
+    const { shown } = this;
+    const note = (): void => {
+      const { changes, memory } = this;
+      if (!shown || this.shown !== shown || this.domBehindState || !memory.isRight || !changes?.isQuiet) return;
+      noteRows(shown.element, shown.tree, memory);
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(note, { timeout: 1000 });
+    else setTimeout(note, 50);
+  }
+
+  /** The short way for a message that changes only texts of which the place is known. */
+  private writeTexts(element: Element, update: TreeNode, { tree, changed }: Merged): boolean {
+    const { changes, shown, memory } = this;
+    if (!changed || !changes || this.record || this.domBehindState || shown?.element !== element) return false;
+    const writes = this.texts.find(shown.tree, tree, update);
+    if (!writes || !memory.isRight || this.user.owes || !changes.isQuiet) return false;
+    for (const [node, text] of writes) node.data = text;
+    changes.leaveOut();
+    this.treeRenderer.keep(tree);
+    this.shown = { element, tree };
+    this.lookAt = changes;
+    return true;
+  }
+
+  /** Render and Patch. Gives the texts that it wrote, if it wrote nothing else. */
   private show(
     element: Element,
     { tree, lists }: Merged,
     hooks: PageHooks,
     watch: Changes,
     rules: UpdateRules
-  ): void {
+  ): readonly TextWrite[] | undefined {
     const { changes, memory } = this;
+    let wrote: readonly TextWrite[] | undefined;
     const shown = this.shown?.element === element ? this.shown.tree : undefined;
     const rendered = render(tree, shown, lists);
     const wanted = parsePage(element, rendered.html);
     rules.y = rendered.rules;
 
     this.stage = "patch";
-    memory.touch(changes?.takeParents()?.keys());
+    const parents = changes?.takeParents();
+    if (parents?.size !== 0) this.texts.forget(); // a script can have put a different text node there
+    memory.touch(parents?.keys());
     memory.scriptChanged(changes?.takeChanged() ?? []);
     memory.cameBack(changes?.takeBack() ?? []);
     memory.drew(changes?.takeDrawn() ?? [], true);
     watch.patch();
+    this.user.compares();
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
@@ -2351,7 +2392,7 @@ export class LiveTemplateClient {
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, (input) => this.uploadHandler.inputEmptied(input));
     decide(rules, shown ? "z7" : "z3");
     try {
-      patch(element, wanted, hooks, memory, rendered);
+      wrote = patch(element, wanted, hooks, memory, rendered);
     } catch (err) {
       // Patch throws NeedsAllRows before the first change.
       if (!(err instanceof NeedsAllRows)) {
@@ -2362,13 +2403,14 @@ export class LiveTemplateClient {
       const full = render(tree);
       patch(element, parsePage(element, full.html), hooks, memory, full);
     } finally {
-      memory.touchedInUpdate(watch.patched());
+      if (memory.touchedInUpdate(watch.patched())) wrote = undefined;
       memory.drew(watch.takeDrawn());
       if (this.lookAt !== watch) watch.stop();
       // A script can change the page from here on, for example when a field gets the focus back.
       this.changes = new Changes(element, this.edited).watch(true);
       emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
+    return wrote;
   }
 
   /** What the page needs after its elements changed. */
@@ -2400,8 +2442,9 @@ export class LiveTemplateClient {
     // new lvt-* attribute.
     const changes = this.lookAt;
     // It notes what a handler adds for the handlers after it, and `this.changes` for the
-    // next look.
-    changes?.watch();
+    // next look. After a direct write, both are the same.
+    const isOwn = changes !== this.changes;
+    if (isOwn) changes?.watch();
     const domChanged = changes?.any ?? true;
     const roots = {
       scanRoot: element,
@@ -2426,7 +2469,7 @@ export class LiveTemplateClient {
     // changeAutoWirer always runs: its eviction loop must process
     // wirings on removed elements too, regardless of additions.
     this.changeAutoWirer.wireElements(changes);
-    changes?.stop();
+    if (isOwn) changes?.stop();
   }
 
   /** The next look for lvt-* attributes reads the full page. */

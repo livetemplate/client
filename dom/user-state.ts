@@ -86,6 +86,8 @@ export class UserState implements FieldRule {
   /** The last text field or select with the focus. The user can come back to it from a button. */
   private last: ControlElement | undefined;
   readonly focus = new FocusKeeper();
+  /** The last update kept attributes on the field that the user is in, and a later one writes them. */
+  private keeps = false;
   /** The radio groups in `records`, during an update. */
   private groups: Kept[] = [];
   /** Set if an update takes elements away. */
@@ -181,6 +183,18 @@ export class UserState implements FieldRule {
     }
   }
 
+  /** Whether the next update has something to write that an update before it held back. */
+  get owes(): boolean {
+    if (this.keeps) return true;
+    for (const { waiting } of this.records) if (waiting) return true;
+    return false;
+  }
+
+  /** An update compares the page now. */
+  compares(): void {
+    this.keeps = false;
+  }
+
   leaving(root: Element): void {
     this.restoreTicks ??= rememberTicks(root);
     this.focus.leaving();
@@ -231,6 +245,7 @@ export class UserState implements FieldRule {
     }
     this.served = { el: live, attributes: wanted };
     setAttributes(to, stays);
+    if (stays.size > 0) this.keeps = true;
     return stays.size > 0;
   }
 

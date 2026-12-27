@@ -192,6 +192,15 @@ describe("a table that a script sorted", () => {
     expect(rowsNow()).toBe("aAdd bAdd");
   });
 
+  it("gets the order that a listener of lvt:before-update gave to the new rows", () => {
+    send({ s: ["<p>", "</p><ul lvt-guard>", "</ul>"], 0: "1", 1: page()[1] });
+    wrapper.addEventListener("lvt:before-update", (e: any) => e.detail.to.append(e.detail.to.firstElementChild));
+    for (const text of ["new", "newer"]) {
+      send({ 1: [["u", "a", { 1: text }]] });
+      expect(rowsNow()).toBe(`bAdd ${text}Add`);
+    }
+  });
+
   it("gets the order of the server after an update that the page refused", () => {
     send({ s: ["<p>", "</p><ul lvt-guard>", "</ul>"], 0: "1", 1: page()[1] });
     send({ 1: [["u", "a", { 1: "a" }]] });

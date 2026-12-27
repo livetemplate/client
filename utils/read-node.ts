@@ -34,6 +34,9 @@ export const nameOf = reader<string>(node, "nodeName");
 export const typeOf = reader<number>(node, "nodeType");
 export const parentOf = reader<ParentNode | null>(node, "parentNode");
 export const firstOf = reader<ChildNode | null>(node, "firstChild");
+const nodesOf = reader<NodeListOf<ChildNode>, Node>(node, "childNodes");
+/** How many children it has, with the texts and comments. */
+export const countOfNodes = (parent: Node): number => nodesOf(parent).length;
 export const nextOf = reader<ChildNode | null>(node, "nextSibling");
 export const previousOf = reader<ChildNode | null>(node, "previousSibling");
 export const parentElementOf = reader<Element | null>(node, "parentElement");

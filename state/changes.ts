@@ -62,6 +62,18 @@ export class Changes {
     return changed;
   }
 
+  /** Nobody changed the page since the last update. */
+  get isQuiet(): boolean {
+    this.note(this.observer.takeRecords());
+    const noted = [this.changed, this.edited, this.drawn, this.back, this.roots, this.touched, this.named];
+    return this.parents?.size === 0 && noted.every(({ size }) => size === 0);
+  }
+
+  /** What the client itself changed since then is no change of a script. */
+  leaveOut(): void {
+    this.observer.takeRecords();
+  }
+
   /** The custom elements that drew their content themselves since the last call. */
   takeDrawn(): Set<Node> {
     const { drawn } = this;

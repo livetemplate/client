@@ -20,6 +20,7 @@ const ESCAPED: Record<string, string> = {
  * a key only to look for its row on the page.
  */
 export function decodeKey(key: string): string {
+  if (!/[&\r\0]/.test(key)) return key;
   if (!/&(?!(?:amp|lt|gt|#34|#39|#43);)|[\r\0]/.test(key)) {
     return key.replace(/&[^;]+;/g, (text) => ESCAPED[text]); // the parser is slow
   }
