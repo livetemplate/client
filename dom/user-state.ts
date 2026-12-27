@@ -213,7 +213,7 @@ export class UserState implements FieldRule {
       if (isInUse) holdBack(known, to, LOCKS);
       else forgetWaiting(known, LOCKS); // `to` has them
       // Up to the first letter, the browser takes a new attribute as the text, and the caret goes to the start.
-      if (isInUse && kind === "text" && !el.validity.badInput) (el as HTMLInputElement).value = (el as HTMLInputElement).value;
+      if (isInUse && kind === "text" && !hasOwnText(el as HTMLInputElement)) (el as HTMLInputElement).value = (el as HTMLInputElement).value;
       write();
     } else if (kind === "text" || kind === "file") {
       writeWithValue(el as HTMLInputElement, to as HTMLInputElement, write);
@@ -594,6 +594,19 @@ export class UserState implements FieldRule {
 
 /** The user typed only a part of a date, a time or a number. The browser gives no text for it. */
 const isPart = (el: ControlElement): boolean => el.validity.badInput;
+/** The value is not all that the field shows, for example "1" for "1." while the user types "1.5". */
+const SHOWS_MORE = new Set(["number", "email", "url"]);
+/**
+ * The text does not come from the attribute any more, so a new attribute does not change it.
+ * Only a copy tells this: it takes over the text, and also where the text comes from.
+ */
+function hasOwnText(el: HTMLInputElement): boolean {
+  if (el.validity.badInput) return true;
+  if (!SHOWS_MORE.has(el.type)) return false;
+  const copy = el.cloneNode() as HTMLInputElement;
+  copy.defaultValue += "1";
+  return copy.value === el.value;
+}
 
 /** Takes the attributes with these names out of those that wait. */
 function forgetWaiting(k: Kept, names: readonly string[]): Map<string, string | null> {

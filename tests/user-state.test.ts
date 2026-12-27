@@ -675,4 +675,20 @@ describe("the caret, before the user typed something", () => {
     el.blur();
     expect(el.value).toBe("12");
   });
+
+  // A number field shows "1." and its value is "1", so to write the value takes the dot away.
+  it.each([["number", "1"], ["email", "a@b.c"], ["url", "a:b"]])("is not touched in a %s field after the first letter", (type, text) => {
+    const { el, show } = field(`<input type="${type}" value="|">`);
+    el.value = text;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    const write = jest.spyOn(HTMLInputElement.prototype, "value", "set");
+    try {
+      show("");
+      show("7");
+      expect(write.mock.contexts.filter((c) => c === el)).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+    expect(el.value).toBe(text);
+  });
 });
