@@ -36,8 +36,8 @@ interface Sent {
   from: Element;
   /** The open <details> around it. */
   menus: readonly Element[];
-  /** A form went out, and the user is in no field. */
-  isForm?: boolean;
+  /** The form that went out, while the user was in no field. */
+  form?: HTMLFormElement;
   /** The text field or select of the form from which the user came. */
   field?: Focused;
   /** The first new element with `autofocus`. */
@@ -107,9 +107,9 @@ export class FocusKeeper {
     if (!from || !root) return;
     const menus = [from, element ?? from].flatMap(around);
     const at = document.activeElement;
-    if (form && (!at || contains(at, form) || ((contains(form, at) || (at as HTMLButtonElement).form === form) && !isField(at)))) {
+    if (form && (!at || (isNear(form, at) && !isField(at)))) {
       const el = field && (sameElement(root, field) as HTMLInputElement | undefined);
-      this.sent = { from, menus, isForm: true, field: el?.form === form ? { ...field, el } : undefined };
+      this.sent = { from, menus, form, field: el?.form === form ? { ...field, el } : undefined };
     } else if (menus.length) this.sent = { from, ...this.sent, menus };
   }
 
@@ -144,14 +144,17 @@ export class FocusKeeper {
     const { activeElement: at, body } = document;
     if (!sent || !goal || at === goal.el || !canHaveFocus(goal.el)) return;
     if (at && at !== body && !contains(at, sent.from)) return;
-    sent.from = goal.el; // the next step can come with a later update
     goal.el.focus();
-    if (goal.marked && goal.el === document.activeElement) mark(goal.el as HTMLInputElement, goal.marked);
+    if (goal.el !== document.activeElement) return;
+    this.sent = { ...sent, from: goal.el }; // the next step can come with a later update
+    if (goal.marked) mark(goal.el as HTMLInputElement, goal.marked);
   }
 
   private entered({ target, relatedTarget: from }: FocusEvent): void {
     if (this.before || !(target instanceof Element)) return;
-    if (this.sent && !contains(target, this.sent.from)) this.sent = undefined;
+    const { from: pressed, form } = this.sent ?? {};
+    // A press takes the user out of a field, whose change sends the form. The focus comes to the pressed element after it.
+    if (pressed && (!contains(target, pressed) || (form && (isField(target) || !isNear(form, target))))) this.sent = undefined;
     if (!this.last || !contains(target, this.last)) this.last = target;
     this.waits = undefined;
     if (kindOf(target) || !(from instanceof HTMLElement)) this.cameFrom = undefined;
@@ -177,7 +180,7 @@ export class FocusKeeper {
   /** The update brings a new element. */
   added(el: Element): void {
     const { sent } = this;
-    if (sent?.isForm && !(sent.next && isInPage(sent.next))) sent.next = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
+    if (sent?.form && !(sent.next && isInPage(sent.next))) sent.next = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
   }
 
   /** The update takes elements away. */
@@ -221,6 +224,10 @@ export class FocusKeeper {
 export function canHaveFocus(el: Element): boolean {
   return !matches(el, ":disabled,[inert],[inert] *") && isShown(el);
 }
+
+/** In the form, or around it. */
+const isNear = (form: HTMLFormElement, el: Element): boolean =>
+  contains(el, form) || contains(form, el) || (el as HTMLButtonElement).form === form;
 
 /** The user writes or chooses something in it, also in a field in its shadow root. */
 function isField(el: Element): boolean {

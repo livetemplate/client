@@ -432,6 +432,17 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=q]"));
   });
 
+  it.each(["[name=all]", "[name=alone]", "#out"])("stays on %s if the press on it takes the user out of a field, whose change sends the form", (css) => {
+    find("#out").focus();
+    type();
+    find(css).dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    find("[name=q]").blur();
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("[name=chat]"), event: "change" });
+    find(css).focus();
+    page("the change");
+    expect(document.activeElement).toBe(find(css));
+  });
+
   it("stays on a button outside of the form, also if it sends the form", () => {
     find("#out").focus();
     click(1, undefined, "script");
