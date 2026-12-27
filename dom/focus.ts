@@ -26,6 +26,21 @@ const isButton = (el: Element | null): el is HTMLButtonElement => !!el && (nameO
 /** The kinds of fields to which the focus goes back. */
 const GOES_BACK = new Set<Kind | undefined>(["text", "one", "many"]);
 
+/** With these keys, the user goes on to something else. */
+const MOVES = /^(Arrow|Page|Home|End|Escape|Tab|Enter)/;
+
+interface Sent {
+  n: number;
+  /** The text field of the form from which the user came. */
+  field?: Focused;
+  button: HTMLElement;
+  isForm: boolean;
+  /** The app accepted the action, and its change is not in the page yet. */
+  isLate?: boolean;
+  /** The change is in the page. */
+  isAnswered?: boolean;
+}
+
 /** Such a browser moves an element with its focus and its scroll position. */
 const movesFocus = typeof Element !== "undefined" && "moveBefore" in Element.prototype;
 
@@ -44,8 +59,8 @@ export class FocusKeeper {
   private field: Focused | undefined;
   /** The last button that the user pressed. Safari gives it no focus. */
   private pressed: Element | null = null;
-  /** The user sent a form with a button, in most cases from a field of it, and did nothing else since then. */
-  private sent: { n: number; field?: Focused; button: HTMLElement; hasUpdate?: boolean; isAnswered?: boolean } | undefined;
+  /** The user clicked on a button of a form, or in a menu, and did nothing else since then. */
+  private sent: Sent | undefined;
   /** During an update: the first new element with `autofocus`. */
   private fresh: HTMLElement | undefined;
   /** The text field that had the focus before the element that has it now, if this is no field. */
@@ -55,6 +70,7 @@ export class FocusKeeper {
     ["focus", (e) => this.entered(e as FocusEvent)],
     ["blur", (e) => this.left(e.target)],
     ["pointerdown", (e) => this.presses(e.target)],
+    ["keydown", (e) => this.typed(e as KeyboardEvent)],
   ]);
 
   attach(root: Element): void {
@@ -74,30 +90,53 @@ export class FocusKeeper {
     if (this.sent?.button !== this.pressed) this.sent = undefined;
   }
 
-  /** The user sent a form, and the action has the number `n`. */
-  sends(form: HTMLFormElement, n: number): void {
+  /** The user waits for the change that comes. A letter is for the text field, and another key ends the wait. */
+  private typed({ key, ctrlKey, metaKey, altKey }: KeyboardEvent): void {
+    const { sent } = this;
+    if (!sent?.isLate) return;
+    if (key.length === 1 && key !== " " && !ctrlKey && !metaKey && !altKey && sent.field) this.comes(sent.n);
+    else if (MOVES.test(key)) this.sent = undefined;
+  }
+
+  /** The action `n` of the user starts, from a form or from this element of a menu. */
+  sends(n: number, form: HTMLFormElement | null, element?: Element): void {
     this.sent = undefined;
     const { field, root } = this;
     const { activeElement: at, body } = document;
-    const button = at && at !== body ? at : this.pressed;
-    if (!root || !isButton(button) || button.form !== form) return;
-    const isOwn = field && contains(root, field.el) && (field.el as HTMLInputElement).form === form;
-    this.sent = { n, field: isOwn ? field : undefined, button };
+    const button = at && at !== body ? at : (this.pressed ?? element);
+    if (!root || !button || (form && (!isButton(button) || button.form !== form))) return;
+    const isOwn = form && field && contains(root, field.el) && (field.el as HTMLInputElement).form === form;
+    this.sent = { n, field: isOwn ? field : undefined, button: button as HTMLElement, isForm: !!form };
   }
 
-  /** An update changed the page. */
-  pageChanged(): void {
-    if (this.sent) this.sent.hasUpdate = true;
+  /** Whether the user did nothing else since the action with this number. */
+  isStill(n: number): boolean {
+    return this.sent?.n === n;
   }
 
-  /** The action with this number is over. Its form can still be locked. */
-  answered(n: number, result: string): void {
-    if (this.sent?.n !== n) return;
-    if (result === "lost" || !this.sent.hasUpdate) this.sent = undefined;
-    else {
-      this.sent.isAnswered = true;
-      this.backToField();
-    }
+  /** The action with this number was accepted, and its change comes later. */
+  comesLater(n: number): void {
+    if (this.isStill(n)) this.sent!.isLate = true;
+  }
+
+  /** The action with this number is over, and its change is in the page. Its form can still be locked. */
+  comes(n: number): void {
+    if (!this.isStill(n)) return;
+    this.sent!.isAnswered = true;
+    this.backToField();
+  }
+
+  /** The action with this number changes nothing. */
+  ends(n: number): void {
+    if (this.isStill(n)) this.sent = undefined;
+  }
+
+  /** Whether the user is in a text field or a select in `el`, or goes back to one when its form opens. */
+  isInFieldOf(el: Element): boolean {
+    const { sent, waits, root } = this;
+    const goesTo = sent?.isAnswered && sent.field && root ? sameElement(root, sent.field) : waits?.el;
+    const field = goesTo ?? document.activeElement;
+    return !!field && GOES_BACK.has(kindOf(field)) && contains(el, field);
   }
 
   /** A form is open again. */
@@ -145,7 +184,7 @@ export class FocusKeeper {
 
   /** The update brings a new element. */
   added(el: Element): void {
-    if (this.sent && !this.fresh) this.fresh = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
+    if (this.sent?.isForm && !this.fresh) this.fresh = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
   }
 
   /** The update takes elements away. */

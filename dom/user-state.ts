@@ -1,4 +1,4 @@
-import type { ActionEnd } from "../state/open-actions";
+import type { ActionEnd, ActionResult } from "../state/open-actions";
 import type { Origin } from "../state/origins";
 import type { FieldRule } from "../state/patch";
 import { sentValue } from "../state/sent-value";
@@ -69,6 +69,20 @@ export interface FieldHost {
   served(): Element | undefined;
 }
 
+/** An action that the user started. */
+interface ActionOfUser {
+  n: number;
+  /** The open <details> around the clicked element, for example a menu. */
+  menus: readonly Element[];
+}
+
+interface Save extends ActionOfUser {
+  data: Readonly<Record<string, unknown>>;
+  element?: Element;
+  /** An update changed the page since the action started. */
+  changed?: boolean;
+}
+
 /** The events of a field that send the value of the field itself. */
 const OWN_EVENTS = new Set(["input", "change", "search"]);
 
@@ -102,7 +116,9 @@ export class UserState implements FieldRule {
   private changing = false;
 
   /** The saves without an answer. A field gets its record later, if the user did not change it yet. */
-  private readonly saves = new Map<number, { data: Readonly<Record<string, unknown>>; element?: Element; link?: Element }>();
+  private readonly saves = new Map<number, Save>();
+  /** The last action of the user that the app accepted, if its change is not in the page yet. */
+  private late: ActionOfUser | undefined;
 
   /** The files that the user chose, by the last action that started before. */
   private readonly chosen = new WeakMap<Element, number>();
@@ -135,6 +151,7 @@ export class UserState implements FieldRule {
     this.kept.clear();
     this.records.clear();
     this.saves.clear();
+    this.late = undefined;
   }
 
   /** Before an update of what is in `root`. */
@@ -143,6 +160,7 @@ export class UserState implements FieldRule {
     this.changing = true;
     this.isFirst = this.isNew && cause.from === "connect";
     this.open.start();
+    if (this.late && !this.focus.isStill(this.late.n)) this.late = undefined;
     this.look();
     for (const k of this.records) if (CHOICES.has(k.kind)) k.choice = choiceOf(k);
     this.groups = [...this.records].filter((k) => k.group);
@@ -151,7 +169,6 @@ export class UserState implements FieldRule {
   /** The update is over. `cause` is missing if it failed, and then the next one decides. */
   end(cause?: Cause, changed = false): void {
     this.changing = false;
-    if (cause && changed) this.closeMenu(cause);
     this.open.end();
     this.restoreTicks?.();
     this.restoreTicks = undefined;
@@ -164,20 +181,39 @@ export class UserState implements FieldRule {
     for (const k of this.records) k.choice = undefined;
     if (!changed) return;
     this.isNear = true;
-    this.focus.pageChanged();
+    for (const save of this.saves.values()) save.changed = true;
+    const { late } = this;
+    this.late = undefined;
+    if (late) this.changeCame(late, true);
   }
 
-  /** The user chose something in a <details>, for example in a menu, and the action changed the page. */
-  private closeMenu({ from, ended }: Cause): void {
-    if (typeof from !== "object" || from.automatic || !ended?.some((e) => e.n === from.n && e.result === "accepted")) return;
-    const { element, link = element } = this.saves.get(from.n) ?? {};
-    if (link) this.open.closeAround(link);
+  /**
+   * An action of the user is over. Many apps store something and answer with the same page,
+   * and the change comes a moment later. So an accepted answer without a change decides
+   * nothing. The next update that changes the page does, if the user did nothing else since then.
+   */
+  private actionEnds(save: Save, result: ActionResult): void {
+    const isAccepted = result === "accepted";
+    if (save.changed && result !== "lost") this.changeCame(save, isAccepted);
+    else if (isAccepted && this.focus.isStill(save.n)) {
+      this.late = save;
+      this.focus.comesLater(save.n);
+    } else this.focus.ends(save.n);
+  }
+
+  /** The change of an action is in the page. The user goes on in the text field, and a menu closes after a choice. */
+  private changeCame({ n, menus }: ActionOfUser, isAccepted: boolean): void {
+    this.focus.comes(n);
+    if (!isAccepted) return;
+    this.open.start();
+    this.open.close(menus.filter((menu) => !this.focus.isInFieldOf(menu)));
+    this.open.end();
   }
 
   /** The user clicked on this link, and the last action asks for its page. */
   followed(link: Element): void {
     const save = this.saves.get(this.host.newest());
-    if (save) save.link = link;
+    if (save) save.menus = this.open.around(link);
   }
 
   /** A failed update can have written a value already. The next one decides, so it must not look like the text of a script. */
@@ -333,9 +369,10 @@ export class UserState implements FieldRule {
   /** `data` is what the message has. `form`: the message has all fields of it. */
   saveStarts(action: rule.Action, data: Readonly<Record<string, unknown>>, origin?: Partial<Origin>): void {
     const { element, event } = origin ?? {};
-    this.saves.set(action.n, { data, element });
+    const menus = element && !action.automatic ? this.open.around(element) : [];
+    this.saves.set(action.n, { n: action.n, data, element, menus });
     const form = element instanceof HTMLFormElement ? element : event === "click" && (element as HTMLButtonElement).type === "submit" ? (element as HTMLButtonElement).form : null;
-    if (form && !action.automatic) this.focus.sends(form, action.n);
+    if (!action.automatic && (form || menus.length)) this.focus.sends(action.n, form, element);
     const clicked = event === "click" && element ? this.clicked(element) : undefined;
     this.look(clicked);
     if (clicked) this.carryOut(clicked, rule.saveStarts(clicked.field, action, shownValue(clicked), true));
@@ -371,9 +408,10 @@ export class UserState implements FieldRule {
   }
 
   saveEnds(end: ActionEnd): void {
+    const save = this.saves.get(end.n);
     this.saves.delete(end.n);
     for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end, k.el === this.current));
-    this.focus.answered(end.n, end.result);
+    if (save && !end.automatic) this.actionEnds(save, end.result);
   }
 
   /** The server does not have the text of the field, and nobody else changed it there. */

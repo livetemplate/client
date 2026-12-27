@@ -54,16 +54,21 @@ export class OpenState {
     write();
   }
 
-  /**
-   * Closes each <details> around this element that the user opened, and that is closed in the
-   * template. Not if the element is in its <summary>, which stays in the page.
-   */
-  closeAround(element: Element): void {
+  /** Each open <details> around this element. Not if the element is in its <summary>, which stays in the page. */
+  around(element: Element): HTMLDetailsElement[] {
+    const found: HTMLDetailsElement[] = [];
     for (let el = parentElementOf(element), inside = element; el; inside = el, el = parentElementOf(el)) {
-      if (!(el instanceof HTMLDetailsElement) || inside.localName === "summary") continue;
+      if (el instanceof HTMLDetailsElement && inside.localName !== "summary" && hasAttribute(el, "open")) found.push(el);
+    }
+    return found;
+  }
+
+  /** Closes those that the user opened, and that are closed in the template. */
+  close(menus: readonly Element[]): void {
+    for (const el of menus) {
       if (this.server.get(el) !== false || hasAttribute(el, "lvt-ignore-attrs")) continue;
       this.server.delete(el);
-      close(el);
+      close(el as HTMLDetailsElement);
     }
   }
 

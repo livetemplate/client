@@ -154,6 +154,7 @@ describe("a <details> menu, after an action that started inside it", () => {
     client.user.start(wrapper, cause);
     find("p").textContent = "b";
     client.user.end(cause, true);
+    for (const end of (cause as any).ended ?? []) client.user.saveEnds({ ...end, automatic: (cause as any).from.automatic });
     return Array.from(wrapper.querySelectorAll("details"), (el) => el.open);
   };
   const reply = (result: string, automatic = false) => ({ from: { n: 1, automatic }, ended: [{ n: 1, result }] });
@@ -177,7 +178,83 @@ describe("a <details> menu, after an action that started inside it", () => {
     client.user.start(wrapper, reply("accepted"));
     find("p").textContent = "b";
     client.user.end(reply("accepted"), true);
+    client.user.saveEnds({ n: 1, result: "accepted" });
     expect(find<HTMLDetailsElement>("details").open).toBe(false);
+  });
+
+  /** An app such as lvtpb stores the choice, answers with the same page, and pushes the change. */
+  describe("if the change comes after the answer", () => {
+    const FORM = `<form><input name="title"><button>Add</button></form>`;
+    const answer = (result = "accepted", inside = "<button>a</button>") => {
+      client.updateDOM(wrapper, { s: [`<details><summary>Menu</summary>${inside}</details><i tabindex="0"></i><p>`, "</p>"], 0: "a" });
+      find("details").setAttribute("open", "");
+      find("input,button").focus();
+      find("button").focus();
+      const form = find("form");
+      client.user.saveStarts({ n: 1, automatic: false }, {}, { element: form ?? find("button"), event: form ? "submit" : "click" });
+      client.updateDOM(wrapper, {});
+      client.user.saveEnds({ n: 1, result });
+      return find<HTMLDetailsElement>("details");
+    };
+    const push = (text = "b") => client.updateDOM(wrapper, { 0: text });
+    const key = (name: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+
+    it("closes with it, one time", () => {
+      const menu = answer();
+      expect(menu.open).toBe(true);
+      push();
+      expect(menu.open).toBe(false);
+      menu.setAttribute("open", "");
+      push("c");
+      expect(menu.open).toBe(true);
+    });
+
+    it("closes also if the change takes the clicked button away", () => {
+      const menu = answer("accepted", "<button>a</button>");
+      find("button").remove();
+      push();
+      expect(menu.open).toBe(false);
+    });
+
+    it.each<[string, () => void]>([
+      ["pressed something", () => find("i").dispatchEvent(new Event("pointerdown", { bubbles: true }))],
+      ["moved the focus", () => find("i").focus()],
+      ["pressed a key", () => key("ArrowDown")],
+    ])("stays open if the user %s since then", (_, act) => {
+      const menu = answer();
+      act();
+      push();
+      expect(menu.open).toBe(true);
+    });
+
+    it("stays open if the action was refused", () => {
+      const menu = answer("refused");
+      push();
+      expect(menu.open).toBe(true);
+    });
+
+    it("stays open if the user goes on in a field in it", () => {
+      const menu = answer("accepted", FORM);
+      push();
+      expect([menu.open, document.activeElement]).toEqual([true, find("input")]);
+    });
+  });
+
+  it("stays open around a field that has the focus, and around one that gets it when its form opens", () => {
+    const send = (isLocked: boolean) => {
+      client.updateDOM(wrapper, { s: [`<details><form><input name="title"><button>Add</button></form></details><p>`, "</p>"], 0: "a" });
+      find("details").setAttribute("open", "");
+      find("input").focus();
+      if (isLocked) find("button").focus();
+      client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("form"), event: "submit" });
+      find<HTMLInputElement>("input").disabled = isLocked;
+      client.updateDOM(wrapper, { 0: "b" });
+      find<HTMLInputElement>("input").disabled = isLocked;
+      client.user.saveEnds({ n: 1, result: "accepted" });
+      return find<HTMLDetailsElement>("details").open;
+    };
+    expect(send(false)).toBe(true);
+    expect(send(true)).toBe(true);
   });
   it("stays open after an error", () => expect(choose("button", reply("refused"))).toEqual([true, true]));
   it("stays open after an automatic save", () => expect(choose("button", reply("accepted", true))).toEqual([true, true]));

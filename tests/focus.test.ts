@@ -400,6 +400,57 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=q]"));
   });
 
+  /** An app such as lvtpb stores the text, answers with the same page, and pushes the change. */
+  describe("if the change comes after the answer", () => {
+    const sendsOne = (result = "accepted") => {
+      click(1);
+      client.user.saveEnds({ n: 1, result });
+      client.user.focus.unlocked();
+      expect(document.activeElement).toBe(send());
+    };
+    const key = (name: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+
+    it("goes back with the change, one time", () => {
+      sendsOne();
+      page("the new row");
+      expect(document.activeElement).toBe(find("[name=q]"));
+      send().focus();
+      page("a push");
+      expect(document.activeElement).toBe(send());
+    });
+
+    it("goes to the new element with autofocus", () => {
+      sendsOne();
+      show(`<form name="chat"><input name="code" data-key="2" autofocus><button name="send">Send</button></form>`);
+      expect(document.activeElement).toBe(find("[name=code]"));
+    });
+
+    it("goes back at once if the user goes on typing", () => {
+      sendsOne();
+      key("Shift");
+      expect(document.activeElement).toBe(send());
+      key("T");
+      expect(document.activeElement).toBe(find("[name=q]"));
+    });
+
+    it("stays on the button if the app refused the action", () => {
+      sendsOne("refused");
+      page("a push");
+      expect(document.activeElement).toBe(send());
+    });
+
+    it.each<[string, () => void, () => Element | null]>([
+      ["went to a link", () => find("a").focus(), () => find("a")],
+      ["clicked on the page", () => { send().blur(); document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); }, () => document.body],
+      ["scrolls with a key", () => key("PageDown"), () => send()],
+    ])("stays where it is if the user %s since then", (_, act, where) => {
+      sendsOne();
+      act();
+      page("a push");
+      expect(document.activeElement).toBe(where());
+    });
+  });
+
   describe("goes to the element with autofocus of the next step", () => {
     const LAST = `<button name="send">Send</button></form>`;
     /** The form is locked until the answer is in the page. */
