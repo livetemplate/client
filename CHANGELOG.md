@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A user who lost a right during a break sees "Forbidden".** If core refuses a topic at a new connection, the page stayed as it was, and nobody saw a reason. Now the client loads it one time, if an earlier connection of the page had no refusal. Text that the user typed, but did not send, is gone. `lvt:error` still comes first. A page with `updateDocumentTitle: false` does not load again. It needs the core release that answers with the status 403.
 - **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 if an action calls `ctx.EndSession()`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
   - It never sends a form again, and it does not stop a page load that already runs.
   - An app inside a page that it does not own, with `updateDocumentTitle: false`, connects again and does not load that page.

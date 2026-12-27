@@ -25,6 +25,7 @@ export const PAGE_ATTRIBUTE = "data-lvt-page";
  */
 export class PageToken {
   private text = "";
+  private wasRefused = false; // at the first connection
 
   /** The client connects to a page that is in the document. It keeps the id of the same page. */
   connectTo(name: string | null): void {
@@ -34,11 +35,25 @@ export class PageToken {
   /** Also for the same address: it is a new page, so its id is not known yet. */
   newPage(name: string | null): void {
     this.text = name ?? "";
+    this.wasRefused = false;
   }
 
   /** Core gave the page an id. */
   opened(token: string): void {
     this.text = token;
+  }
+
+  private get isOpened(): boolean {
+    return this.text.includes(".");
+  }
+
+  /**
+   * Core refused a topic at a new connection of this page. It returns true if the page had a
+   * connection without a refusal before.
+   */
+  refused(): boolean {
+    this.wasRefused ||= !this.isOpened;
+    return !this.wasRefused;
   }
 
   /** The other parameters stay as they are. URLSearchParams would write some in a new form. */
@@ -54,7 +69,7 @@ export class PageToken {
    * with an older client. After core gave the page an id, it knows the first one.
    */
   addressesOf(address: string): string[] {
-    return this.text && !this.text.includes(".") ? [this.addTo(address), address] : [this.addTo(address)];
+    return this.text && !this.isOpened ? [this.addTo(address), address] : [this.addTo(address)];
   }
 
   /**

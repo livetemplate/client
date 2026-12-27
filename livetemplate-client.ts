@@ -892,6 +892,7 @@ export class LiveTemplateClient {
   private actOnError({ code, topic, message, answers }: ErrorMessage, from: Origin): void {
     const errors = message ? { _general: message } : {};
     this.wrapperElement?.dispatchEvent(new CustomEvent("lvt:error", { detail: { code, topic, message, answers, errors } }));
+    if (code === "topic_forbidden") this.topicRefused();
     // Often it is about a later result, and the action ended before.
     if (!from.overSocket || answers === undefined || !this.actions.waits(answers)) return;
     const { action, submission = 0 } = this.actions.get(answers)!;
@@ -1430,10 +1431,23 @@ export class LiveTemplateClient {
       if (page !== this.page) return; // a link brought a different page, or the app disconnected
       // An app inside a page that it does not own cannot load that page again. And a form that
       // the browser sends itself is on its way to its answer: a new load would stop it.
-      const leaves = Date.now() - this.leftAt < LiveTemplateClient.LEAVE_MS;
-      if (this.options.updateDocumentTitle !== false && !leaves) this.loadAgain();
+      if (this.ownsPage && !this.isLeaving) this.loadAgain();
       else if (this.webSocketManager.getReadyState() !== 1) void this.performVisibilityReconnect();
     }, LiveTemplateClient.SESSION_ENDED_MS);
+  }
+
+  /**
+   * Core sends this only for a new connection, before its first tree. If the page had a
+   * connection before, the user lost a right during the break, and a page load says so. A page
+   * whose first connection had the same refusal stays: its GET does not ask for the topic, so
+   * each break would load it again.
+   */
+  private topicRefused(): void {
+    if (this.pageToken.refused() && this.ownsPage && !this.isLeaving) this.loadAgain();
+  }
+
+  private get isLeaving(): boolean {
+    return Date.now() - this.leftAt < LiveTemplateClient.LEAVE_MS;
   }
 
   /**
