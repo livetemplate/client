@@ -255,3 +255,17 @@ describe("a list in a row, after a script changed it", () => {
     isRight();
   });
 });
+
+it("a new row comes after the row that goes, so Tab leads to it from a removed row with the focus", () => {
+  const tree = (...ids: string[]) => ({ s: ["<ul>", "</ul>"], 0: list(ids) });
+  send(tree("a", "b", "c"));
+  const observer = new MutationObserver(() => {});
+  observer.observe($("ul"), { childList: true });
+  send(tree("a", "x", "c"));
+  send(tree("d", "e"));
+  const keyOf = (el: Node | null) => (el as HTMLElement | null)?.dataset.key ?? "none";
+  const seen = observer.takeRecords().map(({ addedNodes: [added], removedNodes: [gone], previousSibling: before, nextSibling: after }) =>
+    added ? `${keyOf(before)} ${keyOf(added)} ${keyOf(after)}` : `${keyOf(gone)} goes`);
+  expect(seen).toEqual(["b x c", "b goes", "c d none", "d e none", "a goes", "x goes", "c goes"]);
+  isRight();
+});

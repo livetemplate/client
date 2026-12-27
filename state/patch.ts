@@ -208,7 +208,7 @@ class Change {
       return { place, els: place.run ?? [el!], isNew, stays: !isNew };
     });
     if (!isInOrder) this.decideMoves(live, segments);
-    this.place(live, segments);
+    this.place(live, segments, gone);
 
     let previous: Element | null = null;
     /** What comes before an element that is not here any more comes before the next one. */
@@ -246,8 +246,12 @@ class Change {
     }
   }
 
-  /** Those that come are at their place after it, and those that go are still there. */
-  private place(live: Element, segments: Segment[]): void {
+  /**
+   * Those that come are at their place after it, and those that go are still there. An element
+   * comes after those that go. If one of them has the focus, Tab then goes to the new element.
+   */
+  private place(live: Element, segments: Segment[], leaving: Element[]): void {
+    const gone = new Set<Node>(leaving);
     const before = this.moves;
     for (const { els, stays } of segments) if (!stays) this.moves += els.length;
     if (this.moves > MANY && before <= MANY) this.hooks.many();
@@ -259,7 +263,7 @@ class Change {
       }
       let previous = lastBefore(live, segments, s);
       for (const el of els) {
-        const next = previous ? nextOf(previous) : firstOf(live);
+        const next = afterGone(previous ? nextOf(previous) : firstOf(live), gone);
         if (isNew) this.insert(live, el, next);
         else if (el !== next && !contains(el, live)) this.move(live, el, next);
         this.placed.add(el);
@@ -421,6 +425,14 @@ function lastBefore(live: Element, segments: Segment[], s: number): Element | nu
     }
   }
   return null;
+}
+
+/** The place after the elements that go, or `next` if none of them is there. */
+function afterGone(next: Node | null, gone: Set<Node>): Node | null {
+  if (!gone.size) return next;
+  let place = next;
+  for (let n = next; n && (gone.has(n) || !isElement(n)); n = nextOf(n)) if (gone.has(n)) place = nextOf(n);
+  return place;
 }
 
 function findHeavy(el: Element): Element[] {
