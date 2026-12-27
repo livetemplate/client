@@ -881,7 +881,7 @@ describe("the names of ctx.ResetField in a message that waits for the full page"
 
   it("come after it, in the sequence of the messages, also from a push", () => {
     const used: Reply[] = [];
-    const repair = new Repair({ ask: () => {}, use: (r) => used.push(...r), gaveUp: () => {} });
+    const repair = new Repair({ ask: () => {}, use: (r) => used.push(...r), showRest: () => {}, gaveUp: () => {} });
     const [saved, push] = [reply({ answers: 1, reset: ["a"] }), reply({ reset: ["b"] })];
     expect(repair.took(false, saved)).toEqual([]);
     expect(repair.takes(page({}), push)).toBe(false);
@@ -891,7 +891,7 @@ describe("the names of ctx.ResetField in a message that waits for the full page"
 
   it("count now if the socket closes", () => {
     const used: Reply[] = [];
-    const repair = new Repair({ ask: () => {}, use: (r) => used.push(...r), gaveUp: () => {} });
+    const repair = new Repair({ ask: () => {}, use: (r) => used.push(...r), showRest: () => {}, gaveUp: () => {} });
     const [push, overHTTP] = [reply({ reset: ["b"] }), reply({ message: page({}) })];
     repair.took(false, push);
     repair.takes(page({}), overHTTP);

@@ -222,6 +222,22 @@ describe.each(["WebSocket", "HTTP"])("an update that fails, over %s", (transport
         expect([asked, text(), events]).toEqual([2, "two", all]);
       });
 
+      // Core v0.39.12 compares its answer with a different page than the one of the socket.
+      it("shows its texts after a second, when the socket is dead", async () => {
+        jest.useFakeTimers();
+        const bad = { success: false, errors: { title: "bad" }, action: "save" };
+        void answerFile({ tree: { 0: [["u", "unknown", { 1: "x" }]], 1: "bad title" }, meta: bad });
+        await jest.advanceTimersByTimeAsync(900);
+        expect([asked, text(), events]).toEqual([1, "one", []]);
+        await jest.advanceTimersByTimeAsync(200);
+        expect([text(), events]).toEqual(["bad title", ["lvt:done save", "lvt:error save", "lvt:updated save"]]);
+        expect(form().hasAttribute("aria-busy")).toBe(false);
+        jest.useRealTimers();
+        // The full page comes after all. It does not have the text of the answer.
+        await gets(fullAnswer(full("one", row("a"))));
+        expect([text(), rows(), events.slice(3)]).toEqual(["bad title", "a", ["lvt:updated"]]);
+      });
+
       it("opens after a new connection", async () => {
         once();
         await answerFile({ tree: { 1: "file saved" }, meta: saved });

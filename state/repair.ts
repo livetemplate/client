@@ -5,6 +5,9 @@ import type { PageMessage } from "./decode";
 /** The action that asks core for the full page. Core answers it, and no form waits for it. */
 export const FULL_PAGE = "__full__";
 
+/** How long an answer over HTTP waits for the full page of the socket. */
+const FULL_PAGE_MS = 1000;
+
 /** What a message says beside the page. */
 export interface Reply {
   meta?: ResponseMetadata;
@@ -38,6 +41,7 @@ export class Repair {
   private state: "right" | "asked" | "gaveUp" | "old" = "right";
   private replies: Reply[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private rest: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly client: {
@@ -45,6 +49,8 @@ export class Repair {
       ask(newer?: boolean): void;
       /** Ends the actions of these replies. The page does not show what they changed. */
       use(replies: Reply[]): void;
+      /** Shows what it can of an answer over HTTP, and ends its action. */
+      showRest(reply: Reply): void;
       /** The page stays wrong. */
       gaveUp(): void;
     }
@@ -64,11 +70,11 @@ export class Repair {
     if (this.state === "gaveUp") {
       this.client.use([reply]);
     } else if (reply.late) {
-      this.replies.push(...before.filter((r) => !this.replies.includes(r)), reply);
+      this.wait([...this.replies, ...before.filter((r) => !this.replies.includes(r)), reply]);
       if (this.state === "asked") this.client.ask(true);
       else this.start();
     } else if (meta?.action !== FULL_PAGE) {
-      this.replies.push(reply);
+      this.wait([...this.replies, reply]);
       if (this.state === "old") this.start();
     } else if (meta.errors?._rate_limit) {
       this.timer = setTimeout(() => this.client.ask(), 1000);
@@ -88,11 +94,20 @@ export class Repair {
     if (this.state === "gaveUp") {
       this.client.use(replies);
     } else {
-      this.replies = replies;
+      this.wait(replies);
       if (this.state === "asked") this.failed();
       else this.start();
     }
     return [];
+  }
+
+  /** These replies wait for the full page. Those over HTTP do not wait long, because the socket can be dead. */
+  private wait(replies: Reply[]): void {
+    this.replies = replies;
+    this.rest ??= setTimeout(() => {
+      this.rest = undefined;
+      for (const reply of this.replies) if (reply.message && !reply.used && !reply.late) this.client.showRest(reply);
+    }, FULL_PAGE_MS);
   }
 
   /** The full page does not come. */
@@ -133,6 +148,8 @@ export class Repair {
 
   reset(): void {
     clearTimeout(this.timer);
+    clearTimeout(this.rest);
+    this.rest = undefined;
     this.state = "right";
     this.replies = [];
   }
@@ -159,6 +176,18 @@ export function errorParts(tree: TreeNode, shown: TreeNode, errors: string[]): T
     if (part !== undefined) (parts ??= {})[slot] = part;
   }
   return parts;
+}
+
+/** The parts of an update that need no list of the page in `shown`. */
+export function withoutLists(tree: TreeNode, shown: TreeNode | undefined): TreeNode {
+  if (tree.s) return tree;
+  const rest: TreeNode = {};
+  for (const [slot, value] of Object.entries(tree)) {
+    const old = shown?.[slot] as TreeNode | undefined;
+    if (value === null || typeof value !== "object" || (value as TreeNode).s) rest[slot] = value;
+    else if (!Array.isArray(value) && !("d" in value) && old?.s) rest[slot] = withoutLists(value as TreeNode, old);
+  }
+  return rest;
 }
 
 function errorPart(value: any, shown: any, errors: string[]): any {

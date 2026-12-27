@@ -54,7 +54,7 @@ import { ChangeAutoWirer, OWN_FORM } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
 import { InOrder } from "./state/in-order";
 import { asPage, type PlacedMessage, SocketSequence } from "./state/socket-sequence";
-import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
+import { errorParts, FULL_PAGE, Repair, type Reply, withoutLists } from "./state/repair";
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
@@ -343,6 +343,7 @@ export class LiveTemplateClient {
       this.useReplies(replies);
       for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
+    showRest: (reply) => this.showRest(reply),
     gaveUp: () => {
       this.logger.error("The page does not show the state of the server.");
       this.wrapperElement?.dispatchEvent(
@@ -961,6 +962,23 @@ export class LiveTemplateClient {
       const { tree, title, tags } = message!.update;
       this.actOnPage(used ? { ...message!, update: { tree, title, tags } } : message!, { again: true });
     }
+  }
+
+  /**
+   * The page cannot take an answer over HTTP, and the socket does not bring the full page. An
+   * older core compares the answer with a different page than the one of the socket, so a
+   * list can lack a row. The form ends now, with the texts of the answer. They go on the
+   * full page too, if it still comes.
+   */
+  private showRest(reply: Reply): void {
+    if (this.useHTTP || !this.wrapperElement) return;
+    const message = reply.message!;
+    const tree = withoutLists(message.update.tree, this.getTreeState());
+    const rules = this.updateDOM(this.wrapperElement, tree);
+    this.useReplies([reply]);
+    if (reply.meta) this.dispatchUpdated(reply.meta, rules);
+    reply.used = true;
+    reply.message = { ...message, update: { ...message.update, tree } };
   }
 
   /** Keeps an answer over HTTP that the page shows, while a late one can come. */
