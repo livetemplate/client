@@ -3,6 +3,9 @@ import { decode, type Message } from "../state/decode";
 import type { Logger } from "../utils/logger";
 import { type PageToken, withoutToken } from "./page-token";
 
+/** The close code of core after `ctx.EndSession()`: a different tab signed out. */
+export const SESSION_ENDED = 4001;
+
 export interface WebSocketTransportOptions {
   /** A function runs again for each connection, because the address can change. */
   url: string | (() => string);
@@ -49,7 +52,7 @@ export class WebSocketTransport {
 
     socket.onclose = (event: CloseEvent) => {
       this.options.onClose?.(event);
-      if (!this.manuallyClosed && this.options.autoReconnect) {
+      if (!this.manuallyClosed && this.options.autoReconnect && event.code !== SESSION_ENDED) {
         this.scheduleReconnect();
       }
     };
@@ -133,6 +136,8 @@ export interface WebSocketManagerConfig {
   pageToken?: PageToken;
   onConnected: () => void;
   onDisconnected: () => void;
+  /** After onDisconnected. The transport does not connect again itself. */
+  onSessionEnded?: () => void;
   onMessage: (text: string) => void;
   onReconnectAttempt?: (attempt: number, delay: number) => void;
   onReconnectFailed?: () => void;
@@ -238,7 +243,7 @@ export class WebSocketManager {
           this.config.logger.error("Failed to handle a WebSocket message:", error);
         }
       },
-      onClose: () => {
+      onClose: (event) => {
         // Branch on whether we'd actually connected:
         //   - Success path (onOpen fired): notify client of disconnection
         //     via onDisconnected(). Do NOT call settleOpen — it's already
@@ -249,6 +254,7 @@ export class WebSocketManager {
         //     because we were never "connected" from the client's POV.
         if (hasConnected) {
           this.config.onDisconnected();
+          if (event.code === SESSION_ENDED) this.config.onSessionEnded?.();
         } else {
           settleOpen(new Error("WebSocket closed before it opened"));
         }

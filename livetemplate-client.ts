@@ -370,6 +370,8 @@ export class LiveTemplateClient {
   private pageshowHandler: ((e: PageTransitionEvent) => void) | null = null;
   private visibilityReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private onlineHandler: (() => void) | null = null;
+  private beforeUnloadHandler: (() => void) | null = null;
+  private leftAt = -Infinity; // when the browser last began to go to a different page
 
   // Lost-WebSocket recovery (#160): a RE-connect that failed because the
   // network was down. Actions keep going over HTTP (useHTTP stays true), but the
@@ -397,6 +399,9 @@ export class LiveTemplateClient {
   // the interval. The retry cadence is one interval (bounded by `reconnecting`),
   // so this is a gentle self-heal, not the tight loop `autoReconnect` guards.
   private static readonly DEFAULT_HEARTBEAT_MS = 20000;
+  private static readonly SESSION_ENDED_MS = 1000;
+  // How long an answer to a form or a link can take. After it, the page probably stays.
+  private static readonly LEAVE_MS = 30_000;
   private heartbeatMs: number = LiveTemplateClient.DEFAULT_HEARTBEAT_MS;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pongDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -614,6 +619,7 @@ export class LiveTemplateClient {
           if (this.repair.waits) this.askForFullPage();
         });
       },
+      onSessionEnded: () => this.sessionEnded(),
       onMessage: (text) => this.receive(text),
       onReconnectAttempt: () => {
         this.logger.info("Attempting to reconnect...");
@@ -1250,6 +1256,11 @@ export class LiveTemplateClient {
       if (this.wsLost) this.scheduleVisibilityReconnect();
     };
 
+    this.beforeUnloadHandler = () => {
+      this.leftAt = Date.now();
+    };
+
+    window.addEventListener("beforeunload", this.beforeUnloadHandler);
     document.addEventListener("visibilitychange", this.visibilityHandler);
     window.addEventListener("pageshow", this.pageshowHandler);
     window.addEventListener("online", this.onlineHandler);
@@ -1269,11 +1280,40 @@ export class LiveTemplateClient {
       window.removeEventListener("pageshow", this.pageshowHandler);
       this.pageshowHandler = null;
     }
+    if (this.beforeUnloadHandler) {
+      window.removeEventListener("beforeunload", this.beforeUnloadHandler);
+      this.beforeUnloadHandler = null;
+    }
     if (this.onlineHandler) {
       window.removeEventListener("online", this.onlineHandler);
       this.onlineHandler = null;
     }
     this.visibilityHandlerAttached = false;
+  }
+
+  /**
+   * A different tab ended the session, so this page can show data of a user who signed out.
+   * It waits one second, because that tab must first get the answer with the new cookie.
+   */
+  private sessionEnded(): void {
+    const { page } = this;
+    setTimeout(() => {
+      if (page !== this.page) return; // a link brought a different page, or the app disconnected
+      // An app inside a page that it does not own cannot load that page again. And a form that
+      // the browser sends itself is on its way to its answer: a new load would stop it.
+      const leaves = Date.now() - this.leftAt < LiveTemplateClient.LEAVE_MS;
+      if (this.options.updateDocumentTitle !== false && !leaves) this.loadAgain();
+      else if (this.webSocketManager.getReadyState() !== 1) void this.performVisibilityReconnect();
+    }, LiveTemplateClient.SESSION_ENDED_MS);
+  }
+
+  /**
+   * Loads the page with GET. location.reload() would send a form again if the page is its
+   * answer, and Firefox would put the typed text back. Without the hash, because the browser
+   * else only scrolls.
+   */
+  private loadAgain(): void {
+    window.location.replace(window.location.href.split("#")[0]);
   }
 
   private scheduleVisibilityReconnect(): void {

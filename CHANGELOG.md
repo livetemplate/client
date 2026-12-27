@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 if an action calls `ctx.EndSession()`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
+  - It never sends a form again, and it does not stop a page load that already runs.
+  - An app inside a page that it does not own, with `updateDocumentTitle: false`, connects again and does not load that page.
+  - Older clients connect again after up to 20 seconds, or at the next click. Then a field with the cursor can keep its text.
+  - `lvt:disconnected` and `onDisconnect` come as after each other close. All other close codes work as before, also 4000 of `LiveHandler.Close`.
+
 ### Fixed
 
 - **A form with a file uses the data of its open page.** The client sends such a form over HTTP, also if the page has a WebSocket. It now also sends the name of the page and the number of the action. So core runs the action on this page and sends the update over the WebSocket. Before, the action ran on a new page, and the next click could write old values over its change. It needs the core release that knows `X-Lvt-Page`. With an older core, all works as before.
