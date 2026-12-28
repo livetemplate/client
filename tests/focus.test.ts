@@ -566,10 +566,17 @@ describe("the focus after the user sent a form with a click", () => {
 
   describe("a new element with autofocus that draws its field later", () => {
     let tries = 0;
+    /** Where the element is in the window. */
+    let top = 0;
+    /** How long the element takes to draw. */
+    let slow = 0;
     beforeAll(() => {
       customElements.define("x-later", class extends HTMLElement {
         connectedCallback() {
-          setTimeout(() => this.append(document.createElement("input")));
+          setTimeout(() => this.append(document.createElement("input")), slow);
+        }
+        getBoundingClientRect() {
+          return { top } as DOMRect;
         }
         focus() {
           tries++;
@@ -582,6 +589,7 @@ describe("the focus after the user sent a form with a click", () => {
     const later = () => new Promise((done) => setTimeout(done, 5));
     const open = () => {
       tries = 0;
+      top = slow = 0;
       click(1, find<HTMLButtonElement>("#out"));
       show(`<button id="out" type="button">Out</button><button id="two" type="button">Two</button><x-later tabindex="0" autofocus></x-later>`);
     };
@@ -594,15 +602,43 @@ describe("the focus after the user sent a form with a click", () => {
       expect(tries).toBe(2);
     });
 
+    it("has no goal any more after one more try", async () => {
+      tries = 0;
+      click(1, find<HTMLButtonElement>("#out"));
+      slow = 20;
+      const page = `<button id="out" type="button">Out</button><x-later tabindex="0" autofocus></x-later>`;
+      show(page);
+      await later();
+      expect(tries).toBe(2);
+      await new Promise((done) => setTimeout(done, 30));
+      show(`${page}<p>news</p>`);
+      expect(document.activeElement).toBe(find("#out"));
+      expect(tries).toBe(2);
+    });
+
     it.each([
-      ["pressed something else", () => press(find("#two"))],
-      ["typed", () => find("#out").dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }))],
-    ])("does not get it if the user %s", async (_, act) => {
+      ["the page scrolled", () => (top = -100)],
+      ["the user pressed something else", () => press(find("#two"))],
+      ["the user typed", () => find("#out").dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }))],
+    ])("does not get it if %s", async (_, act) => {
       open();
       act();
       await later();
       expect(tries).toBe(1);
     });
+  });
+
+  it.each([
+    ["an iframe", "<iframe></iframe>", "iframe"],
+    ["an element that a script focused", `<p id="note" tabindex="-1">Saved</p>`, "#note"],
+  ])("stays on %s if an element with autofocus comes", (_, html, selector) => {
+    click(1, find<HTMLButtonElement>("#out"));
+    const page = `<button id="out" type="button">Out</button>${html}`;
+    show(page);
+    find(selector).focus();
+    client.user.focus.sends(null, [find("#out")], () => []);
+    show(`${page}<input name="title" autofocus>`);
+    expect(document.activeElement).toBe(find(selector));
   });
 
   it("goes to a new element with autofocus after a button that sends no form", () => {

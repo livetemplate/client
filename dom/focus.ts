@@ -67,8 +67,6 @@ export class FocusKeeper {
   private sent: Sent | undefined;
   /** How often the user pressed or typed. */
   private acts = 0;
-  /** The elements whose focus() had an error. Each one gets one more try. */
-  private readonly failed = new WeakSet<Element>();
   /** The text field that had the focus before the element that has it now, if this is no field. */
   private cameFrom: Focused | undefined;
 
@@ -149,23 +147,28 @@ export class FocusKeeper {
     const at = document.activeElement;
     if (!sent?.isDue) return;
     if (at && isField(at) && canHaveFocus(at)) return void (sent.field = undefined);
+    // An iframe, or an element that a script focused, keeps the focus.
     const goal = this.goal();
     if (!goal || !canHaveFocus(goal.el)) return;
-    if (!giveFocus(goal.el)) this.tryLater(goal.el, sent);
-    if (goal.el !== document.activeElement) return;
+    // An iframe keeps the focus. A new element takes it from no element that a script focused.
+    if (at && at !== document.body && (nameOf(at) === "IFRAME" || (goal.el === sent.next && !(this.last && contains(at, this.last))))) return;
+    giveFocus(goal.el);
+    if (goal.el !== document.activeElement) return this.tryLater(goal.el, sent);
     this.sent = { menus: [] }; // the next step can come with a later update
     if (goal.marked) mark(goal.el as HTMLInputElement, goal.marked);
   }
 
-  /** After the element drew, if the user did nothing else. Lit says with `updateComplete` when it did. */
+  /** One more try after the element drew, which Lit says with `updateComplete`. Then the goal ends. */
   private tryLater(el: HTMLElement, sent: Sent): void {
-    if (this.failed.has(el)) return;
-    this.failed.add(el);
     const { acts } = this;
     const at = document.activeElement;
+    const { top } = el.getBoundingClientRect();
     const again = (): void =>
       void setTimeout(() => {
-        if (this.sent === sent && this.acts === acts && document.activeElement === at) this.goOn();
+        if (this.sent !== sent) return;
+        // Not if the user did something or the page scrolled since.
+        if (this.acts === acts && document.activeElement === at && el.getBoundingClientRect().top === top) this.goOn();
+        this.sent = { menus: [] };
       });
     Promise.resolve((el as { updateComplete?: unknown }).updateComplete).then(again, again);
   }
@@ -234,16 +237,12 @@ export class FocusKeeper {
   }
 }
 
-/**
- * The focus() of a custom element can have an error, for example if the element did not draw
- * its field yet. Gives false then, and the focus stays where it is.
- */
-function giveFocus(el: HTMLElement, options?: FocusOptions): boolean {
+/** The focus() of a custom element can have an error, for example if it did not draw its field yet. */
+function giveFocus(el: HTMLElement, options?: FocusOptions): void {
   try {
     el.focus(options);
-    return true;
   } catch {
-    return false;
+    // The focus stays where it is.
   }
 }
 
