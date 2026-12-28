@@ -544,6 +544,26 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=title]"));
   });
 
+  it("goes back also if a script clicks such a button after it, for example for a shortcut", () => {
+    click(1);
+    client.user.saveStarts({ n: 2, automatic: false }, {}, { element: find("#out"), event: "click" });
+    page("the change");
+    expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  it("the page gets the update also if the new element with autofocus cannot take the focus yet", () => {
+    if (!customElements.get("x-late")) {
+      customElements.define("x-late", class extends HTMLElement {
+        focus() {
+          throw new Error("no field yet");
+        }
+      });
+    }
+    click(1, find<HTMLButtonElement>("#out"));
+    show(`<button id="out" type="button">Out</button><x-late autofocus></x-late>`);
+    expect(document.activeElement).toBe(find("#out"));
+  });
+
   it("goes to a new element with autofocus after a button that sends no form", () => {
     click(1, find<HTMLButtonElement>("#out"));
     show(`<button id="out" type="button">Out</button><input name="title" autofocus>`);

@@ -107,7 +107,7 @@ export class FocusKeeper {
     const { field, last, root } = this;
     if (!root || last === null) return; // the change of the field that the user leaves sends it
     this.sent = { ...this.sent, menus: (last ? [last, ...els] : els).flatMap(around) };
-    if (!form && els.length) this.sent.field = undefined;
+    if (!form && last && els.some((el) => contains(el, last))) this.sent.field = undefined;
     const el = form && field && (sameElement(root, { el: field }) as HTMLInputElement | undefined);
     if (el?.form === form) Object.assign(this.sent, { field: stateOf(el) });
   }
@@ -145,7 +145,7 @@ export class FocusKeeper {
     if (at && isField(at) && canHaveFocus(at)) return void (sent.field = undefined);
     const goal = this.goal();
     if (!goal || !canHaveFocus(goal.el)) return;
-    goal.el.focus();
+    giveFocus(goal.el);
     if (goal.el !== document.activeElement) return;
     this.sent = { menus: [] }; // the next step can come with a later update
     if (goal.marked) mark(goal.el as HTMLInputElement, goal.marked);
@@ -204,7 +204,7 @@ export class FocusKeeper {
     const state = same ? before : this.goal() ? undefined : this.cameFrom;
     const el = same ?? (state && sameElement(root, state));
     if (!el || !state) return;
-    el.focus({ preventScroll: true });
+    giveFocus(el, { preventScroll: true });
     if (el !== document.activeElement) {
       if (!canHaveFocus(el)) this.waits = { ...state, el };
       return;
@@ -212,6 +212,15 @@ export class FocusKeeper {
     if (state.marked) mark(el as HTMLInputElement, state.marked);
     if (state.caret) putCaret(el, state.caret);
     if (state.scroll) [el.scrollLeft, el.scrollTop] = state.scroll;
+  }
+}
+
+/** The focus() of a custom element can have an error, for example if the element did not draw its field yet. */
+function giveFocus(el: HTMLElement, options?: FocusOptions): void {
+  try {
+    el.focus(options);
+  } catch {
+    // Then the focus stays where it is.
   }
 }
 
