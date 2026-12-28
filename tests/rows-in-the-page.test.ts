@@ -417,11 +417,12 @@ describe("a list without a key", () => {
 
   it.each<[string, string, string, string[], string[], boolean]>([
     ["stays with its key, also if a new row shows the same text", "data-key", "", ["1:one"], ["1:oneHel", "9:oneHel"], true],
+    ["stays with its id, also if a new row shows the same text", "id", "", ["1:one"], ["1:oneHel", "9:oneHel"], true],
     ["does not go to one of two new rows, if nothing says which one is its record", "data-key", "", ["1:one", ":"], ["1:one", "8:y", "7:x"], false],
     ["stays if a different hidden id changes, such as list_id", "class", "list_id", ["1:one", "3:two"], ["1:one", "4:twoHel"], true],
   ])("the row of the user %s", (_, key, hidden, before, now, isSame) => {
     const page = (rows: string[]) => {
-      const d = rows.map((row) => row.split(":")).map(([id, title]) => ({ 0: id, 1: hidden && id, 2: title, _k: key === "data-key" ? id : hash(id + title) }));
+      const d = rows.map((row) => row.split(":")).map(([id, title]) => ({ 0: id, 1: hidden && id, 2: title, _k: key === "class" ? hash(id + title) : id }));
       return { s: ["<ul>", "</ul>"], 0: { s: [`<li ${key}="`, `"><form><input type="hidden" name="${hidden || "x"}" value="`, '"><input name="title" value="', '"></form></li>'], d, m: { idKey: "_k" } } };
     };
     send(page(before));
