@@ -218,7 +218,7 @@ describe("a <details> menu, after an action that started inside it", () => {
 
     it.each<[string, () => void]>([
       ["pressed something", () => find("i").dispatchEvent(new Event("pointerdown", { bubbles: true }))],
-      ["moved the focus", () => find("i").focus()],
+      ["moved the focus with Tab", () => key("Tab")],
       ["pressed a key", () => key("ArrowDown")],
     ])("stays open if the user %s since then", (_, act) => {
       const menu = answer();
@@ -227,6 +227,13 @@ describe("a <details> menu, after an action that started inside it", () => {
       expect(menu.open).toBe(true);
     });
 
+    it("closes also if a script gives the focus back to the <summary>", () => {
+      const menu = answer();
+      find("summary").tabIndex = 0;
+      find("summary").focus();
+      push();
+      expect(menu.open).toBe(false);
+    });
 
     it("stays open if the user goes on in a field in it", () => {
       const menu = answer("accepted", FORM);
@@ -263,11 +270,42 @@ describe("a <details> menu, after an action that started inside it", () => {
   ])("with %s", (_, html, element, automatic) => {
     client.updateDOM(wrapper, { s: [`${html}<p>`, "</p>"], 0: "a" });
     find("details").setAttribute("open", "");
-    find("summary").focus();
-    find("details button,details input,details a").focus();
+    find("summary").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    find("details button,details input,details a").dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
     client.user.saveStarts({ n: 1, automatic }, {}, element ? { element: find(element), event: element === "form" ? "submit" : "click" } : {});
     client.updateDOM(wrapper, { 0: "b" });
     expect(find<HTMLDetailsElement>("details").open).toBe(automatic);
+  });
+
+  it.each(["[name=all]", "label"])("stays open while the user presses %s in it, and the change of a text field sends the form", (css) => {
+    client.updateDOM(wrapper, { s: [`<form name="save"><input name="q"><details><summary>Menu</summary><label>All <input type="checkbox" name="all"></label></details></form><p>`, "</p>"], 0: "a" });
+    find("details").setAttribute("open", "");
+    find("input").focus();
+    find(css).dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    find("input").blur();
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("form"), event: "submit" });
+    client.updateDOM(wrapper, { 0: "b" });
+    expect(find<HTMLDetailsElement>("details").open).toBe(true);
+  });
+
+  it("closes if a button in it makes a script click a different one, outside of the menu", () => {
+    client.updateDOM(wrapper, { s: [`<details><summary>Menu</summary><b tabindex="0">a</b></details><button>Send</button><p>`, "</p>"], 0: "a" });
+    find("details").setAttribute("open", "");
+    find("b").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    find("button").click();
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("button"), event: "click" });
+    client.updateDOM(wrapper, { 0: "b" });
+    expect(find<HTMLDetailsElement>("details").open).toBe(false);
+  });
+
+  it("closes if a script clicks a button in it that sends the form around it", () => {
+    client.updateDOM(wrapper, { s: [`<form name="pick"><details><summary>Menu</summary><button>a</button></details></form><p>`, "</p>"], 0: "a" });
+    find("details").setAttribute("open", "");
+    find("summary").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    const { form } = find<HTMLButtonElement>("button");
+    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: form, event: "submit", by: find("button") });
+    client.updateDOM(wrapper, { 0: "b" });
+    expect(find<HTMLDetailsElement>("details").open).toBe(false);
   });
 
   it("stays open after a push, if the user only opened it and a script sends something", () => {

@@ -227,7 +227,8 @@ export class EventDelegator {
   }
 
   private extractButtonData(button: HTMLButtonElement | HTMLInputElement, data: Record<string, any>): void {
-    if (button.value) {
+    // A custom button without a value makes a hidden button that has "undefined" as its value.
+    if (button.value && button.value !== "undefined") {
       data.value = this.context.parseValue(button.value);
     }
     this.extractDataAttributes(button, data);
@@ -612,7 +613,7 @@ export class EventDelegator {
                 return;
               }
 
-              setOrigin(message, targetElement, eventType);
+              setOrigin(message, targetElement, eventType, (e as SubmitEvent).submitter);
               if (submission === undefined) this.context.send(message);
               else this.context.send(message, submission);
               this.logger.debug("send() called");

@@ -28,17 +28,14 @@ const GOES_BACK = new Set<Kind | undefined>(["text", "one", "many"]);
 const MOVES = /^(Arrow|Page|Home|End|Escape|Tab|Enter| )/;
 
 /**
- * The user sent something, and did nothing else since then. The next update that changes
+ * The user sent something, and did nothing else since then. Only a press, a click or a key
+ * is from the user: scripts and the browser move the focus too. The next update that changes
  * the page uses it, also if the update is from a different person. Nobody waits for the answer.
  */
 interface Sent {
-  /** What the user pressed or chose, and then the field that has the focus again. */
-  from: Element;
-  /** The open <details> around it. */
+  /** The open <details> around what the user pressed or chose. */
   menus: readonly Element[];
-  /** The form that went out, while the user was in no field. */
-  form?: HTMLFormElement;
-  /** The text field or select of the form from which the user came. */
+  /** The last text field or select of the user, if it is in the form that went out. */
   field?: Focused;
   /** The first new element with `autofocus`. */
   next?: HTMLElement;
@@ -60,10 +57,13 @@ export class FocusKeeper {
   private before: Focused | undefined;
   /** This element cannot have the focus now. The user did not leave it. */
   private waits: Focused | undefined;
-  /** The last text field or select with the focus, as the user left it. */
-  private field: Focused | undefined;
-  /** What the user pressed or chose last, or where the focus came last. */
-  private last: Element | undefined;
+  /** The last text field or select with the focus. */
+  private field: HTMLElement | undefined;
+  /**
+   * What the user pressed or chose last, or where the last key went. Null while the user goes on
+   * to something else: after Tab, and from the press on a different field up to its click.
+   */
+  private last: Element | null | undefined;
   private sent: Sent | undefined;
   /** The text field that had the focus before the element that has it now, if this is no field. */
   private cameFrom: Focused | undefined;
@@ -71,10 +71,10 @@ export class FocusKeeper {
   private readonly listeners = new Map<string, (e: Event) => void>([
     ["focus", (e) => this.entered(e as FocusEvent)],
     ["blur", (e) => this.left(e.target)],
-    ["pointerdown", (e) => this.presses(e.target)],
-    // A key and a label click too. A script counts only on a link: a button of a library clicks a hidden button to send the form.
+    ["pointerdown", (e) => this.presses(e.target, true)],
+    // A key and a screen reader click too. A script counts only on a link: a button of a library clicks a hidden button to send the form.
     ["click", ({ target: el, isTrusted }) => {
-      if (el instanceof Element && (isTrusted || closest(el, "a[href]"))) this.last = el;
+      if (isTrusted || (el instanceof Element && closest(el, "a[href]"))) this.presses(el);
     }],
     ["keydown", (e) => this.typed(e as KeyboardEvent)],
   ]);
@@ -89,28 +89,27 @@ export class FocusKeeper {
     this.root = this.before = this.waits = this.cameFrom = this.field = this.last = this.sent = undefined;
   }
 
-  private presses(target: EventTarget | null): void {
+  private presses(target: EventTarget | null, isDown = false): void {
     this.waits = undefined;
     if (!(target instanceof Element)) return;
-    if (this.sent && !contains(this.sent.from, target)) this.sent = undefined;
-    this.last = target;
+    const el = (closest(target, "label") as HTMLLabelElement | null)?.control ?? target;
+    if (el !== this.last) this.sent = undefined;
+    this.last = isDown && el !== this.field && isField(el) ? null : el;
   }
 
-  private typed({ key }: KeyboardEvent): void {
+  private typed({ key, target }: KeyboardEvent): void {
     if (MOVES.test(key)) this.sent = undefined;
+    if (target instanceof Element) this.last = key === "Tab" ? null : target;
   }
 
-  /** An action of the user goes out, with a form or without. `around` gives the open <details> around an element. */
-  sends(form: HTMLFormElement | null, element: Element | undefined, around: (el: Element) => readonly Element[]): void {
-    const { field, root } = this;
-    const from = this.last ?? element;
-    if (!from || !root) return;
-    const menus = [from, element ?? from].flatMap(around);
-    const at = document.activeElement;
-    if (form && (!at || (isNear(form, at) && !isField(at)))) {
-      const el = field && (sameElement(root, field) as HTMLInputElement | undefined);
-      this.sent = { from, menus, form, field: el?.form === form ? { ...field, el } : undefined };
-    } else if (menus.length) this.sent = { from, ...this.sent, menus };
+  /** An action of the user goes out, with a form or without. `els`: what sends it. `around` gives the open <details> around an element. */
+  sends(form: HTMLFormElement | null, els: readonly Element[], around: (el: Element) => readonly Element[]): void {
+    const { field, last, root } = this;
+    if (!root || last === null) return; // the change of the field that the user leaves sends it
+    this.sent = { ...this.sent, menus: (last ? [last, ...els] : els).flatMap(around) };
+    if (!form && els.length) this.sent.field = undefined;
+    const el = form && field && (sameElement(root, { el: field }) as HTMLInputElement | undefined);
+    if (el?.form === form) Object.assign(this.sent, { field: stateOf(el) });
   }
 
   /** An update changed the page. Gives the menus that close now: all in which the user does not go on in a field. */
@@ -122,40 +121,39 @@ export class FocusKeeper {
     sent.isDue = true;
     this.goOn();
     const field = this.goal()?.el ?? this.waits?.el ?? document.activeElement;
-    return field && GOES_BACK.has(kindOf(field)) ? menus.filter((menu) => !contains(menu, field)) : menus;
+    return field && GOES_BACK.has(kindIn(field)) ? menus.filter((menu) => !contains(menu, field)) : menus;
   }
 
   /** A form is open again. */
   unlocked(): void {
-    this.goOn();
     this.giveBack();
+    this.goOn();
   }
 
   /** After a click on Send, the user goes on in the field, for example of a chat, or in the next step of the form. */
   private goal(): Focused | undefined {
     const { field, next } = this.sent ?? {};
     const el = field && sameElement(this.root!, field);
-    return el ? { ...field, el } : next && isInPage(next) ? { el: next } : undefined;
+    const goals = [el && { ...field, el }, next && isInPage(next) ? { el: next } : undefined].filter((goal) => !!goal);
+    return goals.find((goal) => canHaveFocus(goal.el)) ?? goals[0];
   }
 
   private goOn(): void {
     const { sent } = this;
-    const goal = sent?.isDue ? this.goal() : undefined;
-    const { activeElement: at, body } = document;
-    if (!sent || !goal || at === goal.el || !canHaveFocus(goal.el)) return;
-    if (at && at !== body && !contains(at, sent.from)) return;
+    const at = document.activeElement;
+    if (!sent?.isDue) return;
+    if (at && isField(at) && canHaveFocus(at)) return void (sent.field = undefined);
+    const goal = this.goal();
+    if (!goal || !canHaveFocus(goal.el)) return;
     goal.el.focus();
     if (goal.el !== document.activeElement) return;
-    this.sent = { ...sent, from: goal.el }; // the next step can come with a later update
+    this.sent = { menus: [] }; // the next step can come with a later update
     if (goal.marked) mark(goal.el as HTMLInputElement, goal.marked);
   }
 
   private entered({ target, relatedTarget: from }: FocusEvent): void {
     if (this.before || !(target instanceof Element)) return;
-    const { from: pressed, form } = this.sent ?? {};
-    // A press takes the user out of a field, whose change sends the form. The focus comes to the pressed element after it.
-    if (pressed && (!contains(target, pressed) || (form && (isField(target) || !isNear(form, target))))) this.sent = undefined;
-    if (!this.last || !contains(target, this.last)) this.last = target;
+    if (GOES_BACK.has(kindOf(target))) this.field = target as HTMLElement;
     this.waits = undefined;
     if (kindOf(target) || !(from instanceof HTMLElement)) this.cameFrom = undefined;
     else if (kindOf(from)) this.cameFrom = kindOf(from) === "text" ? stateOf(from) : undefined;
@@ -165,9 +163,6 @@ export class FocusKeeper {
   private left(target: EventTarget | null): void {
     if (this.before || !(target instanceof HTMLElement) || !this.root?.contains(target)) return;
     this.waits = canHaveFocus(target) ? undefined : stateOf(target);
-    if (!GOES_BACK.has(kindOf(target))) return;
-    this.field = stateOf(target);
-    if (target === this.sent?.from && !this.waits) this.sent = undefined;
   }
 
   /** Before an update of what is in `root`. */
@@ -180,7 +175,7 @@ export class FocusKeeper {
   /** The update brings a new element. */
   added(el: Element): void {
     const { sent } = this;
-    if (sent?.form && !(sent.next && isInPage(sent.next))) sent.next = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
+    if (sent && !(sent.next && isInPage(sent.next))) sent.next = findFrom(el, "[autofocus]").find(isShown) as HTMLElement | undefined;
   }
 
   /** The update takes elements away. */
@@ -225,15 +220,14 @@ export function canHaveFocus(el: Element): boolean {
   return !matches(el, ":disabled,[inert],[inert] *") && isShown(el);
 }
 
-/** In the form, or around it. */
-const isNear = (form: HTMLFormElement, el: Element): boolean =>
-  contains(el, form) || contains(form, el) || (el as HTMLButtonElement).form === form;
-
-/** The user writes or chooses something in it, also in a field in its shadow root. */
-function isField(el: Element): boolean {
+/** The kind of a field, also of the one in the shadow root of an element that has the focus. */
+function kindIn(el: Element): Kind | undefined {
   for (let inner: Element | null | undefined = el; inner; inner = shadowOf(inner)?.activeElement) el = inner;
-  return !!kindOf(el) || (el as HTMLElement).isContentEditable;
+  return kindOf(el) ?? ((el as HTMLElement).isContentEditable ? "text" : undefined);
 }
+
+/** The user writes or chooses something in it. */
+const isField = (el: Element | null | undefined): boolean => !!el && !!kindIn(el);
 
 const isShown = (el: Element): boolean => el.checkVisibility?.({ visibilityProperty: true }) !== false;
 
@@ -274,15 +268,21 @@ export function fieldsLike(root: Element, el: Element): Element[] {
   return Array.from(findAll(root, selector)).filter((found) => FIELD.test(nameOf(found)));
 }
 
+function nameOfForm(el: Element): string | null | undefined {
+  const { form } = el as HTMLInputElement;
+  return form && (form.id || getAttribute(form, "name"));
+}
+
 /**
  * The element, or the field that took its place if it is gone. If more fields have its name, for
- * example one in each row, it is the one at the same place among them. But then each of
- * the others must have kept its place too, or must have a new field at its place.
+ * example one in each row, it is the one in the form with the same id or name. Or it is the one
+ * at the same place among them, if each of the others is at its place too, or a new one is.
  */
 function sameElement(root: Element, { el: gone, sameName: old = [] }: Focused): HTMLElement | undefined {
   if (isInPage(gone)) return gone;
   const now = fieldsLike(root, gone);
-  if (now.length === 1) return now[0] as HTMLElement;
+  const form = nameOfForm(gone);
+  for (const found of [now, now.filter((el) => form && nameOfForm(el) === form)]) if (found.length === 1) return found[0] as HTMLElement;
   const isSame = now.length === old.length && old.every((el, i) => el === now[i] || !isInPage(el));
   return isSame ? (now[old.indexOf(gone)] as HTMLElement | undefined) : undefined;
 }

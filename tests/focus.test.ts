@@ -329,8 +329,10 @@ describe("the focus after an update", () => {
 describe("the focus after the user sent a form with a click", () => {
   const FORM = `<form name="chat"><input name="q" value="some text"><input type="checkbox" name="all"><button name="send">Send</button><button type="button">More</button><div tabindex="0">Go</div></form>`;
   const page = (text = "", form = FORM) =>
-    show(`${form}<form name="other"><input name="r"><button>Go</button></form><input name="alone"><button id="out" type="button">Out</button><a href="#x">a link</a><p>${text}</p>`);
+    show(`${form}<form name="other"><input name="r"><button>Go</button></form><input name="alone"><button id="out" type="button">Out</button><a href="#x">a link</a><label id="label">Alone <input name="more"></label><div id="go" tabindex="0">Go</div><p>${text}</p>`);
   const send = () => find<HTMLButtonElement>("[name=send]");
+  const press = (el: Element) => el.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+  const sendForm = (n = 1, name = "chat") => client.user.saveStarts({ n, automatic: false }, {}, { element: find(`[name=${name}]`), event: "submit" });
   /** The user types, clicks on a button, and its action has the number `n`. */
   const click = (n: number, button = send(), event = button.type === "submit" ? "submit" : "click") => {
     if (event !== "script") {
@@ -432,22 +434,133 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=q]"));
   });
 
-  it.each(["[name=all]", "[name=alone]", "#out"])("stays on %s if the press on it takes the user out of a field, whose change sends the form", (css) => {
+  it.each(["[name=all]", "[name=alone]", "#label"])("stays on %s if the press on it takes the user out of a field, whose change sends the form", (css) => {
     find("#out").focus();
     type();
-    find(css).dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    press(find(css));
     find("[name=q]").blur();
-    client.user.saveStarts({ n: 1, automatic: false }, {}, { element: find("[name=chat]"), event: "change" });
-    find(css).focus();
+    sendForm();
+    const el = css === "#label" ? find("[name=more]") : find(css);
+    el.focus();
     page("the change");
-    expect(document.activeElement).toBe(find(css));
+    expect(document.activeElement).toBe(el);
+    find("a").focus(); // a script moves it, and the memory is empty
+    page("a push");
+    expect(document.activeElement).toBe(find("a"));
   });
 
-  it("stays on a button outside of the form, also if it sends the form", () => {
+  it("goes back to the field that sent the form with its change, if the user pressed no other field", () => {
+    page("", FORM.replace('type="checkbox"', 'type="text"'));
+    type("all");
+    type();
+    press(find("p"));
+    // In Chrome, the change comes when nothing has the focus, and before the blur.
+    const active = jest.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+    sendForm();
+    active.mockRestore();
+    find("[name=q]").blur();
+    page("the change", FORM.replace('type="checkbox"', 'type="text"'));
+    expect(document.activeElement).toBe(find("[name=q]"));
+    expect(find("[name=q]").selectionStart).toBe(5);
+  });
+
+  it("stays on the element to which the user went with Tab, also if the form goes out some time later", () => {
+    for (const isLater of [false, true]) {
+      type();
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      if (!isLater) sendForm();
+      find("a").focus();
+      if (isLater) sendForm();
+      page(`the change ${isLater}`);
+      expect(document.activeElement).toBe(find("a"));
+    }
+  });
+
+  it("goes back also from a control outside of the form, whatever it is", () => {
+    for (const css of ["#out", "a", "#go"]) {
+      type();
+      press(find(css));
+      find(css).focus();
+      sendForm();
+      page(`the change ${css}`);
+      expect(document.activeElement).toBe(find("[name=q]"));
+    }
+  });
+
+  it("goes back also if a script sends a different form after it, or if the user typed in the field and a script took the focus", () => {
+    click(1);
+    sendForm(2, "other");
+    page("the change");
+    expect(document.activeElement).toBe(find("[name=q]"));
+    press(find("[name=q]"));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    find("[name=q]").blur();
+    sendForm(3);
+    page("the next change");
+    expect(document.activeElement).toBe(find("[name=q]"));
+    sendForm(4);
+    find("[name=q]").blur(); // also if the script does it after the form went out
+    page("the last change");
+    expect(document.activeElement).toBe(find("[name=q]"));
+  });
+
+  it("stays on a button that sends no form after the change of the field sent one", () => {
+    type();
+    press(find("#out"));
+    find("[name=q]").blur();
+    sendForm();
     find("#out").focus();
-    click(1, undefined, "script");
+    client.user.saveStarts({ n: 2, automatic: false }, {}, { element: find("#out"), event: "click" });
     page("the change");
     expect(document.activeElement).toBe(find("#out"));
+  });
+
+  it("stays where a script puts it: on a link that it clicks, or in a different field", () => {
+    for (const css of ["a", "[name=r]"]) {
+      click(1);
+      find(css).focus();
+      if (css === "a") find(css).click();
+      page(`the change ${css}`);
+      expect(document.activeElement).toBe(find(css));
+    }
+  });
+
+  it("goes back to the checkbox that sent the form, after the form was locked", () => {
+    type();
+    press(find("[name=all]"));
+    find("[name=all]").click();
+    find("[name=all]").focus();
+    sendForm();
+    for (const name of ["q", "all"]) find<HTMLInputElement>(`[name=${name}]`).disabled = true;
+    find("[name=all]").blur();
+    client.user.focus.changed();
+    for (const name of ["q", "all"]) find<HTMLInputElement>(`[name=${name}]`).disabled = false;
+    client.user.focus.unlocked();
+    expect(document.activeElement).toBe(find("[name=all]"));
+  });
+
+  it("goes to the first one if two new elements have autofocus", () => {
+    click(1, find<HTMLButtonElement>("#out"));
+    show(`<button id="out" type="button">Out</button><p><input name="title" autofocus></p><p><input name="text" autofocus></p>`);
+    expect(document.activeElement).toBe(find("[name=title]"));
+  });
+
+  it("goes to a new element with autofocus after a button that sends no form", () => {
+    click(1, find<HTMLButtonElement>("#out"));
+    show(`<button id="out" type="button">Out</button><input name="title" autofocus>`);
+    expect(document.activeElement).toBe(find("[name=title]"));
+  });
+
+  it("goes back to the field of the form with the same name, if the form is a new element and others have such a field", () => {
+    const row = (n: number) => `<form name="answer" data-key="r${n}"><input name="q"></form>`;
+    const comment = (n: number, rows: string) => show(`${rows}<form name="comment" data-key="c${n}"><input name="q"><button>Add</button></form>`);
+    comment(1, row(1));
+    find("[name=comment] input").focus();
+    press(find("[name=comment] button"));
+    find("[name=comment] button").focus();
+    sendForm(1, "comment");
+    comment(2, row(1) + row(2));
+    expect(document.activeElement).toBe(find("[name=comment] input"));
   });
 
   it("stays in a custom element with a field in its shadow root, which sends the form", () => {
@@ -459,6 +572,7 @@ describe("the focus after the user sent a form with a click", () => {
     }
     page("", FORM.replace("</form>", "<x-field></x-field></form>"));
     type();
+    press(find("x-field"));
     find("x-field").focus();
     expect(document.activeElement).toBe(find("x-field"));
     click(1, undefined, "script");
@@ -523,7 +637,7 @@ describe("the focus after the user sent a form with a click", () => {
     });
 
     it.each<[string, () => void, () => Element | null]>([
-      ["went to a link", () => find("a").focus(), () => find("a")],
+      ["went to a link", () => { key("Tab"); find("a").focus(); }, () => find("a")],
       ["clicked on the page", () => { send().blur(); document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); }, () => document.body],
       ["scrolls with a key", () => key("PageDown"), () => send()],
       ["presses the space bar", () => key(" "), () => send()],
@@ -573,6 +687,17 @@ describe("the focus after the user sent a form with a click", () => {
       expect(document.activeElement).toBe(find("[name=code]"));
     });
 
+    it.each(["disabled", "hidden"])("also if the field of the user is still there, but it is %s now", (lock) => {
+      const { checkVisibility } = Element.prototype;
+      Element.prototype.checkVisibility = function () {
+        return !this.closest("[hidden]");
+      };
+      click(1);
+      show(`<form name="chat"><input name="q" value="some text" ${lock}><input name="code" autofocus>${LAST}`);
+      Element.prototype.checkVisibility = checkVisibility;
+      expect(document.activeElement).toBe(find("[name=code]"));
+    });
+
     it("but not if the field of the user is still there", () => {
       next(`<form name="chat"><input name="q" value="some text"><input name="code" autofocus>${LAST}`);
       expect(document.activeElement).toBe(find("[name=q]"));
@@ -580,9 +705,11 @@ describe("the focus after the user sent a form with a click", () => {
 
     it("and not if the user went on to something else, or sent nothing", () => {
       click(1);
+      press(find("a"));
       find("a").focus();
       show(`<form name="chat"><input name="code" data-key="2" autofocus>${LAST}<a href="#x">a link</a>`);
       expect(document.activeElement).not.toBe(find("[name=code]"));
+      press(send());
       send().focus();
       show(`<form name="chat"><input name="code" data-key="3" autofocus>${LAST}`);
       expect(document.activeElement).toBe(send());
@@ -600,7 +727,7 @@ describe("the focus after the user sent a form with a click", () => {
   });
 
   it.each<[string, () => void, () => Element | null]>([
-    ["went to a link", () => find("a").focus(), () => find("a")],
+    ["went to a link", () => { press(find("a")); find("a").focus(); }, () => find("a")],
     ["clicked on the page", () => { send().blur(); document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); }, () => document.body],
   ])("stays where it is if the user %s", (_, act, where) => {
     click(1);

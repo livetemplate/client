@@ -328,10 +328,10 @@ export class UserState implements FieldRule {
 
   /** `data` is what the message has. `form`: the message has all fields of it. */
   saveStarts(action: rule.Action, data: Readonly<Record<string, unknown>>, origin?: Partial<Origin>): void {
-    const { element, event } = origin ?? {};
+    const { element, event, by } = origin ?? {};
     this.saves.set(action.n, { data, element });
     const form = element instanceof HTMLFormElement ? element : event === "click" && (element as HTMLButtonElement).type === "submit" ? (element as HTMLButtonElement).form : null;
-    if (!action.automatic) this.focus.sends(form, element, (el) => this.open.around(el));
+    if (!action.automatic) this.focus.sends(form, [element, by].filter((el) => !!el), (el) => this.open.around(el));
     const clicked = event === "click" && element ? this.clicked(element) : undefined;
     this.look(clicked);
     if (clicked) this.carryOut(clicked, rule.saveStarts(clicked.field, action, shownValue(clicked), true));

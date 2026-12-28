@@ -97,6 +97,17 @@ describe("EventDelegator", () => {
     expect(context.send).toHaveBeenCalledTimes(2);
   });
 
+  it.each([["7", { t: "a", value: "7" }], [undefined, { t: "a" }]])("sends the value %s of a custom button, which clicks a hidden button to send the form", (value, data) => {
+    document.body.innerHTML = `<div data-lvt-id="w"><form name="next"><input name="t" value="a"></form></div>`;
+    const context = createContext(document.body.firstElementChild as HTMLElement);
+    new EventDelegator(context, createLogger({ scope: "EventDelegatorTest", level: "silent" })).setupEventDelegation();
+    const hidden = document.createElement("button");
+    hidden.value = value as string; // as Shoelace does it: undefined becomes a text
+    document.querySelector("form")!.append(hidden);
+    hidden.click();
+    expect(context.send).toHaveBeenCalledWith(expect.objectContaining({ action: "next", data }));
+  });
+
   it("preserves password field values as strings (not parsed to numbers)", () => {
     const wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "wrapper-password");

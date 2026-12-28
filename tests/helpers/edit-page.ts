@@ -135,7 +135,7 @@ export class ClientPage implements EditPage {
   }
 
   enter(name: string | undefined): void {
-    this.send(document.body, "pointerdown");
+    this.send(name === undefined ? document.body : this.field(name), "pointerdown");
     if (name === undefined) (document.activeElement as HTMLElement).blur();
     else this.focus(this.field(name));
   }
