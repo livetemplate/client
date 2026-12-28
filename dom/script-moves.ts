@@ -16,6 +16,10 @@ interface Act {
   drag: boolean;
   claimed: boolean;
   moves: Move[];
+  /** The elements of `moves`, to find one quickly. */
+  moved: Set<Node>;
+  /** A script moved more than TOO_MANY, so nothing goes back. */
+  forgotten: boolean;
   /** The elements that were new to their place. Their later moves are no moves of a row. */
   fresh: WeakSet<Node>;
 }
@@ -26,7 +30,7 @@ const TOO_MANY = 10000;
 const CLICK = 4;
 
 let acts = 0;
-const newAct = (): Act => ({ n: ++acts, drag: false, claimed: false, moves: [], fresh: new WeakSet() });
+const newAct = (): Act => ({ n: ++acts, drag: false, claimed: false, moves: [], moved: new Set(), forgotten: false, fresh: new WeakSet() });
 
 /** The node before which an element goes back into its parent. */
 function placeOf({ parent, prev, next }: Move, others: Move[]): Node | null {
@@ -120,16 +124,23 @@ export class ScriptMoves {
     if (this.paused) return;
     const { act } = this;
     for (const { type, target, addedNodes, removedNodes, previousSibling, nextSibling } of records) {
-      if (type !== "childList" || act.moves.length > TOO_MANY) continue;
+      if (type !== "childList" || act.forgotten) continue;
       removedNodes.forEach((node) => {
         // One that is gone did not move.
         if (!isElement(node) || act.fresh.has(node) || !contains(root, node)) return;
         act.moves.push({ node, parent: target as Element, prev: previousSibling, next: nextSibling });
+        act.moved.add(node);
         if (this.press?.pulled) act.drag = true;
       });
       addedNodes.forEach((node) => {
-        if (isElement(node) && !act.moves.some((m) => m.node === node)) act.fresh.add(node);
+        if (isElement(node) && !act.moved.has(node)) act.fresh.add(node);
       });
+      if (act.moves.length > TOO_MANY) {
+        // A part of them would give an order that nobody made.
+        act.forgotten = true;
+        act.moves = [];
+        act.moved.clear();
+      }
     }
   }
 

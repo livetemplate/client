@@ -2,6 +2,7 @@
  * A page script moves rows and sends an action, as a drag does. If the server refuses
  * the action, the rows go back. A sort that has nothing to do with the action stays.
  */
+import { ScriptMoves } from "../dom/script-moves";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
 
@@ -189,6 +190,43 @@ describe("rows that a script moved go back if the server refuses the action", ()
     move();
     answer(refused("move"));
     expect(keys("a")).toBe("1,2,3");
+  });
+
+  describe("with many rows", () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `${i}`);
+    /** Moves the first row to the end, n times, in one act. */
+    const moveOften = async (n: number) => {
+      press(list("a"));
+      for (let i = 0; i < n; i++) list("a").append(list("a").firstElementChild!);
+      await tick();
+      move();
+    };
+
+    it("leaves all rows where they are if a script moved too many of them", async () => {
+      receive({ tree: { 0: rows(...many(3)) } });
+      await moveOften(10_003);
+      const now = keys("a");
+      expect(now).not.toBe("0,1,2");
+      answer(refused("move"));
+      expect(keys("a")).toBe(now);
+    });
+
+    it("notes a sort of a long table in a time that grows with its rows", () => {
+      // Without a page, because jsdom needs 40 s to move so many rows. A search for each
+      // row in all moves stopped Chrome for half a second.
+      const time = (n: number) => {
+        const table = document.createElement("div");
+        const els = many(n).map(() => table.appendChild(document.createElement("p")));
+        const record = (addedNodes: Element[], removedNodes: Element[]) =>
+          ({ type: "childList", target: table, addedNodes, removedNodes, previousSibling: null, nextSibling: null }) as unknown as MutationRecord;
+        const records = [...els.map((el) => record([], [el])), ...els.map((el) => record([el], []))];
+        const start = performance.now();
+        new ScriptMoves(() => {}).note(records, table);
+        return performance.now() - start;
+      };
+      time(1000);
+      expect(time(9000)).toBeLessThan(40 * Math.max(time(900), 1));
+    });
   });
 
   it("leaves the order of the server if the server changed the rows before the refusal", async () => {
