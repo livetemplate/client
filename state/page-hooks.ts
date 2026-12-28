@@ -1,5 +1,4 @@
 import { preserveOneShotGuards, reapplyClientOwnedState, recordedIn } from "../dom/client-owned-state";
-import type { ScriptMoves } from "../dom/script-moves";
 import type { UserState } from "../dom/user-state";
 import {
   attributesOf,
@@ -25,13 +24,8 @@ export class PageHooks implements PatchHooks {
   constructor(
     readonly fields: UserState,
     private readonly changes: Changes | undefined,
-    private readonly watch: Changes,
-    private readonly moves: ScriptMoves
+    private readonly watch: Changes
   ) {}
-
-  reorders(parent: Element): void {
-    this.moves.reorders(parent);
-  }
 
   /** lvt-ignore, on the live element, so that the page can add it and take it away. */
   skip(live: Element): boolean {

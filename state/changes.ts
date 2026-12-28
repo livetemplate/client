@@ -170,7 +170,7 @@ export class Changes {
   }
 
   private note(records: MutationRecord[]): void {
-    if (!this.isPatch) this.moves?.note(records, this.element);
+    if (!this.isPatch) this.moves?.note(records);
     // The text that the user types in such an element is no change of a script.
     const editor = this.isPatch || records.length === 0 ? null : this.editor();
     for (const { type, target, addedNodes, removedNodes } of records) {

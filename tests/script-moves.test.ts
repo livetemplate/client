@@ -1,6 +1,7 @@
 /**
- * A page script moves rows and sends an action, as a drag does. If the server refuses
- * the action, the rows go back. A sort that has nothing to do with the action stays.
+ * A row is dragged if a script moves an element that holds the place of the last press.
+ * An action that goes out before the next press takes the lists of the row. If the server
+ * refuses it, they get the order of the server. A sort of other elements stays.
  */
 import { ScriptMoves } from "../dom/script-moves";
 import { LiveTemplateClient } from "../livetemplate-client";
@@ -86,7 +87,7 @@ describe("rows that a script moved go back if the server refuses the action", ()
   it("stays if the server accepts", async () => {
     await drag("2", "b");
     move();
-    answer(ok);
+    answer(ok, { 0: rows("1", "3"), 1: rows("2") });
     expect(both()).toBe("1,3|2");
     await drag("1", "b");
     move();
@@ -111,12 +112,12 @@ describe("rows that a script moved go back if the server refuses the action", ()
     expect(both()).toBe("1,2,3|");
   });
 
-  it("goes back with a later action if the drag sent none", async () => {
-    await drag("2", "b");
+  it("stays if the drag sent no action, also when a later action is refused", async () => {
+    await drag("3", "a", "1");
     press(wrapper.querySelector("button")!);
     move("save");
-    answer(refused("save"));
-    expect(both()).toBe("1,2,3|");
+    answer(refused("save"), { 2: "not saved" });
+    expect(both()).toBe("3,1,2|");
   });
 
   it("goes back with native drag events", async () => {
@@ -157,16 +158,22 @@ describe("rows that a script moved go back if the server refuses the action", ()
     expect(keys("a")).toBe("2,3,1");
   });
 
-  it("goes back with a later action if the script moved the row at the release", async () => {
+  it("goes back if the script moved the row at the release", async () => {
     press(row("2"));
-    on(row("2"), "pointermove", { clientX: 40, clientY: 0, buttons: 1 });
     on(row("2"), "pointerup");
     list("b").append(row("2"));
-    await tick();
-    press(wrapper.querySelector("button")!);
-    move("save");
-    answer(refused("save"));
+    move();
+    answer(refused("move"));
     expect(both()).toBe("1,2,3|");
+  });
+
+  it("keeps a sort during a press on a different row", async () => {
+    press(row("3"));
+    list("a").append(row("1"));
+    await tick();
+    move("save");
+    answer(refused("save"), { 2: "not saved" });
+    expect(keys("a")).toBe("2,3,1");
   });
 
   it("keeps a sort when a save during the typing is refused", async () => {
@@ -180,53 +187,60 @@ describe("rows that a script moved go back if the server refuses the action", ()
     expect(keys("a")).toBe("2,3,1");
   });
 
-  it("goes back after several arrow keys on one element", async () => {
+  it("goes back after several arrow keys on one row", async () => {
+    const one = row("1");
     for (let i = 0; i < 2; i++) {
-      key(list("a"), "ArrowDown");
-      list("a").append(list("a").firstElementChild!);
+      key(one, "ArrowDown");
+      list("a").insertBefore(one, one.nextElementSibling!.nextElementSibling);
       await tick();
     }
-    key(list("a"), "Enter");
+    expect(keys("a")).toBe("2,3,1");
+    key(one, "Enter");
     move();
     answer(refused("move"));
     expect(keys("a")).toBe("1,2,3");
   });
 
-  describe("with many rows", () => {
-    const many = (n: number) => Array.from({ length: n }, (_, i) => `${i}`);
-    /** Moves the first row to the end, n times, in one act. */
-    const moveOften = async (n: number) => {
-      press(list("a"));
-      for (let i = 0; i < n; i++) list("a").append(list("a").firstElementChild!);
-      await tick();
-      move();
+  it("keeps a sort that a script made after the action of a click went out", async () => {
+    press(wrapper.querySelector("button")!);
+    move("save");
+    list("a").append(row("2"), row("1"));
+    await tick();
+    answer(refused("save"), { 2: "not saved" });
+    expect(keys("a")).toBe("3,2,1");
+  });
+
+  it("keeps a sort that comes after a swipe", async () => {
+    press(row("1"));
+    on(row("1"), "pointercancel");
+    press(wrapper.querySelector("button")!);
+    list("a").append(row("2"), row("1"));
+    move("save");
+    answer(refused("save"), { 2: "not saved" });
+    expect(keys("a")).toBe("3,2,1");
+  });
+
+  it("notes a sort of a long table in a time that grows with its rows", () => {
+    // The records are made by hand, because jsdom needs 40 s to move so many rows. A search
+    // for each row in all moves stopped Chrome for half a second.
+    const time = (n: number) => {
+      const table = document.body.appendChild(document.createElement("div"));
+      const els = Array.from({ length: n }, () => table.appendChild(document.createElement("p")));
+      const record = (addedNodes: Element[], removedNodes: Element[]) =>
+        ({ type: "childList", target: table, addedNodes, removedNodes }) as unknown as MutationRecord;
+      const records = [...els.map((el) => record([], [el])), ...els.map((el) => record([el], []))];
+      const moves = new ScriptMoves(() => {}, () => {});
+      moves.listen();
+      press(els[0]);
+      const start = performance.now();
+      moves.note(records);
+      const took = performance.now() - start;
+      moves.reset();
+      table.remove();
+      return took;
     };
-
-    it("leaves all rows where they are if a script moved too many of them", async () => {
-      receive({ tree: { 0: rows(...many(3)) } });
-      await moveOften(10_003);
-      const now = keys("a");
-      expect(now).not.toBe("0,1,2");
-      answer(refused("move"));
-      expect(keys("a")).toBe(now);
-    });
-
-    it("notes a sort of a long table in a time that grows with its rows", () => {
-      // Without a page, because jsdom needs 40 s to move so many rows. A search for each
-      // row in all moves stopped Chrome for half a second.
-      const time = (n: number) => {
-        const table = document.createElement("div");
-        const els = many(n).map(() => table.appendChild(document.createElement("p")));
-        const record = (addedNodes: Element[], removedNodes: Element[]) =>
-          ({ type: "childList", target: table, addedNodes, removedNodes, previousSibling: null, nextSibling: null }) as unknown as MutationRecord;
-        const records = [...els.map((el) => record([], [el])), ...els.map((el) => record([el], []))];
-        const start = performance.now();
-        new ScriptMoves(() => {}).note(records, table);
-        return performance.now() - start;
-      };
-      time(1000);
-      expect(time(9000)).toBeLessThan(40 * Math.max(time(900), 1));
-    });
+    time(1000);
+    expect(time(9000)).toBeLessThan(40 * Math.max(time(900), 1));
   });
 
   it("leaves the order of the server if the server changed the rows before the refusal", async () => {
@@ -256,40 +270,42 @@ describe("rows that a script moved go back if the server refuses the action", ()
     expect(both()).toBe("1,2,3|");
   });
 
-  it("takes back only the refused one of two drags", async () => {
-    await drag("1", "b");
-    move();
-    await drag("2", "b");
-    move();
-    answer(refused("move"), {}, 1);
-    expect(both()).toBe("1,3|2");
-    answer(ok, {}, 0);
-    expect(both()).toBe("1,3|2");
-  });
-
-  it("takes back the second of two drags and keeps the first", async () => {
-    await drag("1", "b");
-    move();
-    await drag("2", "b");
-    move();
-    answer(ok, {}, 1);
-    answer(refused("move"), {}, 0);
-    expect(both()).toBe("2,3|1");
-  });
+  /** What the server sends after it moved these rows. */
+  const moved = (left: string[], right: string[]) => ({ 0: rows(...left), 1: rows(...right) });
 
   it.each([
-    ["the second one is accepted", ok, "2,3|1"],
-    ["both are refused", refused("move"), "1,2,3|"],
-  ])("with a second drag of the same row, %s", async (_, second, want) => {
+    ["the first of two drags is refused", refused("move"), {}, ok, moved(["1", "3"], ["2"]), "1,3|2"],
+    ["the second of two drags is refused", ok, moved(["2", "3"], ["1"]), refused("move"), {}, "2,3|1"],
+    ["both drags are refused", refused("move"), {}, refused("move"), {}, "1,2,3|"],
+  ])("waits for the last answer: %s", async (_, first, firstTree, second, secondTree, want) => {
     await drag("1", "b");
     move();
-    await drag("1", "a");
-    await drag("1", "b");
+    await drag("2", "b");
     move();
-    answer(refused("move"), {}, 1);
-    expect(both()).toBe("2,3|1");
-    answer(second, {}, 0);
+    answer(first, firstTree, 1);
+    expect(both()).toBe(first === ok ? "2,3|1" : "3|1,2");
+    answer(second, secondTree, 0);
     expect(both()).toBe(want);
+  });
+
+  it("waits for the action of a drag that is not sent yet", async () => {
+    await drag("1", "b");
+    move();
+    await drag("2", "b");
+    answer(refused("move"));
+    expect(both()).toBe("3|1,2");
+    move();
+    answer(refused("move"));
+    expect(both()).toBe("1,2,3|");
+  });
+
+  it("gets the order of the server at the next press if the drag sent no action", async () => {
+    await drag("1", "b");
+    move();
+    await drag("2", "b");
+    answer(refused("move"));
+    press(wrapper.querySelector("button")!);
+    expect(both()).toBe("1,2,3|");
   });
 
   describe("over HTTP", () => {

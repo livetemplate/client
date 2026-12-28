@@ -198,7 +198,7 @@ export class LiveTemplateClient {
   /** What the user typed in an editor of the page, until the user leaves it. */
   private readonly edited = new Set<Node>();
   /** What scripts moved for the actions that wait, so that it goes back if one is refused. */
-  private readonly scriptMoves = new ScriptMoves(() => this.changes?.flush());
+  private readonly scriptMoves = new ScriptMoves(() => this.changes?.flush(), (lists) => this.toServerOrder(lists));
   private readonly texts = new DirectTexts();
   /** What the user made in the page, and the rule for it. */
   private readonly user = new UserState({
@@ -905,13 +905,22 @@ export class LiveTemplateClient {
       }
       this.formLifecycleManager.handleResponse(meta, submission);
     }
+    this.scriptMoves.settle();
+  }
+
+  /** Compares the page again, with the order of the server in these lists. */
+  private toServerOrder(lists: Set<Node>): void {
+    const element = this.wrapperElement;
+    if (!element || this.shown?.element !== element) return;
+    this.memory.toServerOrder(lists);
+    this.domBehindState = true;
+    this.updateInTurn(element, {}, { from: "push" });
   }
 
   /** Hears of the end of each action, one time, the oldest first. */
   private actionEnded(end: ActionEnd): void {
     const { n, result, over, submission, action, automatic, element } = end;
-    if (result !== "refused") this.scriptMoves.keep(n);
-    else if (this.wrapperElement) this.scriptMoves.undo(n, this.wrapperElement);
+    this.scriptMoves.end(n, result === "refused");
     this.user.saveEnds(end);
     if (result !== "lost") return;
     if (over === "socket") this.formLifecycleManager.release(submission);
@@ -1789,7 +1798,10 @@ export class LiveTemplateClient {
       this.logger.error("Failed to send HTTP request:", error);
       // With a status of 4xx, the server did not do the action.
       const { status } = error as { status?: number };
-      if (status && status >= 400 && status < 500 && this.wrapperElement) this.scriptMoves.undo(n, this.wrapperElement);
+      if (status && status >= 400 && status < 500) {
+        this.scriptMoves.end(n, true);
+        this.scriptMoves.settle();
+      }
       this.handleFailedRequest(action, sent);
     }
   }
@@ -2340,7 +2352,7 @@ export class LiveTemplateClient {
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
     const watch = this.changes ?? new Changes(element, this.edited, this.scriptMoves);
-    const hooks = new PageHooks(this.user, this.changes, watch, this.scriptMoves);
+    const hooks = new PageHooks(this.user, this.changes, watch);
     if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
       decide(rules, "z1");
       return false;

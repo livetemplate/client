@@ -22,6 +22,7 @@ export class PageMemory {
   private changed = new Set<Node>();
   /** If nobody saw what the scripts did: the elements that an update looked at after that. */
   private seen: WeakSet<Node> | undefined = new WeakSet();
+  readonly serverOrder = new Set<Node>();
   /** The elements that a script took out of the page and put back. Nobody saw what it did with them outside. */
   readonly back = new Set<Node>();
   /** Custom elements draw themselves on this page, so each update of more than rows runs them, as a full parse in the page does. */
@@ -82,6 +83,13 @@ export class PageMemory {
     }
   }
 
+  /** The next compare gives these elements the order of the server, also where a script sorted them. */
+  toServerOrder(lists: Iterable<Node>): void {
+    this.touch(lists);
+    for (const list of lists) this.serverOrder.add(list);
+    this.scriptChanged(lists);
+  }
+
   /** A script changed the children, an attribute or the text of these nodes. */
   scriptChanged(nodes: Iterable<Node>): void {
     for (const n of nodes) this.changed.add(n);
@@ -101,6 +109,7 @@ export class PageMemory {
       for (let at: Node | null = n; at; at = parentOf(at)) if (without.has(at)) return true;
       return false;
     };
+    this.serverOrder.clear();
     for (const n of this.changed) if (without.size === 0 || (contains(root, n) ? !isIn(n) : !isInPage(n))) this.changed.delete(n);
     for (const n of this.back) {
       if (![...without].some((row) => contains(n, row) || contains(row, n))) this.back.delete(n);

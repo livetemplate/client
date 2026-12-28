@@ -575,7 +575,7 @@ export class Plan {
       texts = [];
     }
     for (const el of gone) this.gone.add(el);
-    if (!unsure) this.keepOrder(places);
+    if (!unsure && !this.memory.serverOrder.has(live)) this.keepOrder(places);
     let last = -1;
     if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push(live);
     return { live, to, texts: [], plans: [], places, end: texts, gone };
