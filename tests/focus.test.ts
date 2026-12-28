@@ -641,6 +641,17 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find(selector));
   });
 
+  it("goes to a new element with autofocus if a script focuses and clicks the button, as a screen reader does", () => {
+    show(`<form name="step"><input name="mail"><button id="go">Next</button></form>`);
+    press(find("[name=mail]"));
+    find("[name=mail]").focus();
+    find("[name=mail]").dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+    find("#go").focus();
+    client.user.focus.sends(find<HTMLFormElement>("form"), [find("form"), find("#go")], () => []);
+    show(`<form name="step"><input name="two" autofocus><button id="go">Next</button></form>`);
+    expect(document.activeElement).toBe(find("[name=two]"));
+  });
+
   it("goes to a new element with autofocus after a button that sends no form", () => {
     click(1, find<HTMLButtonElement>("#out"));
     show(`<button id="out" type="button">Out</button><input name="title" autofocus>`);

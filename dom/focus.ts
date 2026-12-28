@@ -35,6 +35,8 @@ const MOVES = /^(Arrow|Page|Home|End|Escape|Tab|Enter| )/;
 interface Sent {
   /** The open <details> around what the user pressed or chose. */
   menus: readonly Element[];
+  /** What sends: the form, its button, or the element with `lvt-on:`. */
+  by?: readonly Element[];
   /** The last text field or select of the user, if it is in the form that went out. */
   field?: Focused;
   /** The first new element with `autofocus`. */
@@ -110,7 +112,7 @@ export class FocusKeeper {
   sends(form: HTMLFormElement | null, els: readonly Element[], around: (el: Element) => readonly Element[]): void {
     const { field, last, root } = this;
     if (!root || last === null) return; // the change of the field that the user leaves sends it
-    this.sent = { ...this.sent, menus: (last ? [last, ...els] : els).flatMap(around) };
+    this.sent = { ...this.sent, by: els, menus: (last ? [last, ...els] : els).flatMap(around) };
     if (!form && last && els.some((el) => contains(el, last))) this.sent.field = undefined;
     const el = form && field && (sameElement(root, { el: field }) as HTMLInputElement | undefined);
     if (el?.form === form) Object.assign(this.sent, { field: stateOf(el) });
@@ -147,11 +149,12 @@ export class FocusKeeper {
     const at = document.activeElement;
     if (!sent?.isDue) return;
     if (at && isField(at) && canHaveFocus(at)) return void (sent.field = undefined);
-    // An iframe, or an element that a script focused, keeps the focus.
     const goal = this.goal();
     if (!goal || !canHaveFocus(goal.el)) return;
     // An iframe keeps the focus. A new element takes it from no element that a script focused.
-    if (at && at !== document.body && (nameOf(at) === "IFRAME" || (goal.el === sent.next && !(this.last && contains(at, this.last))))) return;
+    // What the user pressed and what sends are not such elements.
+    const isOwn = (el: Element): boolean => (!!this.last && contains(el, this.last)) || !!sent.by?.some((by) => contains(by, el));
+    if (at && at !== document.body && (nameOf(at) === "IFRAME" || (goal.el === sent.next && !isOwn(at)))) return;
     giveFocus(goal.el);
     if (goal.el !== document.activeElement) return this.tryLater(goal.el, sent);
     this.sent = { menus: [] }; // the next step can come with a later update
