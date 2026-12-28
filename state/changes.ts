@@ -1,3 +1,4 @@
+import type { ScriptMoves } from "../dom/script-moves";
 import { contains, countOf, findFrom, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
 
 /** With so many notes, those go that are of elements outside the page. */
@@ -27,7 +28,12 @@ export class Changes {
   private readonly observer = new MutationObserver((records) => this.note(records));
 
   /** `edited`: what the user typed in the editor with the focus, also before the last update. */
-  constructor(readonly element: Element, private readonly edited = new Set<Node>()) {}
+  constructor(readonly element: Element, private readonly edited = new Set<Node>(), private readonly moves?: ScriptMoves) {}
+
+  /** Reads the changes that the observer has not given yet. */
+  flush(): void {
+    this.note(this.observer.takeRecords());
+  }
 
   /** Notes each element that comes into the page. `all`: also each attribute and each text that changes. */
   watch(all = false): this {
@@ -164,6 +170,7 @@ export class Changes {
   }
 
   private note(records: MutationRecord[]): void {
+    if (!this.isPatch) this.moves?.note(records, this.element);
     // The text that the user types in such an element is no change of a script.
     const editor = this.isPatch || records.length === 0 ? null : this.editor();
     for (const { type, target, addedNodes, removedNodes } of records) {

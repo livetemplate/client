@@ -46,6 +46,7 @@ import { ChangeAutoWirer } from "./state/change-auto-wirer";
 import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { errorParts, FULL_PAGE, Repair, type Reply } from "./state/repair";
 import { Changes } from "./state/changes";
+import { ScriptMoves } from "./dom/script-moves";
 import { UserState, type Cause } from "./dom/user-state";
 import { kindOf } from "./dom/controls";
 import { originOf, type Origin as SentFrom } from "./state/origins";
@@ -196,6 +197,8 @@ export class LiveTemplateClient {
   private looksAtAll = false;
   /** What the user typed in an editor of the page, until the user leaves it. */
   private readonly edited = new Set<Node>();
+  /** What scripts moved for the actions that wait, so that it goes back if one is refused. */
+  private readonly scriptMoves = new ScriptMoves(() => this.changes?.flush());
   private readonly texts = new DirectTexts();
   /** What the user made in the page, and the rule for it. */
   private readonly user = new UserState({
@@ -907,6 +910,8 @@ export class LiveTemplateClient {
   /** Hears of the end of each action, one time, the oldest first. */
   private actionEnded(end: ActionEnd): void {
     const { n, result, over, submission, action, automatic, element } = end;
+    if (result !== "refused") this.scriptMoves.keep(n);
+    else if (this.wrapperElement) this.scriptMoves.undo(n, this.wrapperElement);
     this.user.saveEnds(end);
     if (result !== "lost") return;
     if (over === "socket") this.formLifecycleManager.release(submission);
@@ -1023,7 +1028,8 @@ export class LiveTemplateClient {
     if (this.changes?.element !== this.wrapperElement) {
       this.forgetChanges();
       this.memory.touch(undefined); // nobody saw what scripts did until now
-      this.changes = new Changes(this.wrapperElement, this.edited).watch(true);
+      this.changes = new Changes(this.wrapperElement, this.edited, this.scriptMoves).watch(true);
+      this.scriptMoves.listen();
     }
     this.looksAtAll = true;
     attachRegistryRoot(this.registryRoot);
@@ -1166,6 +1172,7 @@ export class LiveTemplateClient {
 
     this.nodeKeys.clear();
     this.memory = new PageMemory(this.nodeKeys);
+    this.scriptMoves.reset();
     this.shown = undefined;
     this.turns.clear();
     this.user.detach();
@@ -1581,6 +1588,8 @@ export class LiveTemplateClient {
     this.lastNoted = sent.n;
     const { n, automatic = false, element } = sent;
     this.user.saveStarts({ n, automatic }, data as Record<string, unknown> ?? {}, from ?? { element });
+    // What the user did not ask for, such as a save during the typing, moved nothing.
+    if (!automatic) this.scriptMoves.claim(n);
   }
 
   /** A save of a field that waits goes out before a click or a submit, and not after it. */
@@ -1778,6 +1787,9 @@ export class LiveTemplateClient {
     } catch (error) {
       if (page !== this.page) return;
       this.logger.error("Failed to send HTTP request:", error);
+      // With a status of 4xx, the server did not do the action.
+      const { status } = error as { status?: number };
+      if (status && status >= 400 && status < 500 && this.wrapperElement) this.scriptMoves.undo(n, this.wrapperElement);
       this.handleFailedRequest(action, sent);
     }
   }
@@ -1806,7 +1818,8 @@ export class LiveTemplateClient {
     });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
-      throw new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`);
+      const error = new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`);
+      throw Object.assign(error, { status: response.status });
     }
     return response;
   }
@@ -2326,8 +2339,8 @@ export class LiveTemplateClient {
     // The action still completed, so updateDOM uses its reply. Without it, an action
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
-    const watch = this.changes ?? new Changes(element, this.edited);
-    const hooks = new PageHooks(this.user, this.changes, watch);
+    const watch = this.changes ?? new Changes(element, this.edited, this.scriptMoves);
+    const hooks = new PageHooks(this.user, this.changes, watch, this.scriptMoves);
     if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
       decide(rules, "z1");
       return false;
@@ -2397,6 +2410,7 @@ export class LiveTemplateClient {
     memory.scriptChanged(changes?.takeChanged() ?? []);
     memory.cameBack(changes?.takeBack() ?? []);
     watch.patch();
+    this.scriptMoves.paused = true;
     this.user.compares();
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
@@ -2417,9 +2431,11 @@ export class LiveTemplateClient {
       patch(element, parsePage(element, full.html), hooks, memory, full);
     } finally {
       if (memory.touchedInUpdate(watch.patched())) wrote = undefined;
+      this.scriptMoves.paused = false;
       if (this.lookAt !== watch) watch.stop();
       // A script can change the page from here on, for example when a field gets the focus back.
-      this.changes = new Changes(element, this.edited).watch(true);
+      this.changes = new Changes(element, this.edited, this.scriptMoves).watch(true);
+      this.scriptMoves.listen();
       emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
     return wrote;

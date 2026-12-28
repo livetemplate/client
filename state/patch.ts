@@ -72,6 +72,8 @@ export interface PatchHooks {
   before(live: Element, to: Element): void;
   /** One call for the top of each new part, when it is in the page. */
   added(el: Element): void;
+  /** The children of this element get another order. */
+  reorders?(parent: Element): void;
   /** One call before the many changes of a large update. */
   many(): void;
   readonly fields: FieldRule;
@@ -410,6 +412,7 @@ class Change {
     }
     const order = at as number[];
     if (order.every((place, i) => i === 0 || order[i - 1] < place)) return;
+    this.hooks.reorders?.(live);
 
     const decide = (weight: (i: number) => number): Segment[] => {
       const run = heaviestRun(order, weight);
