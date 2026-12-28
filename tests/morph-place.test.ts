@@ -8,7 +8,7 @@ function open(live: string) {
   document.body.innerHTML = '<div data-lvt-id="w"></div>';
   const wrapper = document.body.firstElementChild as HTMLElement;
   const client = new LiveTemplateClient();
-  (client as any).focusManager.attach(wrapper);
+  (client as any).user.attach(wrapper);
   const show = (html: string) => client.updateDOM(wrapper, { s: ["", ""], "0": { s: [html] } });
   show(live);
   return { wrapper, client, show };

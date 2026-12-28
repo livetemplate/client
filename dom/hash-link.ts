@@ -12,15 +12,7 @@
 
 import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
-
-/** @internal */
-export function safeMatchesPopoverOpen(el: HTMLElement): boolean {
-  try {
-    return el.matches(":popover-open");
-  } catch {
-    return false;
-  }
-}
+import { isOpenPopover } from "./open-state";
 
 interface HashLinkHandler {
   matches(el: Element): boolean;
@@ -39,7 +31,7 @@ const handlers: HashLinkHandler[] = [
   {
     matches: (el) =>
       el instanceof HTMLElement && el.hasAttribute("popover"),
-    isOpen: (el) => safeMatchesPopoverOpen(el as HTMLElement),
+    isOpen: (el) => isOpenPopover(el),
     open: (el) => {
       if (typeof (el as any).showPopover === "function")
         (el as HTMLElement).showPopover();

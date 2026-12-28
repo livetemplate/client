@@ -5,7 +5,7 @@
 // Semantic: once per element lifetime. An element added to this set will
 // NEVER animate again, even if the same node is updated in place. This is
 // intentional — lvt-fx:animate is an entry animation, not a per-update
-// flash. Morphdom creates fresh DOM nodes for newly-inserted range items
+// flash. An update creates fresh DOM nodes for newly-inserted range items
 // (which are not in the set, so they animate) while reusing nodes for
 // in-place updates (already in the set, so they skip). Use cases that
 // want a visible pulse on every update should reach for lvt-fx:highlight.
@@ -13,7 +13,7 @@ const animatedElements = new WeakSet<Element>();
 
 // Tracks the prior value of the watched attribute for each element using
 // `lvt-fx:scroll="reset-on:<attr>"`. We can't stash the prior value as a
-// data-* attribute — morphdom would diff against it and constantly fight
+// data-* attribute — an update would diff against it and constantly fight
 // the reset. WeakMap auto-cleans when the element is GC'd.
 const scrollResetPriors = new WeakMap<Element, string | null>();
 
@@ -67,7 +67,7 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
     case "animate": {
       // "Entry animation" semantics: play once per element lifetime. Every
       // tree update re-walks lvt-fx:* attributes, so without this guard an
-      // unchanged row re-fires the animation on every patch. Morphdom
+      // unchanged row re-fires the animation on every patch. An update
       // creates fresh DOM nodes for new rows (not in the WeakSet → animate);
       // reused nodes are already in the set and skip.
       if (animatedElements.has(htmlElement)) break;
@@ -174,7 +174,7 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
           // `reset-on:<attr-name>` — reset scrollLeft/scrollTop to 0
           // whenever the value of `<attr-name>` differs from the last
           // render. Use case: an element whose content swaps without the
-          // node itself being replaced (morphdom reuse), where the
+          // node itself being replaced (an update reuses it), where the
           // previous scroll position is meaningless for the new content.
           if (mode.startsWith("reset-on:")) {
             const attrName = mode.slice("reset-on:".length);

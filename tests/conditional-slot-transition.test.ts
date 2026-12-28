@@ -13,13 +13,12 @@
  */
 
 import { KeptRenderer } from "./helpers/kept-renderer";
-import { createLogger } from "../utils/logger";
 
 describe("conditional slot structural transition", () => {
   let renderer: KeptRenderer;
 
   beforeEach(() => {
-    renderer = new KeptRenderer(createLogger({ level: "silent" }));
+    renderer = new KeptRenderer();
   });
 
   it("slot transitioning from empty string to sub-tree with statics renders the statics", () => {

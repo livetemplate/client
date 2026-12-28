@@ -127,7 +127,7 @@ describe("browser bundle public surface", () => {
       "lvt-scroll-away",
       "emit-submitter",
       "lvt-no-intercept",
-      "shadowrootmode",
+      "attachShadow",
       "<root>",
       "applyDifferentialOperations",
       "loadAndApplyUpdate",

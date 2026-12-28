@@ -1,0 +1,143 @@
+import type { Drag } from "../state/patch";
+
+/** A press of the pointer or of a key, and what a script moved of the elements at its place. */
+interface Press {
+  readonly at: ReadonlySet<EventTarget>;
+  /** For each of `at` that a script moved: the list that it left, and the one that it came to. */
+  readonly rows: Map<Node, { from: Node; to?: Node }>;
+  claimed?: boolean;
+}
+
+const newPress = (at: EventTarget[] = []): Press => ({ at: new Set(at), rows: new Map() });
+
+const listsOf = ({ rows }: Press): Node[] => Array.from(rows.values()).flatMap(({ from, to }) => (to ? [from, to] : []));
+
+/**
+ * Which lists the user dragged in. A row is dragged if a script moves an element that
+ * holds the place of the last press. An action that goes out before the next press takes
+ * the list that the row left and the one that it came to. If the server refuses it, these
+ * lists get the order of the server.
+ */
+export class ScriptMoves {
+  private press = newPress();
+  private readonly claims = new Map<number, Press>();
+  /** Lists that get the order of the server as soon as no action with one of them is open. */
+  private readonly owed = new Set<Node>();
+  private keys: EventTarget | undefined;
+  private isDown = false;
+  /** A drag of the browser cancels the pointer while the button is still down. */
+  private isNative = false;
+  private stop: (() => void) | undefined;
+  /** While the client itself moves elements. */
+  paused = false;
+
+  /** `flush` gives this object the changes that nobody read yet. */
+  constructor(
+    private readonly flush: () => void,
+    private readonly restore: (lists: Set<Node>) => void
+  ) {}
+
+  /** Starts to look for the presses of the user. */
+  listen(): void {
+    if (this.stop) return;
+    const start = (e: Event): void => {
+      this.flush();
+      this.press = newPress(e.composedPath());
+      this.settle();
+    };
+    const release = (): void => {
+      this.isDown = false;
+    };
+    const on: [string, (e: Event) => void][] = [
+      ["pointerdown", (e) => {
+        this.isDown = true;
+        this.isNative = false;
+        this.keys = undefined;
+        start(e);
+      }],
+      // Several keys on one element are one press, as when arrows move a row.
+      ["keydown", (e) => {
+        const target = e.composedPath()[0];
+        if (this.isDown || target === this.keys) return;
+        this.keys = target;
+        start(e);
+      }],
+      ["pointerup", release],
+      ["pointercancel", () => this.isNative || release()],
+      ["dragstart", (e) => {
+        this.isNative = true;
+        // An update can take the row out of the page, and then the window does not hear of the end.
+        e.target?.addEventListener("dragend", release, { once: true });
+      }],
+      ["dragend", release],
+      ["drop", release],
+    ];
+    for (const [type, listener] of on) window.addEventListener(type, listener, true);
+    this.stop = () => {
+      for (const [type, listener] of on) window.removeEventListener(type, listener, true);
+    };
+  }
+
+  /** Another page comes. */
+  reset(): void {
+    this.stop?.();
+    this.stop = this.keys = undefined;
+    this.press = newPress();
+    this.isDown = false;
+    this.claims.clear();
+    this.owed.clear();
+  }
+
+  note(records: MutationRecord[]): void {
+    const { at, rows } = this.press;
+    if (this.paused || at.size === 0) return;
+    for (const { type, target, addedNodes, removedNodes } of records) {
+      if (type !== "childList") continue;
+      removedNodes.forEach((n) => {
+        if (at.has(n) && !rows.has(n)) rows.set(n, { from: target });
+      });
+      addedNodes.forEach((n) => {
+        const row = rows.get(n);
+        if (row) row.to = target;
+      });
+    }
+  }
+
+  /** What an update leaves as the user has it, while the pointer is down on a dragged row. */
+  held(): Drag | undefined {
+    this.flush();
+    const lists = this.isDown ? listsOf(this.press) : [];
+    if (lists.length === 0) return undefined;
+    return {
+      rows: new Set(this.press.rows.keys()),
+      lists: new Set(lists),
+      owe: () => lists.forEach((list) => this.owed.add(list)),
+    };
+  }
+
+  /** The action n goes out. */
+  claim(n: number): void {
+    this.flush();
+    this.press.claimed = true;
+    this.claims.set(n, this.press);
+  }
+
+  /** The action n has its end. `settle` then gives the lists of a refused one the order of the server. */
+  end(n: number, refused: boolean): void {
+    this.flush();
+    const press = this.claims.get(n);
+    this.claims.delete(n);
+    if (refused && press) for (const list of listsOf(press)) this.owed.add(list);
+  }
+
+  settle(): void {
+    if (this.owed.size === 0) return;
+    const busy = [...this.claims.values()];
+    // Its action can still come.
+    if (!this.press.claimed) busy.push(this.press);
+    if (busy.some((press) => listsOf(press).some((list) => this.owed.has(list)))) return;
+    const lists = new Set(this.owed);
+    this.owed.clear();
+    this.restore(lists);
+  }
+}

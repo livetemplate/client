@@ -13,6 +13,8 @@ export interface ListChange {
   old: any;
   /** For each row its place in the old list, or -1 for a new row. */
   from: number[];
+  /** The path of its slot, as in the rules. */
+  at: string;
 }
 
 /** The rules that decided, by the lists u and v of core's inspect/stages.json. */
@@ -133,7 +135,7 @@ const GAP = {};
 const FEW = 4;
 
 /** Finds the first row with a key, or gives -1. Rows can become gaps, but not move. */
-export function finder(rows: any[], idKey?: string): (key: string) => number {
+function finder(rows: any[], idKey?: string): (key: string) => number {
   let places: Map<string | undefined, number> | undefined;
   let lookups = 0;
   return (key) => {
@@ -245,6 +247,6 @@ function mergeList(old: any, ops: any[], at: string, said: Said): any {
   }
   closeGaps();
   next.d = rows;
-  said.lists.set(next, { old, from });
+  said.lists.set(next, { old, from, at: at || "Page" });
   return next;
 }

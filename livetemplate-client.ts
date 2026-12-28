@@ -5,15 +5,11 @@
  * following the Phoenix LiveView optimization approach.
  */
 
-import { matches } from "./dom/form-methods";
 import { warnDuplicateKeys } from "./dom/duplicate-keys";
-import { keepChoice, unpickDefault } from "./utils/select-choice";
 import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
-import { controlKey, countControlKeys } from "./utils/control-key";
-import { LOST_PLACE, morphByKey } from "./utils/repeated-keys";
+import { parsePage } from "./utils/parse-page";
 import { decode, IS_PAGE, WIRE, type ErrorMessage, type Message, type PageMessage, type ResultMessage, type UploadMessage } from "./state/decode";
-import { FocusManager } from "./dom/focus-manager";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
 import { LinkInterceptor } from "./dom/link-interceptor";
@@ -22,9 +18,8 @@ import { ObserverManager } from "./dom/observer-manager";
 import { LoadingIndicator } from "./dom/loading-indicator";
 import { FormDisabler } from "./dom/form-disabler";
 import { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
-import { preserveOneShotGuards, reapplyClientOwnedState } from "./dom/client-owned-state";
 import { setupInvokerPolyfill } from "./dom/invoker-polyfill";
-import { setupHashLink, teardownHashLink, openFromHash, safeMatchesPopoverOpen } from "./dom/hash-link";
+import { setupHashLink, teardownHashLink, openFromHash } from "./dom/hash-link";
 import { hydrateRedactedTokens, redactFormData, redactOutgoingMessage } from "./dom/redact";
 import {
   attachRegistryRoot,
@@ -44,19 +39,26 @@ import {
 } from "./attribute-registry";
 import { registerBuiltinHandlers } from "./dom/builtin-handlers";
 import { reportUnclaimedAttributes } from "./attribute-census";
+import type { Merged } from "./state/merge";
 import { TreeRenderer } from "./state/tree-renderer";
-import {
-  RangeDomApplier,
-  RANGE_PLACEHOLDER_ATTR,
-} from "./state/range-dom-applier";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
-import { ChangeAutoWirer, OWN_FORM } from "./state/change-auto-wirer";
-import { NO_NUMBER, OpenActions, type ActionEnd, type OpenAction } from "./state/open-actions";
+import { ChangeAutoWirer } from "./state/change-auto-wirer";
+import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { InOrder } from "./state/in-order";
 import { asPage, type PlacedMessage, SocketSequence } from "./state/socket-sequence";
 import { errorParts, FULL_PAGE, Repair, type Reply, withoutLists } from "./state/repair";
 import { Changes } from "./state/changes";
-import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
+import { ScriptMoves } from "./dom/script-moves";
+import { UserState, type Cause } from "./dom/user-state";
+import { kindOf } from "./dom/controls";
+import { originOf, type Origin as SentFrom } from "./state/origins";
+import { DirectTexts, type TextWrite } from "./state/direct-text";
+import { noteRows } from "./state/note-rows";
+import { PageHooks } from "./state/page-hooks";
+import { NeedsAllRows, PageMemory, patch } from "./state/patch";
+import { fullHTML, render, rowIdsOf } from "./state/render";
+import { Turns } from "./state/turns";
+import { notApplied, UpdateRecord } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
 import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
@@ -103,38 +105,6 @@ export type {
   HandlerCategory,
 } from "./attribute-registry";
 
-// The checked state the server last rendered for each checkbox and radio. It
-// tells "the server changed its mind" from "the server re-rendered what it
-// already had", and the user's pick from the server's (see onBeforeElUpdated).
-const lastRenderedChecked = new WeakMap<Element, boolean>();
-
-// With no record yet, the attribute is still the server's first render.
-function renderedChecked(el: HTMLInputElement): boolean {
-  return lastRenderedChecked.get(el) ?? el.hasAttribute("checked");
-}
-
-// userPicked reports whether the user changed the control since the server
-// last rendered it. A radio group is one choice, so a radio counts as picked
-// when the user chose any radio of its group.
-function userPicked(el: HTMLInputElement): boolean {
-  if (el.type !== "radio" || !el.name) return el.checked !== renderedChecked(el);
-  const root = el.getRootNode() as ParentNode;
-  return Array.from(
-    root.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked')
-  ).some(
-    (radio) =>
-      radio.name === el.name && radio.form === el.form && !renderedChecked(radio)
-  );
-}
-
-/** How often one update compares the page, when morphdom loses its place. */
-const MAX_MORPH_PASSES = 5;
-
-// Input types whose value the user does not type, so the keep-typed-value
-// rule in onBeforeElUpdated leaves them to their own handling. A hidden
-// input's value is the server's, as before.
-const UNTYPED_INPUTS = new Set(["checkbox", "radio", "file", "hidden"]);
-
 /** Core counts these messages, see SocketSequence. */
 function hasPlace(message: Message): message is PlacedMessage {
   return message.kind === "page" || message.kind === "result" || (message.kind === "error" && message.code === "render");
@@ -171,6 +141,13 @@ interface Origin {
   again?: boolean;
 }
 
+/** An update of the server on its way through `updateDOM`, which a page can replace. */
+interface SentUpdate {
+  readonly cause: Cause;
+  /** Set as soon as the client changes the page. */
+  rules?: UpdateRules;
+}
+
 const UPLOAD_REFUSED = "The server refused the upload";
 
 /** Why the app refused an upload. Its action is upload_<field>_complete. */
@@ -179,18 +156,20 @@ function refusalOf({ errors, action }: ResponseMetadata): string {
   return errors?.[field] ?? Object.values(errors ?? {})[0] ?? UPLOAD_REFUSED;
 }
 
-/**
- * Gives an element of a document that is not shown its new HTML. A <noscript> has
- * only text where scripts run, so HTML with one is parsed in the shown document.
- */
-function fill(wrapper: Element, html: string): void {
-  if (!/<noscript[\s>]/i.test(html)) {
-    wrapper.innerHTML = html;
-    return;
-  }
-  const shown = document.createElement(wrapper.tagName);
-  shown.innerHTML = html;
-  wrapper.replaceChildren(...Array.from(shown.childNodes));
+function decide({ z }: UpdateRules, rule: string): void {
+  z.push({ rule, at: "Page", applied: true, because: "" });
+}
+
+/** The page is compared again, because the first way did not work. */
+function decideAgain(rules: UpdateRules, because: string): void {
+  Object.assign(rules.z[0], { applied: false, because });
+  decide(rules, "z8");
+}
+
+/** Whether a message has some HTML of the template. */
+function hasStatics(node: any): boolean {
+  if (!node || typeof node !== "object") return false;
+  return Array.isArray(node.s) || Object.values(node).some(hasStatics);
 }
 
 /** The fields of a form that goes as multipart. A name with more than one value has a list. */
@@ -206,7 +185,7 @@ function fieldsOf(form: FormData): Record<string, unknown> {
 
 /** What the client knows about a message that it sends. */
 type Known = Pick<OpenAction, "submission" | "element" | "automatic" | "upload">;
-type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number };
+type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number; from?: SentFrom };
 
 /**
  * Whether to show the error of a request for a page: a 4xx at once, another error after the
@@ -230,15 +209,51 @@ interface Passed {
 
 export class LiveTemplateClient {
   private readonly treeRenderer: TreeRenderer;
-  private readonly rangeDomApplier: RangeDomApplier;
   private readonly nodeKeys = new NodeKeys();
+  private readonly turns: Turns;
   /** The page does not show the tree: an update waits or failed. */
   private domBehindState = false;
+  /**
+   * What an element of the page shows. It is older than the tree of `treeRenderer` when an
+   * update waits, and it stays as it is after an error, also if Patch changed a part.
+   */
+  private shown: { element: Element; tree: TreeNode } | undefined;
+  /** What Patch remembers of the page: also the elements that did not take their last update. */
+  private memory = new PageMemory(this.nodeKeys);
   /** The stage of the update that runs now. */
   private stage: "merge" | "render" | "patch" = "merge";
   /** Without it, the next look for lvt-* attributes reads the full page. */
   private changes: Changes | undefined;
-  private readonly focusManager: FocusManager;
+  /** The changes of the update that runs now, for the look after it. */
+  private lookAt: Changes | undefined;
+  /** The handlers start again, so the next look for lvt-* attributes reads the full page. */
+  private looksAtAll = false;
+  /** What the user typed in an editor of the page, until the user leaves it. */
+  private readonly edited = new Set<Node>();
+  /** What scripts moved for the actions that wait, so that it goes back if one is refused. */
+  private readonly scriptMoves = new ScriptMoves(() => this.changes?.flush(), (lists) => this.toServerOrder(lists));
+  private readonly texts = new DirectTexts();
+  /** What the user made in the page, and the rule for it. */
+  private readonly user = new UserState({
+    newest: () => this.actions.newest,
+    wrote: (el) => {
+      this.changeAutoWirer.forget(el);
+      if (el instanceof HTMLInputElement && el.type === "file") this.uploadHandler.inputEmptied(el);
+    },
+    writesTicks: (name) => this.changeAutoWirer.getBoundFields().get(name) === "attribute",
+    served: () => this.shown && parsePage(this.shown.element, fullHTML(this.shown.tree)),
+    unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
+  });
+  /** The next first tree is of a new connection. */
+  private awaitsFirstTree = false;
+  /** The replies that ended while the page did not show them. The next full page can have their values. */
+  private endedUnseen: EndedAction[] = [];
+  /** By the tree: the updates of the server. An update of a page script is a push. */
+  private readonly sent = new WeakMap<TreeNode, SentUpdate>();
+  /** The one that the page gets now. */
+  private sentNow: SentUpdate | undefined;
+  /** The last action whose fields the rule knows. */
+  private lastNoted = 0;
   private readonly logger: Logger;
 
   // Transport properties
@@ -350,7 +365,8 @@ export class LiveTemplateClient {
   private readonly repair = new Repair({
     ask: (newer) => this.askForFullPage(newer),
     use: (replies) => {
-      this.useReplies(replies);
+      this.endedUnseen.push(...replies.flatMap((reply) => this.endsOf(reply)));
+      this.useReplies(replies, undefined, true);
       for (const { meta, used } of replies) if (meta && !used) this.dispatchUpdated(meta, { ok: false, y: [], z: [] });
     },
     showRest: (reply) => this.showRest(reply),
@@ -486,17 +502,15 @@ export class LiveTemplateClient {
       },
     ];
 
-    this.treeRenderer = new TreeRenderer(this.logger.child("TreeRenderer"));
-    this.rangeDomApplier = new RangeDomApplier({
-      logger: this.logger.child("RangeDomApplier"),
-      nodeKeys: this.nodeKeys,
-      renderItem: (item, statics) => this.treeRenderer.renderRangeItem(item, statics),
-      renderSlot: (item, slot) => this.treeRenderer.renderSlot(item, slot),
-      onNodeAdded: (row) => this.changes?.add(row),
-    });
-    this.focusManager = new FocusManager(this.logger.child("FocusManager"));
+    this.treeRenderer = new TreeRenderer();
+    this.turns = new Turns(this.logger);
 
-    this.formLifecycleManager = new FormLifecycleManager();
+    this.formLifecycleManager = new FormLifecycleManager({
+      newest: () => this.actions.newest,
+      isNewer: (control, n) => this.user.isNewer(control, n),
+      reset: (control) => this.user.reset(control),
+      unlocked: () => this.user.focus.unlocked(),
+    });
     this.loadingIndicator = new LoadingIndicator();
     this.formDisabler = new FormDisabler();
 
@@ -551,6 +565,7 @@ export class LiveTemplateClient {
         getRateLimitedHandlers: () => this.rateLimitedHandlers,
         parseValue: (value: string) => this.parseValue(value),
         send: (message: any, submission?: number) => {
+          this.sendWaitingChanges(message);
           if (submission === undefined) this.send(message);
           else this.passOn(message, { submission, element: this.formLifecycleManager.form(submission) });
         },
@@ -560,7 +575,10 @@ export class LiveTemplateClient {
           formData: FormData,
           submission?: number,
           dialog?: boolean
-        ) => this.sendHTTPMultipart(form, action, formData, submission, dialog),
+        ) => {
+          this.changeAutoWirer.flush(form, fieldsOf(formData));
+          this.sendHTTPMultipart(form, action, formData, submission, dialog);
+        },
         setActiveSubmission: (
           form: HTMLFormElement | null,
           button: HTMLButtonElement | null,
@@ -584,7 +602,7 @@ export class LiveTemplateClient {
         getWrapperElement: () => this.wrapperElement,
         handleNavigationResponse: (html: string, destinationHref: string) =>
           this.handleNavigationResponse(html, destinationHref),
-        sendNavigate: (href: string) => this.sendNavigate(href),
+        sendNavigate: (href) => this.sendNavigate(href),
         // Only take the in-band fast path when the WS is actually OPEN.
         // If WS is CONNECTING or CLOSED, falling through to the normal fetch
         // path is safer: pushState fires after the fetch resolves (not before),
@@ -610,6 +628,7 @@ export class LiveTemplateClient {
       {
         getWrapperElement: () => this.wrapperElement,
         send: (message) => this.passOn(message, { automatic: true }),
+        canRepeat: (el) => this.user.canRepeat(el),
       },
       this.logger.child("ChangeAutoWirer")
     );
@@ -620,6 +639,7 @@ export class LiveTemplateClient {
       logger: this.logger.child("Transport"),
       onConnected: () => {
         this.ws = this.webSocketManager.getSocket();
+        this.awaitsFirstTree = true;
         this.shownAnswers = [];
         this.beforeSocket = this.actions.newest;
         this.logger.info("WebSocket connected");
@@ -638,10 +658,10 @@ export class LiveTemplateClient {
       onDisconnected: () => {
         this.questions.forEach((end) => end(false));
         this.sequence.close();
+        this.ws = null;
         this.repair.closed();
         this.actions.socketClosed();
         this.uploadHandler.connectionLost();
-        this.ws = null;
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
         this.wrapperElement?.dispatchEvent(new Event("lvt:disconnected"));
@@ -926,6 +946,10 @@ export class LiveTemplateClient {
    * is plain text, and document.title never parses it as HTML.
    */
   private actOnPage(message: PageMessage, from: Origin): void {
+    this.turns.take(() => this.useMessage(message, from));
+  }
+
+  private useMessage(message: PageMessage, from: Origin): void {
     const { update } = message;
     if (!this.isInitialized) {
       this.loadingIndicator.hide();
@@ -957,16 +981,17 @@ export class LiveTemplateClient {
     // rendered templates are detected as they appear in updates.
     this.changeAutoWirer.analyzeStatics(update.tree);
 
+    const cause = { ...this.causeOfPage(message, reply), uploads: update.uploads };
     const record = update.number === undefined ? undefined : new UpdateRecord(element, message, before);
     this.record = record;
-    let rules: UpdateRules;
+    let shown: UpdateRules | undefined;
     try {
-      this.keepsFiles = update.uploads === true;
-      rules = this.updateDOM(element, update.tree);
+      shown = this.updateInTurn(element, update.tree, cause);
     } finally {
       this.record = undefined;
-      this.keepsFiles = false;
     }
+    const rules: UpdateRules = shown ?? { ok: true, y: [], z: [] };
+    const isDecided = shown?.ok === true;
     const tell = () => {
       if (record && !from.again) this.sendRecord(record.message(rules), from.overSocket);
     };
@@ -978,7 +1003,7 @@ export class LiveTemplateClient {
       tell(); // the errors come from the answers before, and not from this message
       this.showErrors(element, replies);
     }
-    this.useReplies(done);
+    this.useReplies(done, isDecided ? reply : undefined);
     this.keepAnswer(reply, before, done);
     this.showTags(update);
     if (!fullOverHTTP) tell();
@@ -986,7 +1011,7 @@ export class LiveTemplateClient {
     // The newest one last, because it wins.
     for (const { message, used } of again.sort((a, b) => (a.answers ?? 0) - (b.answers ?? 0))) {
       const { tree, title, tags } = message!.update;
-      this.actOnPage(used ? { ...message!, update: { tree, title, tags } } : message!, { again: true });
+      this.useMessage(used ? { ...message!, update: { tree, title, tags } } : message!, { again: true });
     }
   }
 
@@ -1000,8 +1025,9 @@ export class LiveTemplateClient {
     if (this.useHTTP || !this.wrapperElement) return;
     const message = reply.message!;
     const tree = withoutLists(message.update.tree, this.getTreeState());
-    const rules = this.updateDOM(this.wrapperElement, tree);
-    this.useReplies([reply]);
+    const shown = this.updateInTurn(this.wrapperElement, tree, this.causeOf(reply));
+    const rules: UpdateRules = shown ?? { ok: true, y: [], z: [] };
+    this.useReplies([reply], shown?.ok === true ? reply : undefined);
     if (reply.meta) this.dispatchUpdated(reply.meta, rules);
     reply.used = true;
     reply.message = { ...message, update: { ...message.update, tree } };
@@ -1025,7 +1051,7 @@ export class LiveTemplateClient {
   }
 
   private replyIn(message: PageMessage, from: Origin): Reply {
-    const { meta, answers, reset } = message.update;
+    const { meta, answers, reset, read } = message.update;
     const { actions, formLifecycleManager: forms } = this;
     const found = meta && actions.answer(answers, meta.action, message.update.order, from.overSocket);
     let submission = found ? (found.action.submission ?? 0) : forms.named(meta?.action);
@@ -1041,14 +1067,43 @@ export class LiveTemplateClient {
       meta,
       answers: found?.action.n ?? answers,
       reset,
+      read,
       submission,
       message: from.overSocket || from.again || isOld ? undefined : message,
       late,
     };
   }
 
-  private useReplies(replies: Reply[]): void {
-    for (const { meta, answers, submission, used } of replies) {
+  private causeOfPage({ update: { meta, tree } }: PageMessage, reply: Reply): Cause {
+    const { reset } = reply;
+    if (this.awaitsFirstTree && tree.s && reply.answers === undefined) {
+      return { from: "connect", ended: this.endedUnseen, reset };
+    }
+    if (meta?.action === FULL_PAGE) {
+      return { from: "full", held: this.repair.held.flatMap((held) => this.endsOf(held)), reset };
+    }
+    return this.causeOf(reply);
+  }
+
+  /** The cause that a reply is. A later result of an action has its number, and ends nothing. */
+  private causeOf(reply: Reply): Cause {
+    const { answers: n, reset, read } = reply;
+    const from = n === undefined ? "push" : { n, automatic: this.actions.isAutomatic(n) };
+    return { from, ended: this.endsOf(reply), reset, read };
+  }
+
+  private endsOf({ meta, answers, used }: Reply): EndedAction[] {
+    if (!meta || answers === undefined || used) return [];
+    return this.actions.ending(answers, meta.success ? "accepted" : "refused");
+  }
+
+  /** `decided`: the rule for the fields had this one with its update. `unseen`: the page never shows these. */
+  private useReplies(replies: Reply[], decided?: Reply, unseen = false): void {
+    for (const reply of replies) {
+      const { meta, answers, submission, used } = reply;
+      if (reply !== decided && !used && (!unseen || answers !== undefined)) {
+        this.user.decide({ ...this.causeOf(reply), unseen });
+      }
       if (!meta || used) continue;
       if (meta.noMethod) {
         this.logger.warn(`No method has the name of the button "${meta.action}". It only closes its dialog.`);
@@ -1060,14 +1115,31 @@ export class LiveTemplateClient {
       }
       this.formLifecycleManager.handleResponse(meta, submission);
     }
+    this.scriptMoves.settle();
+  }
+
+  /** Compares the page again, with the order of the server in these lists. */
+  private toServerOrder(lists: Set<Node>): void {
+    const element = this.wrapperElement;
+    if (!element || this.shown?.element !== element) return;
+    this.memory.toServerOrder(lists);
+    this.domBehindState = true;
+    this.updateInTurn(element, {}, { from: "push" });
   }
 
   /** Hears of the end of each action, one time, the oldest first. */
-  private actionEnded({ n, result, over, submission, action, withoutAnswer }: ActionEnd): void {
+  private actionEnded(end: ActionEnd): void {
+    const { n, result, over, submission, action, automatic, element, withoutAnswer } = end;
     const meta = withoutAnswer ? { success: true, errors: {}, action } : undefined;
     this.uploadEnds.get(n)?.(meta); // after its answer, this does nothing
     if (meta && submission) this.formLifecycleManager.handleResponse(meta, submission);
-    if (result === "lost" && (over === "socket" || over === "posted")) this.formLifecycleManager.release(submission);
+    this.scriptMoves.end(n, result === "refused");
+    this.user.saveEnds(end);
+    if (result !== "lost") return;
+    if (over === "socket" || over === "posted") this.formLifecycleManager.release(submission);
+    // With a socket, a later message can be the reason that it has no answer.
+    if (this.ws || !automatic || action !== "change" || !element) return;
+    if (!this.user.isInLaterAction(element, n)) this.changeAutoWirer.sendAgain(element as HTMLElement);
   }
 
   /** Puts the errors of the answers back that the full page over HTTP does not have. */
@@ -1077,7 +1149,7 @@ export class LiveTemplateClient {
       const { meta, message } = reply;
       if (!message || !meta || meta.success || (reply.used && reply !== newest)) continue;
       const parts = errorParts(message.update.tree, this.getTreeState(), Object.values(meta.errors ?? {}));
-      if (parts && !this.updateDOM(element, parts).ok) {
+      if (parts && this.updateInTurn(element, parts, { from: "push" })?.ok === false) {
         this.repair.took(false, { submission: 0 });
         return;
       }
@@ -1167,6 +1239,7 @@ export class LiveTemplateClient {
 
     this.pageTags ??= new PageTags(this.wrapperElement);
     this.pageToken.connectTo(this.wrapperElement.getAttribute(PAGE_ATTRIBUTE));
+    this.user.attach(this.wrapperElement);
     this.webSocketManager.disconnect();
 
     // Arm everything that sends before the handshake, not after it: on a
@@ -1186,8 +1259,13 @@ export class LiveTemplateClient {
     this.eventDelegator.setupWindowEventDelegation();
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
-    this.forgetChanges();
-    this.changes = new Changes(this.wrapperElement);
+    if (this.changes?.element !== this.wrapperElement) {
+      this.forgetChanges();
+      this.memory.touch(undefined); // nobody saw what scripts did until now
+      this.changes = new Changes(this.wrapperElement, this.edited, this.scriptMoves).watch(true);
+      this.scriptMoves.listen();
+    }
+    this.looksAtAll = true;
     attachRegistryRoot(this.registryRoot);
 
     let connectionResult;
@@ -1214,6 +1292,7 @@ export class LiveTemplateClient {
         this.logger.info("WebSocket not available, using HTTP mode");
         this.options.onConnect?.();
         if (connectionResult.initialState && this.wrapperElement) {
+          this.awaitsFirstTree = true;
           this.act(connectionResult.initialState);
         } else if (this.isLoadingPage) {
           this.askAgain(connectionResult.reason === "failed");
@@ -1242,9 +1321,6 @@ export class LiveTemplateClient {
 
       setupInvokerPolyfill();
       setupHashLink();
-
-      // Initialize focus tracking
-      this.focusManager.attach(this.wrapperElement);
 
       this.setupInfiniteScroll();
 
@@ -1331,12 +1407,19 @@ export class LiveTemplateClient {
     }
 
     this.nodeKeys.clear();
-    this.focusManager.reset();
+    this.memory = new PageMemory(this.nodeKeys);
+    this.scriptMoves.reset();
+    this.shown = undefined;
+    this.turns.clear();
+    this.user.detach();
+    this.awaitsFirstTree = false;
+    this.endedUnseen = [];
     this.formLifecycleManager.reset();
     this.repair.reset();
     this.actions.reset();
     this.uploadEnds.forEach((end) => end());
     this.resetSessionState();
+    this.forgetChanges();
   }
 
   // resetSessionState forgets the session. Called by disconnect(), which also forgets
@@ -1352,9 +1435,10 @@ export class LiveTemplateClient {
     this.treeRenderer.reset();
     this.shownAnswers = [];
     this.inOrder.forget();
-    this.rangeDomApplier.endUpdate();
     this.domBehindState = false;
-    this.forgetChanges();
+    // The notes about the scripts stay, because the page stays too.
+    this.lookAt = undefined;
+    this.looksAtAll = true;
     this.observerManager.teardown();
     this.changeAutoWirer.teardown();
     this.loadingIndicator.hide();
@@ -1523,7 +1607,7 @@ export class LiveTemplateClient {
       // Note: we intentionally do NOT check readyState !== 1 (OPEN)
       // because iOS 15+ can leave zombie sockets that report OPEN while
       // the underlying TCP connection is dead. Always reconnecting after
-      // a long background is cheap (morphdom diffs produce no DOM changes
+      // a long background is cheap (an equal tree changes nothing on the page
       // on a healthy connection) and handles the zombie case.
       // A lost socket (wsLost) passes too: it is in HTTP mode with no
       // transport, which would otherwise read as "intentionally disconnected".
@@ -1577,6 +1661,7 @@ export class LiveTemplateClient {
       if (this.useHTTP) {
         this.ws = null;
         if (result.initialState && this.wrapperElement) {
+          this.awaitsFirstTree = true;
           this.act(result.initialState);
         }
       }
@@ -1762,6 +1847,8 @@ export class LiveTemplateClient {
   send(message: any): void {
     const { n = this.actions.next(), ...known } = this.sends.get(message) ?? {};
     const sent: Sent = { n, ...known };
+    sent.from ??= originOf(message);
+    if (sent.from?.event === "input") sent.automatic = true;
     if (this.sends.has(message)) this.sends.set(message, known); // the same message, sent again, has a new number
     else this.findOrigin(message, sent);
     if (message === this.passed?.message) this.passed!.isOut = true;
@@ -1814,13 +1901,37 @@ export class LiveTemplateClient {
   private startWaiting(over: OpenAction["over"], sent: Sent, action?: string, data?: object): void {
     if (over !== "request" && NO_NUMBER.has(action!)) return;
     if (over === "request" && sent.submission !== undefined) this.formLifecycleManager.waitForRequest(sent.submission);
-    this.actions.sent({ ...sent, over, action, data: { ...data } });
+    const { from, ...known } = sent;
+    if (known.automatic) known.element ??= from?.element;
+    this.actions.sent({ ...known, over, action, data: { ...data } });
+    if (sent.n <= this.lastNoted) return; // it waited in the queue
+    this.lastNoted = sent.n;
+    const { n, automatic = false, element } = sent;
+    this.user.saveStarts({ n, automatic }, data as Record<string, unknown> ?? {}, from ?? { element });
+    // What the user did not ask for, such as a save during the typing, moved nothing.
+    if (!automatic) this.scriptMoves.claim(n);
+  }
+
+  /** A save of a field that waits goes out before a click or a submit, and not after it. */
+  private sendWaitingChanges(message: any): void {
+    const { element, event } = originOf(message) ?? {};
+    if (!element) return;
+    if (event === "submit") this.changeAutoWirer.flush(element as HTMLFormElement, message.data);
+    else if (event === "click" || element.hasAttribute("lvt-key")) this.changeAutoWirer.flush();
+  }
+
+  /** The message has a field, so the user can have a text in it. */
+  private hasFields({ automatic, element, from }: Sent): boolean {
+    const origin = from?.element ?? element;
+    return !!automatic || origin instanceof HTMLFormElement || (!!origin && !!kindOf(origin));
   }
 
   private sendFor(message: any, sent: Sent): void {
     // The parts of an upload are no act of the user.
     if (message.action !== "upload_chunk" && message.action !== "upload_complete") this.repair.userActs();
     message = redactOutgoingMessage(message);
+    // Core then says which fields the app read: see UpdateResponse.read.
+    if (this.hasFields(sent) && !NO_NUMBER.has(message.action) && message.action !== "upload_complete") message = { ...message, reads: true };
     if (this.pendingSends) {
       this.startWaiting("queue", sent, message.action, message.data);
       this.pendingSends.push({ message, sent, send: this.send });
@@ -1943,6 +2054,7 @@ export class LiveTemplateClient {
     this.liveUrlOverride = newLiveUrl;
     this.webSocketManager.setLiveUrl(newLiveUrl);
     this.logger.debug("sendNavigate", { href, data });
+    this.changeAutoWirer.flush(); // the next page can have other values
     this.send({ action: "__navigate__", data });
     return true;
   }
@@ -1998,6 +2110,12 @@ export class LiveTemplateClient {
     } catch (error) {
       if (page !== this.page) return;
       this.logger.error("Failed to send HTTP request:", error);
+      // With a status of 4xx, the server did not do the action.
+      const { status } = error as { status?: number };
+      if (status && status >= 400 && status < 500) {
+        this.scriptMoves.end(n, true);
+        this.scriptMoves.settle();
+      }
       if (ws !== null && ws === this.ws && this.sequence.isKnown && canBeAtCore(error)) {
         this.sequence.requestEnded(n); // the socket can have the result already
         if (await this.serverHas(n)) {
@@ -2574,27 +2692,70 @@ export class LiveTemplateClient {
   /**
    * Update a live DOM element with new tree data
    * @param element - DOM element containing the LiveTemplate content (the wrapper div)
-   * @param update - Tree update object from LiveTemplate server
+   * @param update - Tree update object from LiveTemplate server. The client keeps parts of
+   * it, so do not change it after the call.
    * @param meta - Optional metadata about the update (action, success, errors)
    * @returns The rules that decided how the page changes, and ok. When ok is false, the
    * page is wrong: ask the server for the full tree, and call this again with it and
-   * with the same meta, because no form got the reply yet.
+   * with the same meta, because no form got the reply yet. If a page script calls this
+   * while an update changes the page, or while others wait, the new update waits too. Its
+   * result then has no rules, and ok says nothing about it.
    */
   updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
+    let rules: UpdateRules = { ok: true, y: [], z: [] };
+    this.turns.take(() => (rules = this.updateNow(element, update, meta)));
+    return rules;
+  }
+
+  /**
+   * A page can replace `updateDOM`, so the messages of the server go through it too. Such
+   * a function can give back anything, and it can call the one of the client later or never.
+   * So the rules do not come from it. Undefined if the page did not change yet.
+   */
+  private updateInTurn(element: Element, update: TreeNode, cause: Cause): UpdateRules | undefined {
+    const sent: SentUpdate = { cause };
+    this.sent.set(update, sent);
+    this.sentNow = sent;
+    try {
+      this.turns.asPart(() => void this.updateDOM(element, update));
+    } finally {
+      this.sentNow = undefined;
+    }
+    return sent.rules;
+  }
+
+  private updateNow(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
     const rules: UpdateRules = { ok: true, y: [], z: [] };
+    const known = this.sent.get(update) ?? this.sentNow; // the page can give a copy of the tree
+    const sent = known?.rules ? undefined : known;
+    if (sent) sent.rules = rules;
+    const cause: Cause = sent?.cause ?? { from: "push" };
+    this.keepsFiles = cause.uploads === true;
+    this.user.start(element, cause);
     let changed: boolean;
     try {
-      changed = this.changePage(element, update, rules);
+      changed = this.turns.change(() => this.changePage(element, update, rules));
     } catch (error) {
       this.logger.error(`An update of the page failed in ${this.stage}:`, error);
       rules.ok = false;
       rules.failed = { stage: this.stage, because: String(error) };
+      // The old tree stays, and the next update compares the full page with it.
       this.domBehindState = true;
+      if (this.stage === "patch") this.memory.broke(element);
       this.forgetChanges();
-      this.focusManager.restoreFocusedElement();
+      this.user.focus.giveBack();
+      this.user.end();
+      if (sent && sent !== this.sentNow) this.repair.took(false, { submission: 0 }); // nobody waits for the result
       return rules;
     } finally {
       this.record?.endOfMorph();
+      this.keepsFiles = false;
+    }
+    if (changed) this.user.focus.giveBack();
+    this.user.end(cause, changed);
+    if (cause.from === "connect" || cause.from === "full") {
+      this.endedUnseen = [];
+      this.awaitsFirstTree = false;
     }
     if (changed) this.afterChange(element);
     if (meta) {
@@ -2606,619 +2767,139 @@ export class LiveTemplateClient {
   /** Merge, Render and Patch. Returns false when the page stays as it is. */
   private changePage(element: Element, update: TreeNode, rules: UpdateRules): boolean {
     this.stage = "merge";
-    this.rangeDomApplier.endUpdate(); // an earlier update may have stopped early
     if (this.changes?.element !== element) this.forgetChanges();
-    const domBehindState = this.domBehindState;
+    const { record, domBehindState } = this;
+    const merged = this.treeRenderer.applyUpdate(update, record?.merge);
+    this.stage = "render";
+    record?.merged(merged.tree);
+    if (this.writeTexts(element, update, merged)) {
+      decide(rules, "z7");
+      return true;
+    }
 
-    // Apply update to internal state and get reconstructed HTML.
-    // A top-level list that canApplyTargeted accepts comes as targetedOps for the
-    // DOM, and its rows are not in the HTML. The page keeps its other rows.
-    const { record } = this;
-    const result = this.treeRenderer.applyUpdate(update, {
-      rules: record?.merge,
-      onMerged: (tree) => {
-        this.stage = "render";
-        record?.merged(tree);
-      },
-      canApplyTargeted: (rangeStructure, rangePath, alone, listsWith) => {
-        // An in-place update touches only the rows it names, so it can't show
-        // what an earlier, deferred update changed.
-        if (domBehindState) return { ok: false, rule: "y2" };
-        return this.rangeDomApplier.canApplyTargeted(
-          element,
-          rangeStructure,
-          rangePath,
-          alone,
-          listsWith
-        );
-      },
-    });
-    rules.y = result.lists;
-    const decide = (rule: string) =>
-      rules.z.push({ rule, at: "Page", applied: true, because: "" });
+    // The action still completed, so updateDOM uses its reply. Without it, an action
+    // that changes nothing leaves its form locked. A page that waits for an earlier
+    // update, or that has an element that did not take it, is compared in any case.
+    const watch = this.changes ?? new Changes(element, this.edited, this.scriptMoves);
+    const hooks = new PageHooks(this.user, this.changes, watch, this.scriptMoves.held());
+    if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
+      decide(rules, "z1");
+      return false;
+    }
+    const { shown } = this;
+    const isAsShown = shown?.element === element && !domBehindState && this.isRight;
+    if (!isAsShown) this.texts.forget();
+    const wrote = this.show(element, merged, hooks, watch, rules);
+    if (wrote && isAsShown) this.texts.learn(element, shown.tree, merged.tree, update, wrote);
+    else this.texts.forget();
+    this.treeRenderer.keep(merged.tree);
+    this.shown = { element, tree: merged.tree };
+    this.domBehindState = false;
+    if (!shown) this.noteRowsLater();
+    return true;
+  }
 
-    // Helper to recursively check if there are any statics in the tree
-    const hasStaticsInTree = (node: any): boolean => {
-      if (!node || typeof node !== "object") return false;
-      if (node.s && Array.isArray(node.s)) return true;
-      return Object.values(node).some((v) => hasStaticsInTree(v));
+  /** After the first tree, when the browser has time: see `noteRows`. */
+  private noteRowsLater(): void {
+    const { shown } = this;
+    const note = (): void => {
+      const { changes, memory } = this;
+      if (!shown || this.shown !== shown || this.domBehindState || !memory.isRight || !changes?.isQuiet) return;
+      noteRows(shown.element, shown.tree, memory);
     };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(note, { timeout: 1000 });
+    else setTimeout(note, 50);
+  }
 
-    // A page that waits for an earlier update is compared in any case.
-    if (!result.changed && !hasStaticsInTree(update) && !domBehindState) {
-      // The action still completed, so updateDOM uses its reply. Without it, an
-      // action that changes nothing leaves its form locked.
-      decide("z1");
-      return false;
-    }
+  /** The page is as the last tree says, but not in an element that the client leaves alone. */
+  private get isRight(): boolean {
+    return this.memory.isRight && !this.user.owes && !!this.changes?.isQuiet;
+  }
 
-    // Create a temporary wrapper to hold the new content
-    // We need to create a DOM element of the same type as 'element' to avoid browser HTML corrections
-    // For example, if we put <tr> elements in a <div>, the browser strips them out
-    // Its document is not shown. In the shown one, Chrome can need 25 s for 10,000
-    // forms that a script has read.
-    const tempWrapper = document.implementation
-      .createHTMLDocument("")
-      .createElement(element.tagName);
+  /** The short way for a message that changes only texts of which the place is known. */
+  private writeTexts(element: Element, update: TreeNode, { tree, changed }: Merged): boolean {
+    const { changes, shown } = this;
+    if (!changed || !changes || this.looksAtAll || this.record || this.domBehindState || this.memory.hasDrawn || shown?.element !== element) return false;
+    const writes = this.texts.find(shown.tree, tree, update);
+    if (!writes || !this.isRight) return false;
+    for (const [node, text] of writes) node.data = text;
+    changes.leaveOut();
+    this.treeRenderer.keep(tree);
+    this.shown = { element, tree };
+    this.lookAt = changes;
+    return true;
+  }
 
-    if (this.logger.isDebugEnabled()) {
-      this.logger.debug("[updateDOM] element.tagName:", element.tagName);
-      this.logger.debug(
-        "[updateDOM] result.html (first 500 chars):",
-        result.html.substring(0, 500)
-      );
-      this.logger.debug(
-        "[updateDOM] Has <table> tag:",
-        result.html.includes("<table>")
-      );
-      this.logger.debug(
-        "[updateDOM] Has <tbody> tag:",
-        result.html.includes("<tbody>")
-      );
-      this.logger.debug(
-        "[updateDOM] Has <tr> tag:",
-        result.html.includes("<tr")
-      );
-    }
-
-    // Use DOMParser when the HTML contains <script> tags. Browsers'
-    // innerHTML parser handles scripts specially and can create phantom
-    // duplicate DOM nodes after the closing tag. DOMParser doesn't have
-    // this quirk because it returns a standalone document.
-    //
-    // Regex /<script[\s>]/i is more precise than a bare "<script" string
-    // match: it avoids false positives from words ending in "script" that
-    // aren't a tag (e.g. "noscript"), while still matching <script>,
-    // <script type="..."> and <SCRIPT> case-insensitively.
-    // Note: it can still match <script inside attribute values or HTML
-    // comments — a false positive is harmless (DOMParser is always safe;
-    // we just pay a small allocation cost for the parse).
-    //
-    // Wrap with the same tagName as the target element (not a hard-coded
-    // <div>) so that DOMParser applies the correct HTML parsing rules.
-    // Wrapping <tr>/<td>/<option> content in a <div> can trigger
-    // browser re-parenting; using the real container tag avoids that.
-    if (/<script[\s>]/i.test(result.html)) {
-      // Guard: <body> and <html> cannot be used as wrapper tags for
-      // parseFromString — doc.body.firstElementChild would return the
-      // first child of body, not the body itself, discarding the wrap.
-      // Fall back to <div> for these edge cases; updateDOM is called on
-      // the lvt wrapper div in practice, so this branch is defensive.
-      const rawTag = element.tagName.toLowerCase();
-      const wrapTag = (rawTag === "body" || rawTag === "html") ? "div" : rawTag;
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(
-        `<${wrapTag}>${result.html}</${wrapTag}>`,
-        "text/html"
-      );
-      const root = doc.body.firstElementChild;
-      if (root) {
-        // Array.from snapshots the live NodeList before replaceChildren
-        // starts moving nodes, keeping iteration stable.
-        //
-        // Note: DOMParser still re-parents bare table-cell content (tr/td
-        // without surrounding table+tbody) even when wrapTag matches.
-        // Slots rendered into table-cell elements with <script> tags are
-        // an edge case; a follow-up can add a full-table wrapper for those.
-        tempWrapper.replaceChildren(...Array.from(root.childNodes));
-      } else {
-        // root is null when the HTML parser produced no element child for
-        // our wrapper tag (e.g. the wrapper was itself re-parented or the
-        // fragment is text-only). Fall back to doc.body children — the
-        // content is still present there, already parsed by DOMParser
-        // without the script-duplication quirk that innerHTML triggers.
-        this.logger.warn("[updateDOM] DOMParser: no wrapper root element; using doc.body children");
-        tempWrapper.replaceChildren(...Array.from(doc.body.childNodes));
-      }
-    } else {
-      fill(tempWrapper, result.html);
-    }
-
-    if (this.logger.isDebugEnabled()) {
-      this.logger.debug(
-        "[updateDOM] tempWrapper.innerHTML (first 500 chars):",
-        tempWrapper.innerHTML.substring(0, 500)
-      );
-      this.logger.debug(
-        "[updateDOM] tempWrapper has <table>:",
-        tempWrapper.innerHTML.includes("<table>")
-      );
-      this.logger.debug(
-        "[updateDOM] tempWrapper has <tbody>:",
-        tempWrapper.innerHTML.includes("<tbody>")
-      );
-      this.logger.debug(
-        "[updateDOM] tempWrapper has <tr>:",
-        tempWrapper.innerHTML.includes("<tr")
-      );
-    }
-
-    // Defer the entire morphdom pass while a native datalist dropdown
-    // may be showing. Datalist popups are browser-managed overlays with
-    // no DOM representation — ANY mutation on the page (not just to the
-    // datalist itself) triggers a reflow that dismisses the popup.
-    // Since there is no API to query whether the popup is open, we use
-    // document.activeElement being a datalist-connected <input> as the
-    // signal. The deferred state is naturally applied on the next server
-    // push after the user leaves the input (typically within one scan
-    // interval).
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLInputElement &&
-      activeEl.list instanceof HTMLDataListElement
-    ) {
-      this.logger.debug("[updateDOM] deferred: datalist input focused");
-      this.treeRenderer.keep(result.tree);
-      this.domBehindState = true;
-      this.focusManager.restoreFocusedElement();
-      decide("z2");
-      return false;
-    }
+  /** Render and Patch. Gives the texts that it wrote, if it wrote nothing else. */
+  private show(
+    element: Element,
+    { tree, lists }: Merged,
+    hooks: PageHooks,
+    watch: Changes,
+    rules: UpdateRules
+  ): readonly TextWrite[] | undefined {
+    const { changes, memory } = this;
+    let wrote: readonly TextWrite[] | undefined;
+    const shown = this.shown?.element === element ? this.shown.tree : undefined;
+    const rendered = render(tree, shown, lists);
+    const wanted = parsePage(element, rendered.html);
+    rules.y = rendered.rules;
 
     this.stage = "patch";
-    this.changes?.patch();
-    this.nodeKeys.update(result.rowIds); // not for an update that waits
-
-    // Build morphdom options once so the applier's `u` op (which morphdoms
-    // a single row) uses the same callback set — focus skip, lvt-ignore,
-    // checkbox preservation all stay consistent.
-    //
-    // A named form control pairs by its name (utils/control-key.ts) when that
-    // key occurs once in both trees. Unkeyed siblings pair by position, so an
-    // element the server inserts mid-form would otherwise pair each later
-    // field with the wrong one and drop what the user typed. A key that
-    // occurs twice falls back to position, as before.
-    // The targeted row morphs below use these counts; keys are scoped by
-    // the row's key, so a row's controls rarely share one. The main
-    // morph counts again after them.
-    let controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
+    const parents = changes?.takeParents();
+    memory.touch(parents?.keys());
+    memory.scriptChanged(changes?.takeChanged() ?? []);
+    memory.cameBack(changes?.takeBack() ?? []);
+    watch.patch();
+    this.scriptMoves.paused = true;
+    this.user.compares();
+    this.nodeKeys.update(rowIdsOf(tree, lists));
+    this.user.focus.remember(element);
+    if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
+    this.lookAt = this.looksAtAll ? undefined : changes;
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, this.keepsFiles, (input) => this.uploadHandler.inputEmptied(input));
-    const guardAnswers = new Map<Node, boolean>();
-    const morphdomOptions: any = {
-      childrenOnly: true, // Only update children, preserve the wrapper element itself
-      nodeKeys: this.nodeKeys, // for morphByKey and planFrames
-      getNodeKey: (node: any) => {
-        if (node.nodeType === 1) {
-          const key = this.nodeKeys.of(node);
-          if (key) return key;
-          const control = controlKey(node, this.nodeKeys);
-          if (control && (controlCounts.get(control) ?? 0) <= 1) return control;
-        }
-      },
-      onBeforeElUpdated: (fromEl: any, toEl: any) => {
-        // lvt-guard: ask the page before replacing this element. A handler that holds
-        // state the server has not seen yet (text typed into the element, say) cancels
-        // the `lvt:before-update` event, and the element and its subtree stay as they
-        // are for this render. The event bubbles, so one listener on a container can
-        // guard every row inside it; `detail.to` is the element the server sent. Only
-        // guarded elements dispatch, so an unguarded page pays one attribute check.
-        // A keyed row updated by RangeDomApplier morphs through these same callbacks.
-        // Three rules for a listener. The event bubbles, so a listener on a
-        // container sees every guarded element inside it: check e.target before
-        // cancelling, or one row's reason keeps another row. It must not change the DOM here: this runs
-        // inside the morph's walk, and removing or moving an element breaks it.
-        // And a cancelled update is the page's to reconcile: the client's own
-        // state has moved on to what the server sent, so the element changes
-        // again only when the server sends it again.
-        if (
-          fromEl.nodeType === Node.ELEMENT_NODE &&
-          toEl.nodeType === Node.ELEMENT_NODE &&
-          (fromEl as Element).hasAttribute("lvt-guard")
-        ) {
-          // One question for one update, also when the page is compared again.
-          const allowed =
-            guardAnswers.get(fromEl) ??
-            (fromEl as Element).dispatchEvent(
-              new CustomEvent("lvt:before-update", {
-                bubbles: true,
-                cancelable: true,
-                detail: { to: toEl },
-              })
-            );
-          guardAnswers.set(fromEl, allowed);
-          if (!allowed) return keepElement(fromEl, "guard");
-        }
-
-        // Carry client-created DOM state across the morph. The server never emits any of it, so
-        // toEl lacks it and morphdom's attribute diff would strip it on every render. Both helpers
-        // write onto toEl — the hook runs before morphAttrs, which stamps toEl onto the live
-        // element — and both are registered in dom/client-owned-state.ts:
-        //   - one-shot latch guards (lvt-fx:scroll, lvt-autofocus), gated on their directive so
-        //     they re-arm if the server drops it;
-        //   - the lvt-el: class/attr overlay (toggleClass, setAttr, ...), which is persistent
-        //     state and deliberately NOT directive-gated.
-        if (
-          fromEl.nodeType === Node.ELEMENT_NODE &&
-          toEl.nodeType === Node.ELEMENT_NODE
-        ) {
-          const f = fromEl as Element;
-          const t = toEl as Element;
-          preserveOneShotGuards(f, t);
-          reapplyClientOwnedState(f, t);
-        }
-
-        // An element that gets a new lvt-* attribute can need a handler. One
-        // whose empty attribute gets a value too, because the registry skips an
-        // empty one.
-        if (
-          toEl.nodeType === Node.ELEMENT_NODE &&
-          fromEl.nodeType === Node.ELEMENT_NODE
-        ) {
-          const toAttrs = (toEl as Element).attributes;
-          const fromElement = fromEl as Element;
-          for (let i = 0; i < toAttrs.length; i++) {
-            const n = toAttrs[i].name;
-            if (
-              n.length > 4 &&
-              n.charCodeAt(0) === 0x6c /* l */ &&
-              n.charCodeAt(1) === 0x76 /* v */ &&
-              n.charCodeAt(2) === 0x74 /* t */ &&
-              n.charCodeAt(3) === 0x2d /* - */ &&
-              !fromElement.getAttribute(n) &&
-              (toAttrs[i].value !== "" || !fromElement.hasAttribute(n))
-            ) {
-              this.changes?.touched.add(fromElement);
-              break;
-            }
-          }
-        }
-
-        // lvt-ignore: morphdom skips this element and its entire subtree.
-        // Equivalent to Phoenix LiveView's phx-update="ignore".
-        // Checked on fromEl (live DOM) so both server templates and
-        // client JS can add/remove it.
-        if (
-          fromEl.nodeType === Node.ELEMENT_NODE &&
-          (fromEl as Element).hasAttribute("lvt-ignore")
-        ) {
-          return false;
-        }
-
-        // lvt-ignore-attrs: skip attribute diffing but still diff children.
-        // Copies fromEl's missing attributes onto toEl so morphdom keeps
-        // them. Server-set attributes still win (toEl value used when
-        // both sides have the same attr). Checked on fromEl for
-        // consistency with lvt-ignore.
-        if (
-          fromEl.nodeType === Node.ELEMENT_NODE &&
-          (fromEl as Element).hasAttribute("lvt-ignore-attrs") &&
-          toEl.nodeType === Node.ELEMENT_NODE
-        ) {
-          const fromAttrs = (fromEl as Element).attributes;
-          const toElement = toEl as Element;
-          for (let i = 0; i < fromAttrs.length; i++) {
-            const attr = fromAttrs[i];
-            if (!toElement.hasAttributeNS(attr.namespaceURI, attr.localName)) {
-              toElement.setAttributeNode(attr.cloneNode() as Attr);
-            }
-          }
-        }
-
-        // Preserve <datalist> elements while their connected input is
-        // focused. Native datalist dropdowns are dismissed if the element
-        // is touched — unlike checkbox state, dropdown-open state has no
-        // DOM representation and cannot be copied to the new element.
-        if (fromEl instanceof HTMLDataListElement) {
-          const active = document.activeElement;
-          if (
-            active instanceof HTMLInputElement &&
-            active.list === fromEl
-          ) {
-            return keepElement(fromEl, "datalist");
-          }
-        }
-
-        // Copy `open` onto toEl so morphdom's attr sync won't strip it (preserves top-layer state).
-        if (
-          fromEl instanceof HTMLDialogElement &&
-          fromEl.hasAttribute('open')
-        ) {
-          (toEl as Element).setAttribute('open', '');
-        }
-
-        // <details lvt-ignore-attrs>: the user's live open/closed state is
-        // authoritative in BOTH directions. Plain lvt-ignore-attrs only revives
-        // attributes the server OMITS, so a server-emitted `open` (e.g. a default-
-        // expanded folder) would re-open after the user collapsed it. Syncing
-        // toEl's `open` to fromEl's live state before morphdom's attr diff keeps
-        // the disclosure where the user left it: the server sets the initial
-        // default on insert (no fromEl yet), the user owns it thereafter. Bare <details>
-        // (no opt-in) keep the default server-wins behaviour.
-        //
-        // Ordering: we don't rely on lvt-ignore-attrs to suppress the `open`
-        // diff — we set toEl's `open` to the live value HERE, so morphdom's
-        // subsequent attribute sync copies that same value back onto fromEl (a
-        // no-op for `open`). lvt-ignore-attrs is only the opt-in marker.
-        if (
-          fromEl instanceof HTMLDetailsElement &&
-          toEl instanceof HTMLDetailsElement &&
-          fromEl.hasAttribute('lvt-ignore-attrs')
-        ) {
-          if (fromEl.open) {
-            toEl.setAttribute('open', '');
-          } else {
-            toEl.removeAttribute('open');
-          }
-        }
-
-        // Skip open popovers entirely (top-layer state has no DOM representation).
-        if (
-          fromEl instanceof HTMLElement &&
-          fromEl.hasAttribute("popover") &&
-          safeMatchesPopoverOpen(fromEl)
-        ) {
-          return keepElement(fromEl, "popover");
-        }
-
-        // Preserve checkbox/radio checked state across morphdom updates.
-        // User selection wins by default — these controls lose focus on
-        // click so the focusManager never protects them, and their checked
-        // state is user input that must survive scan-loop refreshes.
-        //
-        // Exception: a control with an lvt-on:click handler routes its own
-        // toggle to the server, which echoes back the authoritative state.
-        // There is no pending local-only selection to protect, so the server's
-        // rendered checked attribute must win — otherwise a server-driven
-        // toggle never reflects in the DOM.
-        //
-        // A control also takes the server's state when the server renders a
-        // DIFFERENT checked value than it did last time: the server changed it
-        // on its own (another tab saved, a keyboard shortcut), and the DOM has
-        // to show that. A control the user has picked since the last render
-        // keeps the pick, because the server does not know it yet. The
-        // exception is a control whose change is routed by lvt-on:change (on
-        // it, or on an ancestor such as its form): the server knows the pick.
-        //
-        // Known limitation: forcing one radio can uncheck a sibling that was
-        // already processed earlier in the same morphdom pass, since browser
-        // mutual exclusion fires synchronously mid-loop. To safely reset a
-        // radio group, make the server send the authoritative state on ALL
-        // radios in the group, not just one.
-        if (
-          fromEl instanceof HTMLInputElement &&
-          toEl instanceof HTMLInputElement &&
-          (fromEl.type === "checkbox" || fromEl.type === "radio")
-        ) {
-          const rendered = toEl.hasAttribute("checked");
-          const serverChanged =
-            rendered !== renderedChecked(fromEl) &&
-            (fromEl.closest("[lvt-on\\:change]") !== null ||
-              !userPicked(fromEl));
-          lastRenderedChecked.set(fromEl, rendered);
-          const serverAuthoritative =
-            toEl.hasAttribute("lvt-on:click") || serverChanged;
-          if (serverAuthoritative) {
-            fromEl.checked = toEl.checked;
-            if (fromEl.type === "checkbox") {
-              fromEl.indeterminate = toEl.indeterminate;
-            }
-          } else {
-            const picked = fromEl.checked;
-            toEl.checked = picked;
-            // The checked attribute stays the server's: it is the default
-            // that form.reset() goes back to. This write is deliberate: it
-            // marks the live control dirty, so when morphdom writes that
-            // attribute it no longer changes what the user picked, and a
-            // radio does not uncheck the sibling the user chose.
-            fromEl.checked = picked;
-            if (fromEl.type === "checkbox") {
-              toEl.indeterminate = fromEl.indeterminate;
-            }
-          }
-        }
-
-        // Skip update entirely for focused form elements to preserve user
-        // input. This also skips attribute updates (class, disabled, aria-*).
-        if (this.focusManager.shouldSkipUpdate(fromEl)) {
-          return keepElement(fromEl, "focus");
-        }
-        visitElement(fromEl);
-
-        // A field the server re-renders with the same value keeps what the
-        // user typed, even when its other attributes change (aria-invalid or
-        // an error class on a failed submit). morphdom copies toEl's value
-        // onto the live field, so give toEl the user's value. A changed value
-        // attribute still takes the server's. For a
-        // textarea, see onBeforeElChildrenUpdated.
-        if (
-          fromEl instanceof HTMLInputElement &&
-          toEl instanceof HTMLInputElement &&
-          !UNTYPED_INPUTS.has(fromEl.type) &&
-          !UNTYPED_INPUTS.has(toEl.type) &&
-          fromEl.getAttribute("value") === toEl.getAttribute("value")
-        ) {
-          toEl.value = fromEl.value;
-        }
-
-        // morphdom copies the value of toEl, and "" empties a file input.
-        if (this.keepsFiles && fromEl.type === "file" && toEl.type === "file") {
-          Object.defineProperty(toEl, "value", { value: fromEl.value });
-        }
-
-        if (fromEl.isEqualNode(toEl)) return false;
-        if (toEl.hasAttribute("name")) this.changes?.named.add(fromEl);
-        // The client watches the fields in this form from now on.
-        if (fromEl.localName === "form" && matches(fromEl, OWN_FORM) && !matches(toEl, OWN_FORM)) {
-          this.changes?.add(fromEl);
-        }
-        return true;
-      },
-      // The text of a textarea is the server's, and its value is the user's. A
-      // changed text replaces the value too. morphdom
-      // mixes the two: it writes the value into the text, or drops a text that
-      // was empty before. The next update then takes the text for changed, and
-      // replaces what the user typed.
-      onBeforeElChildrenUpdated: (fromEl: any, toEl: any) => {
-        if (fromEl instanceof HTMLSelectElement && !fromEl.multiple) {
-          // morphdom has no choice for a select without a mark, and it marks the
-          // option that a browser shows by default.
-          unpickDefault(toEl);
-          keepChoice(
-            fromEl,
-            () => morphByKey(fromEl, toEl, { ...morphdomOptions, childrenOnly: true })
-          );
-          return false;
-        }
-        if (!(fromEl instanceof HTMLTextAreaElement)) return true;
-        const text = toEl.textContent ?? "";
-        const changed = fromEl.defaultValue !== text;
-        // The value first: this puts the caret at the end, and a new default
-        // text leaves it at the start.
-        if (changed && fromEl.value !== text) {
-          fromEl.value = text;
-        }
-        if (changed) fromEl.defaultValue = text;
-        return false;
-      },
-      onNodeAdded: (node: any) => {
-        // Sync textarea value for newly inserted textarea elements
-        if (node instanceof HTMLTextAreaElement) {
-          node.value = node.textContent ?? "";
-        }
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          this.changes?.add(node);
-        }
-      },
-    };
-
-    // Update the targeted ranges' rows in the live DOM BEFORE the main morph,
-    // then plan that morph around them.
-    //
-    // If an op fails or there is no plan, the live DOM no longer matches what
-    // tempWrapper leaves out. The new tree is authoritative, so we render all of
-    // it and let morphdom sync from there.
-    //
-    // Before any morph, the targeted row morphs included, so a field they
-    // move keeps its caret.
-    this.focusManager.rememberFocus();
-    let morphAroundRows: (() => void) | undefined;
-    if (result.targetedOps.length === 0) {
-      decide("z3");
-    } else {
-      const applier = this.rangeDomApplier;
-      const placeholders = new Map<string, Element>();
-      tempWrapper
-        .querySelectorAll(`[${RANGE_PLACEHOLDER_ATTR}]`)
-        .forEach((el) =>
-          placeholders.set(el.getAttribute(RANGE_PLACEHOLDER_ATTR)!, el)
-        );
-      const ops = result.targetedOps;
-      const placed = ops.every(({ rangePath }) => placeholders.has(rangePath));
-      const applied =
-        placed &&
-        ops.every((op) =>
-          applier.apply(op, placeholders.get(op.rangePath), morphdomOptions)
-        );
-      if (applied) {
-        // The ops changed the live DOM and tempWrapper, so count again.
-        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
-        morphAroundRows = applier.planMorph(
-          element,
-          tempWrapper,
-          placeholders,
-          morphdomOptions
-        );
-      }
-      decide(!placed ? "z4" : !applied ? "z5" : !morphAroundRows ? "z6" : "z7");
-      if (!morphAroundRows) {
-        if (!applied) {
-          this.forgetChanges(); // an operation can stop before it notes its row
-          this.logger.warn(
-            "[updateDOM] one or more targeted DOM ops failed; rebuilding tempWrapper from the new tree for a full morphdom sync"
-          );
-        }
-        applier.endUpdate();
-        fill(tempWrapper, this.treeRenderer.render(result.tree));
-        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
-      }
-    }
-
-    // Debug only. Reads the live DOM as morphdom is about to index it.
-    if (this.logger.isDebugEnabled()) {
-      warnDuplicateKeys(element, this.logger, this.nodeKeys);
-    }
-
+    decide(rules, shown ? "z7" : "z3");
     try {
-      const morphAll = () => {
-        // Use morphdom to efficiently update the element
-        morphByKey(element, tempWrapper, morphdomOptions);
-      };
-      // morphdom can lose its place when a keyed element moves into a
-      // neighbour, and then it throws, or morphByKey does. The element is in its
-      // new place by now, so another pass gets further. Two passes are enough
-      // for all but a page with several such moves.
-      let morph = morphAroundRows ?? morphAll;
-      for (let pass = 1; ; pass++) {
-        try {
-          morph();
-          break;
-        } catch (err) {
-          if (err !== LOST_PLACE) {
-            if (pass === MAX_MORPH_PASSES) throw err;
-            this.logger.warn("[updateDOM] morph failed; comparing the page again", err);
-          } else if (pass === MAX_MORPH_PASSES) {
-            this.logger.warn("[updateDOM] elements still move; the page can keep old ones");
-            break;
-          }
-        }
-        if (pass === 1) {
-          this.forgetChanges(); // the pass can stop before it notes an element
-          Object.assign(rules.z[0], { applied: false, because: "an element lost its place" });
-          decide("z8");
-        }
-        fill(tempWrapper, this.treeRenderer.render(result.tree));
-        controlCounts = countControlKeys(this.nodeKeys, element, tempWrapper);
-        morph = morphAll;
+      wrote = patch(element, wanted, hooks, memory, rendered);
+    } catch (err) {
+      // Patch throws NeedsAllRows before the first change.
+      if (!(err instanceof NeedsAllRows)) {
+        this.logger.error("A change of the page failed; comparing the full page:", err);
+        this.lookAt = undefined; // it can stop before it notes an element
       }
-      this.rangeDomApplier.pruneEmptied();
-      this.treeRenderer.keep(result.tree);
-      this.domBehindState = false;
+      decideAgain(rules, String(err));
+      const full = render(tree);
+      patch(element, parsePage(element, full.html), hooks, memory, full);
     } finally {
-      // Also when morphdom threw: the next update must not see these pairs.
-      this.rangeDomApplier.endUpdate();
-      emptyMovedFiles();
+      if (memory.touchedInUpdate(watch.patched())) wrote = undefined;
+      this.scriptMoves.paused = false;
+      if (this.lookAt !== watch) watch.stop();
+      // A script can change the page from here on, for example when a field gets the focus back.
+      this.changes = new Changes(element, this.edited, this.scriptMoves).watch(true);
+      this.scriptMoves.listen();
+      emptyMovedFiles(); // also after an error, because the page can have a part of the update
     }
-    return true;
+    if (hooks.drag) {
+      // The lists that the user holds do not have the order of the tree.
+      memory.changedByScript(hooks.drag.lists);
+      return undefined;
+    }
+    return wrote;
   }
 
   /** What the page needs after its elements changed. */
   private afterChange(element: Element): void {
     // Preview-mode hydration: fill [data-lvt-redact] elements from localStorage
     // (.value for inputs, textContent for spans). Runs on the LIVE element AFTER
-    // morphdom (not the detached tempWrapper before it): a redacted element is
+    // Patch (not the detached new HTML before it): a redacted element is
     // static, so it's never re-walked in an update patch — the committed DOM is
-    // the only place to catch it. Runs before focus restoration so a restored
-    // input's value is present when its focus/selection is reapplied. No-op when
-    // nothing is tagged/stored.
+    // the only place to catch it. No-op when nothing is tagged/stored.
     hydrateRedactedTokens(element);
 
     // Preview-mode uploads: re-attach local object URLs to any
     // [data-lvt-upload-preview] placeholder the server just re-rendered, so the
     // on-device preview survives server updates (same rationale as redact).
     this.uploadHandler.hydratePreviews(element);
-
-    // Restore focus to previously focused element
-    this.focusManager.restoreFocusedElement();
 
     // Post-render attribute pass.
     //
@@ -3233,11 +2914,12 @@ export class LiveTemplateClient {
     // handlers only attach listeners, and find nothing new on a page with the
     // same elements, so they are skipped unless an element was added or got a
     // new lvt-* attribute.
-    const { changes } = this;
-    // Both note what a handler adds: this look for the handlers after it, and the
-    // next look for all.
-    changes?.watch();
-    this.changes = new Changes(element);
+    const changes = this.lookAt;
+    this.looksAtAll = false;
+    // It notes what a handler adds for the handlers after it, and `this.changes` for the
+    // next look. After a direct write, both are the same.
+    const isOwn = changes !== this.changes;
+    if (isOwn) changes?.watch();
     const domChanged = changes?.any ?? true;
     const roots = {
       scanRoot: element,
@@ -3262,13 +2944,14 @@ export class LiveTemplateClient {
     // changeAutoWirer always runs: its eviction loop must process
     // wirings on removed elements too, regardless of additions.
     this.changeAutoWirer.wireElements(changes);
-    changes?.stop();
+    if (isOwn) changes?.stop();
   }
 
   /** The next look for lvt-* attributes reads the full page. */
   private forgetChanges(): void {
     this.changes?.stop();
-    this.changes = undefined;
+    this.lookAt?.stop();
+    this.changes = this.lookAt = undefined;
   }
 
   /**

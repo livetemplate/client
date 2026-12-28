@@ -3,8 +3,8 @@ let expression: XPathExpression | undefined;
 /**
  * An element and those inside it, but only the ones that have an lvt-el: attribute.
  * CSS has no selector for the start of an attribute name. XPath has one, and then
- * the script gets no other element. This matters for a long page: after a script
- * has held each <form> of it, Chrome inserts and moves elements slowly.
+ * the script reads no other element. This matters for a long page: after a script
+ * has read a property of each <form> in it, Chrome inserts and moves elements slowly.
  */
 export function lvtElElements(root: Document | Element): Element[] {
   // Made one time, because one update can call this for each of 10,000 rows.

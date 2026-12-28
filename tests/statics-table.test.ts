@@ -4,7 +4,6 @@
  */
 import { expandStaticsTable } from "../state/statics-table";
 import { KeptRenderer } from "./helpers/kept-renderer";
-import { createLogger } from "../utils/logger";
 
 const row = ['<div class="line-row">', "</div>"];
 
@@ -64,8 +63,8 @@ describe("TreeRenderer with a statics table", () => {
   const rangeStatics = ['<li data-key="', '">', "</li>"];
 
   it("renders the same HTML as the expanded tree, before and after an update", () => {
-    const withTable = new KeptRenderer(createLogger({ scope: "t" }));
-    const expanded = new KeptRenderer(createLogger({ scope: "t" }));
+    const withTable = new KeptRenderer();
+    const expanded = new KeptRenderer();
     const first = (s: any, table?: any[]) => ({
       ...(table ? { S: table } : {}),
       s: ["<ul>", "</ul>"],

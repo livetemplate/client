@@ -17,10 +17,10 @@
  */
 
 const readline = require("readline");
+// First, because the client must find a document when it loads, as in a browser.
+const sessions = require("./oracle-session");
 const { TreeRenderer } = require("./dist/state/tree-renderer");
 const { createLogger } = require("./dist/utils/logger");
-
-let sessions; // loaded at the first session, because jsdom takes a second
 
 // Create a silent logger to avoid console output
 const logger = createLogger({ level: "error" });
@@ -37,7 +37,6 @@ rl.on("line", (line) => {
   try {
     const data = JSON.parse(line);
     if (data.open !== undefined || data.session !== undefined) {
-      sessions ??= require("./oracle-session");
       console.log(JSON.stringify(sessions.handle(data)));
       return;
     }
@@ -54,7 +53,7 @@ rl.on("line", (line) => {
     const result = renderer.applyUpdate(data.diff);
 
     const output = {
-      html: result.html,
+      html: renderer.render(result.tree),
       tree: result.tree,
       error: null,
     };

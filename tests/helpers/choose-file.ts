@@ -1,6 +1,6 @@
 /**
  * Selects files, each with its name as its text or as given. In jsdom, a script
- * cannot do this, and value stays empty.
+ * cannot do this, value stays empty, and form.reset() does not see these files.
  */
 export function choose(input: HTMLInputElement, ...names: (string | File)[]): void {
   let files = names.map((file) => (typeof file === "string" ? new File([file], file) : file));
@@ -19,6 +19,7 @@ export function choose(input: HTMLInputElement, ...names: (string | File)[]): vo
       files = [];
     },
   });
+  input.form?.addEventListener("reset", () => (files = []));
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 

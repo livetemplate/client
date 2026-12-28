@@ -1,4 +1,5 @@
 import type { NodeKeys } from "./node-key";
+import { findAll, getAttribute, nameOf, parentOf } from "./read-node";
 
 /** Input types that hold no value of the user's own: hidden ones mirror
  * their attribute, and buttons hold none. */
@@ -17,15 +18,15 @@ const CONTROLS = "input[name], textarea[name]";
  * nodes can sit in one form.
  */
 export function controlKey(el: Element, nodeKeys: NodeKeys): string | undefined {
-  const tag = el.tagName;
+  const tag = nameOf(el);
   if (tag !== "INPUT" && tag !== "TEXTAREA") return undefined;
-  const name = el.getAttribute("name");
+  const name = getAttribute(el, "name");
   if (!name) return undefined;
-  const type = (el.getAttribute("type") || "text").toLowerCase();
+  const type = (getAttribute(el, "type") || "text").toLowerCase();
   if (tag === "INPUT" && UNKEYED_TYPES.has(type)) return undefined;
-  let key = `lvt-ctl:${nodeKeys.around(el.parentElement) ?? ""}|${name}`;
+  let key = `lvt-ctl:${nodeKeys.around(parentOf(el)) ?? ""}|${name}`;
   if (type === "checkbox" || type === "radio") {
-    key += "=" + (el.getAttribute("value") ?? "on");
+    key += "=" + (getAttribute(el, "value") ?? "on");
   }
   return key;
 }
@@ -35,11 +36,11 @@ export function controlKey(el: Element, nodeKeys: NodeKeys): string | undefined 
  * morph uses a control's key only when it occurs once in both trees: two
  * fields that share a key pair by position, as unkeyed elements do.
  */
-export function countControlKeys(nodeKeys: NodeKeys, ...roots: ParentNode[]): Map<string, number> {
+export function countControlKeys(nodeKeys: NodeKeys, ...roots: Element[]): Map<string, number> {
   const highest = new Map<string, number>();
   for (const root of roots) {
     const counts = new Map<string, number>();
-    root.querySelectorAll(CONTROLS).forEach((el) => {
+    findAll(root, CONTROLS).forEach((el) => {
       const key = controlKey(el, nodeKeys);
       if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
     });

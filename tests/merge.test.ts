@@ -53,7 +53,7 @@ describe("merge", () => {
     const merged = merge(old, freeze({ 0: ops }) as any);
     const next: any = merged.tree[0];
     expect(next.d.map((row: any) => rowKey(row, "0")).join("")).toBe(want);
-    expect(merged.lists.get(next)).toEqual({ old: old[0], from });
+    expect(merged.lists.get(next)).toEqual({ old: old[0], from, at: "0" });
     next.d.forEach((row: any, i: number) => {
       if (from[i] >= 0 && row[1] === "old") expect(row).toBe(old[0].d[from[i]]);
     });

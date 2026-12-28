@@ -303,26 +303,27 @@ describe("submit lock on a form that the render rebuilds", () => {
     const wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "test-rebuilt-form");
     document.body.replaceChildren(wrapper);
-    // The save's message comes in above the form and shifts what follows it, so
-    // morphdom builds a new form and moves the keyed fieldset into it.
-    const statics = [
-      `<main>`,
-      `<div class="top"><h1>Settings</h1></div>` +
-        `<div class="cards"><details><form><fieldset data-key="mon"><input name="from" value="`,
-      `"></fieldset><button name="save">Save</button></form></details></div></main>`,
-    ];
-    client.updateDOM(wrapper, { s: statics, 0: "", 1: "08:00" } as any);
+    // The form comes back in a different element, so the client builds a new form and
+    // moves the keyed fieldset into it.
+    const cards = (tag: string, from: string) => ({
+      s: [
+        `<${tag}><form><fieldset data-key="mon"><input name="from" value="`,
+        `"></fieldset><button name="save">Save</button></form></${tag}>`,
+      ],
+      0: from,
+    });
+    client.updateDOM(wrapper, { s: ["<main>", "</main>"], 0: cards("div", "08:00") } as any);
     const locked = wrapper.querySelector("form");
     const manager = new FormLifecycleManager();
     manager.setActiveSubmission(locked, null, null);
     expect(wrapper.querySelector("fieldset")!.disabled).toBe(true);
 
-    client.updateDOM(wrapper, { 0: `<output>Saved</output>`, 1: "09:00" } as any);
+    client.updateDOM(wrapper, { 0: cards("section", "09:00") } as any);
     expect(wrapper.querySelector("form")).not.toBe(locked); // else this test shows nothing
     manager.handleResponse({ success: true, errors: {} });
 
     expect(wrapper.querySelector("fieldset")!.disabled).toBe(false);
-    client.updateDOM(wrapper, { 1: "10:00" } as any);
+    client.updateDOM(wrapper, { 0: { 0: "10:00" } } as any);
     expect(wrapper.querySelector("fieldset")!.disabled).toBe(false);
   });
 });

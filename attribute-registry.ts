@@ -135,7 +135,7 @@ interface BaseHandler {
    */
   delegatedEvents?: string[];
 
-  // Reserved: per-element morphdom predicates (onBeforeElUpdated?, ...).
+  // Reserved: per-element questions of an update (state/page-hooks.ts).
   // Deferred, not designed. Every extension point on this interface is an
   // OPTIONAL member by construction, so adding one stays a minor release.
 }

@@ -52,7 +52,7 @@ describe("rows with an id as their key", () => {
     wrapper = document.body.firstElementChild as HTMLElement;
     client = new LiveTemplateClient();
     (client as any).wrapperElement = wrapper;
-    (client as any).focusManager.attach(wrapper);
+    (client as any).user.attach(wrapper);
   });
 
   /** What the user typed in row `a`, and the focus, stay with that row. */
@@ -72,7 +72,7 @@ describe("rows with an id as their key", () => {
     show({ s: ["<ul>", "</ul>"], 0: list("a", "b") });
     const field = type();
     const rules = show({ 0: [["p", [{ 0: "new" }]]] });
-    expect(rules.y).toEqual([expect.objectContaining({ rule: "y8" })]);
+    expect(rules.y).toEqual([expect.objectContaining({ rule: "y3" })]);
     expect(rules.z).toEqual([expect.objectContaining({ rule: "z7" })]);
     stays(field);
     expect(Array.from(wrapper.querySelectorAll("li"), (li) => li.id)).toEqual(["new", "a", "b"]);
@@ -82,7 +82,7 @@ describe("rows with an id as their key", () => {
     show({ s: ["<ul>", "</ul>"], 0: list("a", "b") });
     const field = type();
     const rules = show({ 0: list("new", "a", "b") });
-    expect(rules.z).toEqual([expect.objectContaining({ rule: "z3" })]);
+    expect(rules.y).toEqual([]);
     stays(field);
   });
 
@@ -128,24 +128,13 @@ describe("rows with an id as their key", () => {
     const add = () => wrapper.querySelector(".add");
 
     beforeEach(() =>
-      show({ s: [`<input list="l" class="search"><datalist id="l"></datalist><ul>`, `<li class="add"><input></li></ul>`, ""], 0: rows("a", "x"), 1: "" })
+      show({ s: [`<ul>`, `<li class="add"><input></li></ul>`, ""], 0: rows("a", "x"), 1: "" })
     );
-
-    it("a row goes in an update that waits", () => {
-      const before = add();
-      const search = wrapper.querySelector(".search") as HTMLInputElement;
-      search.focus();
-      expect(show({ 0: rows("a") }).z).toEqual([expect.objectContaining({ rule: "z2" })]);
-      search.blur();
-      show({ 1: "text" });
-      expect(wrapper.querySelectorAll("li")).toHaveLength(2);
-      expect(add()).toBe(before);
-    });
 
     it("a row goes while the tab is hidden", () => {
       const before = add();
       (client as any).resetSessionState();
-      show({ s: [`<input list="l" class="search"><datalist id="l"></datalist><ul>`, `<li class="add"><input></li></ul>`, ""], 0: rows("a"), 1: "" });
+      show({ s: [`<ul>`, `<li class="add"><input></li></ul>`, ""], 0: rows("a"), 1: "" });
       expect(wrapper.querySelectorAll("li")).toHaveLength(2);
       expect(add()).toBe(before);
     });

@@ -5,18 +5,6 @@ export interface TreeNode {
   s?: string[];
 }
 
-export interface UpdateResult {
-  /** The tree after the update. */
-  tree: TreeNode;
-  html: string;
-  changed: boolean;
-  targetedOps: TargetedRangeOp[];
-  /** One decision for each list that the update changes: can only its rows change? */
-  lists: RuleDecision[];
-  /** The ids of the rows in `html`, of each list whose key is `id`. */
-  rowIds: Set<string>;
-}
-
 /**
  * What one rule of the client decided. The rules are in inspect/stages.json of
  * core, under their ids: list y for a list of the page, and list z for the page.
@@ -36,21 +24,6 @@ export interface UpdateRules {
   failed?: { stage: "merge" | "render" | "patch"; because: string };
   y: RuleDecision[];
   z: RuleDecision[];
-}
-
-/**
- * Describes a single keyed-range diff op that can be applied directly to
- * the live DOM, bypassing full HTML reconstruction. Produced by
- * `TreeRenderer.applyUpdate` when the range is targeted-eligible (data-key
- * present, no nested ranges, container resolvable).
- */
-export interface TargetedRangeOp {
-  rangePath: string;
-  ops: any[];
-  statics: string[];
-  idKey?: string;
-  /** The range as it is after the ops. */
-  range: any;
 }
 
 export interface ResponseMetadata {
@@ -84,11 +57,17 @@ export interface UpdateResponse {
   /**
    * The number of the action that caused the update: in its reply, which has `meta`,
    * and in its later results, which have none. Core repeats what the client gave the
-   * action. A push has no number, and an event of Stream is a push too.
+   * action. A push has no number. An event of Stream has the number of the action that
+   * started the stream.
    */
   answers?: number;
   /** Fields and elements that show the value of the server again (ctx.ResetField): names and ids. */
   reset?: string[];
+  /**
+   * The fields whose value the app read in the action. Only the answer to an action has it
+   * that went out with `auto`. An older core does not send it.
+   */
+  read?: string[];
   /** Only the state of the uploads changed, so each file input is for the same record as before. */
   uploads?: boolean;
   /**

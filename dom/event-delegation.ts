@@ -7,6 +7,7 @@ import { lvtElElements } from "../utils/lvt-el-elements";
 import { lvtSelector } from "../utils/lvt-selector";
 import { executeAction, resolveTarget, processElementInteraction, isDOMEventTrigger, type ReactiveAction } from "./reactive-attributes";
 import type { Changes } from "../state/changes";
+import { setOrigin } from "../state/origins";
 import type { Logger } from "../utils/logger";
 import { registeredDelegatedEvents } from "../attribute-registry";
 
@@ -227,7 +228,8 @@ export class EventDelegator {
   }
 
   private extractButtonData(button: HTMLButtonElement | HTMLInputElement, data: Record<string, any>): void {
-    if (button.value) {
+    // A custom button without a value makes a hidden button that has "undefined" as its value.
+    if (button.value && button.value !== "undefined") {
       data.value = this.context.parseValue(button.value);
     }
     this.extractDataAttributes(button, data);
@@ -620,6 +622,7 @@ export class EventDelegator {
                 return;
               }
 
+              setOrigin(message, targetElement, eventType, (e as SubmitEvent).submitter);
               if (submission === undefined) this.context.send(message);
               else this.context.send(message, submission);
               this.logger.debug("send() called");
@@ -877,7 +880,7 @@ export class EventDelegator {
     const delegated: Set<string> = (wrapperElement as any)[delegatedKey] || new Set();
 
     // Track all listeners (direct + delegated) on wrapper for teardown
-    // Prune stale entries from elements replaced by morphdom
+    // Prune stale entries from elements that an update replaced
     const listenersKey = `__lvt_el_listeners_${wrapperId}`;
     const allListeners: Array<{ el: Element; event: string; handler: EventListener; guardKey?: string }> =
       ((wrapperElement as any)[listenersKey] || []).filter(

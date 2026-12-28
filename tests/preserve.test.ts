@@ -61,7 +61,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
   });
 
   it("does not preserve elements without lvt-ignore (control)", () => {
-    // Same shape, no lvt-ignore. Verify the open state IS clobbered
+    // Same shape, no lvt-ignore. Verify that a class of a script goes
     // here — confirming the preservation guarantee in the test above
     // is actually doing work and not just always passing.
     const initialTree = {
@@ -74,8 +74,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, initialTree);
 
     const details = wrapper.querySelector("details") as HTMLDetailsElement;
-    details.setAttribute("open", "");
-    expect(details.open).toBe(true);
+    details.classList.add("mine");
 
     const updateTree = { 0: "one two three" };
     client.updateDOM(wrapper, updateTree);
@@ -83,8 +82,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const detailsAfter = wrapper.querySelector(
       "details"
     ) as HTMLDetailsElement;
-    // Without lvt-ignore, morphdom diff removes the user's open attr.
-    expect(detailsAfter.open).toBe(false);
+    expect(detailsAfter.className).toBe("picker");
   });
 
   it("lvt-ignore-attrs keeps own attributes but still diffs children", () => {
@@ -207,11 +205,8 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
   });
 
   it("server wins for a checkbox with an lvt-on:click handler", () => {
-    // A checkbox whose toggle is routed to the server via lvt-on:click is
-    // server-authoritative: the click is dispatched and the server echoes back
-    // the new state. At morph time the live control's checked is still false
-    // (the toggle is owned by the server, not local optimistic state), and the
-    // server's re-render carries the checked attribute. Server must win: issue tinkerdown#292.
+    // A page can cancel the click, so that only the server changes the box
+    // (tinkerdown#292). user-state.test.ts has the answer to a click that also ticks it.
     // Slot 1 is a co-rendered label that changes each push, so every update is
     // a real morphdom pass (an identical tree short-circuits in updateDOM).
     const uncheckedTree = {
@@ -228,18 +223,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, {
       0: `<input type="checkbox" data-key="t1" lvt-on:click="Toggle" checked>`,
       1: `<span>v2</span>`,
-    });
-    expect(
-      wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked
-    ).toBe(true);
-
-    // Inverse: the user optimistically unchecks it (live state now stale), but
-    // the server's next render re-affirms checked. Server authority must win in
-    // both directions — the local control never overrides the server value.
-    wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = false;
-    client.updateDOM(wrapper, {
-      0: `<input type="checkbox" data-key="t1" lvt-on:click="Toggle" checked>`,
-      1: `<span>v3</span>`,
     });
     expect(
       wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked
@@ -317,12 +300,12 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const cb = () => wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     client.updateDOM(wrapper, tree(false, 1));
 
-    cb().checked = true; // the user checks it; the server doesn't track it
+    cb().click(); // the user checks it; the server doesn't track it
     client.updateDOM(wrapper, tree(false, 2));
     expect(cb().checked).toBe(true);
 
     client.updateDOM(wrapper, tree(true, 3)); // the server now renders it on
-    cb().checked = false; // the user unchecks it again
+    cb().click(); // the user unchecks it again
     client.updateDOM(wrapper, tree(true, 4)); // the server re-renders the same
     expect(cb().checked).toBe(false);
   });
@@ -337,7 +320,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, tree);
 
     const cb = wrapper.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    cb.checked = true; // user checks it
+    cb.click(); // user checks it
 
     client.updateDOM(wrapper, tree); // server refresh, no checked attribute
 
@@ -357,7 +340,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, initialTree);
 
     const radios = wrapper.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-    radios[1].checked = true;
+    radios[1].click();
 
     client.updateDOM(wrapper, initialTree);
 
@@ -378,7 +361,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     client.updateDOM(wrapper, initialTree);
 
     const radios = wrapper.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-    radios[1].checked = true;
+    radios[1].click();
 
     // Server sends update with radio A pre-checked via the checked attribute.
     const updateTree = {
@@ -414,10 +397,10 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(ticked()).toBe("b");
 
     // The user's own pick stays, beside a box that the server changes.
-    inputs()[0].checked = true;
+    inputs()[0].click();
     client.updateDOM(wrapper, plain("checkbox", ["b", "c"], 3));
     expect(ticked()).toBe("abc");
-    inputs()[1].checked = false;
+    inputs()[1].click();
     client.updateDOM(wrapper, plain("checkbox", ["b"], 4));
     expect(ticked()).toBe("a");
 
@@ -449,7 +432,7 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     ["c", "b", "a"],
   ])("keeps the user's radio when the server goes from %s to %s and the user picked %s", (from, to, picked) => {
     client.updateDOM(wrapper, plain("radio", [from], 1));
-    inputs().find((el) => el.value === picked)!.checked = true;
+    inputs().find((el) => el.value === picked)!.click();
     client.updateDOM(wrapper, plain("radio", [to], 2));
     expect(ticked()).toBe(picked);
     client.updateDOM(wrapper, plain("radio", [from], 3));
@@ -472,100 +455,19 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     expect(cbAfter.indeterminate).toBe(true);
   });
 
-  it("preserves datalist when its connected input is focused", () => {
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts" data-key="inp">` +
-         `<datalist id="opts"><option value="alpha"><option value="bravo"></datalist>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const input = wrapper.querySelector('input[list="opts"]') as HTMLInputElement;
+  it("changes the suggestions of the field with the focus, and what is beside it", () => {
+    const page = (time: string, options: string) => ({
+      s: [`<p>${time}</p><input list="opts"><datalist id="opts">${options}</datalist>`],
+    });
+    client.updateDOM(wrapper, page("12:00", `<option value="a">`));
+    const input = wrapper.querySelector("input")!;
     input.focus();
+    input.value = "typed";
+    client.updateDOM(wrapper, page("12:01", `<option value="a"><option value="b">`));
+    expect(wrapper.querySelectorAll("option")).toHaveLength(2);
+    expect(wrapper.querySelector("p")!.textContent).toBe("12:01");
     expect(document.activeElement).toBe(input);
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts" data-key="inp">` +
-         `<datalist id="opts"><option value="alpha"><option value="bravo"><option value="charlie"></datalist>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const datalist = wrapper.querySelector('#opts') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(2);
-
-    input.blur();
-    client.updateDOM(wrapper, updateTree);
-
-    const datalistAfter = wrapper.querySelector('#opts') as HTMLDataListElement;
-    expect(datalistAfter.querySelectorAll('option').length).toBe(3);
-  });
-
-  it("updates datalist when its connected input is not focused", () => {
-    const initialTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts2" data-key="inp2">` +
-         `<datalist id="opts2"><option value="one"><option value="two"></datalist>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const updateTree = {
-      s: [`<form>`, `</form>`],
-      0: `<input type="text" list="opts2" data-key="inp2">` +
-         `<datalist id="opts2"><option value="one"><option value="two"><option value="three"></datalist>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    const datalist = wrapper.querySelector('#opts2') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(3);
-  });
-
-  it("defers entire morphdom pass when datalist input is focused", () => {
-    const initialTree = {
-      s: [`<div>`, `</div>`],
-      0: `<span data-key="ts">12:00:00</span>` +
-         `<dialog id="dlg" data-key="dlg">` +
-           `<form data-key="frm">` +
-             `<input type="text" list="dl-opts" data-key="dl-inp">` +
-             `<datalist id="dl-opts"><option value="foo"><option value="bar"></datalist>` +
-           `</form>` +
-         `</dialog>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const input = wrapper.querySelector('input[list="dl-opts"]') as HTMLInputElement;
-    input.focus();
-    expect(document.activeElement).toBe(input);
-
-    const updateTree = {
-      s: [`<div>`, `</div>`],
-      0: `<span data-key="ts">12:00:02</span>` +
-         `<dialog id="dlg" data-key="dlg">` +
-           `<form data-key="frm">` +
-             `<input type="text" list="dl-opts" data-key="dl-inp">` +
-             `<datalist id="dl-opts"><option value="foo"><option value="bar"><option value="baz"></datalist>` +
-           `</form>` +
-         `</dialog>`,
-    };
-    client.updateDOM(wrapper, updateTree);
-
-    // Full-pass deferral: NOTHING updates while datalist input is focused —
-    // any DOM mutation (even to siblings) dismisses the native dropdown.
-    const datalist = wrapper.querySelector('#dl-opts') as HTMLDataListElement;
-    expect(datalist.querySelectorAll('option').length).toBe(2);
-
-    const ts = wrapper.querySelector('[data-key="ts"]') as HTMLElement;
-    expect(ts.textContent).toBe("12:00:00");
-
-    // After blur, the next update applies all pending changes.
-    input.blur();
-    client.updateDOM(wrapper, updateTree);
-
-    const datalistAfter = wrapper.querySelector('#dl-opts') as HTMLDataListElement;
-    expect(datalistAfter.querySelectorAll('option').length).toBe(3);
-
-    const tsAfter = wrapper.querySelector('[data-key="ts"]') as HTMLElement;
-    expect(tsAfter.textContent).toBe("12:00:02");
+    expect(input.value).toBe("typed");
   });
 
   it("updates children of open dialog while preserving open state", () => {
@@ -741,25 +643,6 @@ describe("lvt-ignore and lvt-ignore-attrs", () => {
     const after = wrapper.querySelector("details") as HTMLDetailsElement;
     expect(after.open).toBe(true); // stays open
     expect(wrapper.querySelector("a.file")!.className).toBe("file selected");
-  });
-
-  it("bare <details> (no lvt-ignore-attrs) keeps default server-wins behaviour", () => {
-    // Control: without the opt-in, the user's open state is clobbered by the
-    // server's HTML, matching the documented default.
-    const initialTree = {
-      s: [`<details data-key="d4"><summary>src</summary>`, `</details>`],
-      0: `<a class="file" data-key="f4">c.go</a>`,
-    };
-    client.updateDOM(wrapper, initialTree);
-
-    const details = wrapper.querySelector("details") as HTMLDetailsElement;
-    details.setAttribute("open", "");
-    expect(details.open).toBe(true);
-
-    client.updateDOM(wrapper, { 0: `<a class="file x" data-key="f4">c.go</a>` });
-
-    const after = wrapper.querySelector("details") as HTMLDetailsElement;
-    expect(after.open).toBe(false); // clobbered — server wins
   });
 
   it("preserves the element's children as well", () => {

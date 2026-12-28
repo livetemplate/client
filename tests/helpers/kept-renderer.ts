@@ -1,12 +1,12 @@
-import { TreeRenderer, type ApplyUpdateOptions } from "../../state/tree-renderer";
+import { TreeRenderer } from "../../state/tree-renderer";
 import type { TreeNode } from "../../types";
 
 /** A renderer whose page shows each update. */
 export class KeptRenderer extends TreeRenderer {
-  applyUpdate(update: TreeNode, opts?: ApplyUpdateOptions) {
-    const result = super.applyUpdate(update, opts);
+  applyUpdate(update: TreeNode) {
+    const result = super.applyUpdate(update);
     this.keep(result.tree);
-    return result;
+    return { ...result, html: this.html() };
   }
 
   html(): string {

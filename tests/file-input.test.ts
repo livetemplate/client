@@ -215,7 +215,7 @@ describe("an update of a file input", () => {
     expect(chosen(input("#two [type=file]"))).toBe("");
   });
 
-  it.each(["old", "new"])("empties the input after a success, also if the update made its form again: class %s", (look) => {
+  it.each(["old", "new"])("empties the input after a success: class %s", (look) => {
     client.updateDOM(wrapper, {
       s: [`<div>`, `<form name="add"><input type="file" name="doc" class="`, `"><button name="add">Add</button></form></div>`],
       0: "",
@@ -228,6 +228,19 @@ describe("an update of a file input", () => {
     expect(wrapper.querySelector(".flash")).not.toBeNull();
     expect(input().className).toBe(look);
     expect(chosen(input())).toBe("");
+  });
+
+  it("empties the input after a success that puts it into a new form", () => {
+    const form = `<form name="add"><input type="file" name="doc"><button name="add">Add</button></form>`;
+    client.updateDOM(wrapper, { s: [`<main>`, `</main>`], 0: `<div>${form}</div>` });
+    const [before, field] = [wrapper.querySelector("form"), input()];
+    choose(field, "a.txt");
+    (client as any).formLifecycleManager.setActiveSubmission(before, null, null);
+
+    client.updateDOM(wrapper, { 0: `<section>${form}</section>` }, { success: true, errors: {} } as any);
+    expect(wrapper.querySelector("form")).not.toBe(before);
+    expect(input()).toBe(field);
+    expect(chosen(field)).toBe("");
   });
 });
 
@@ -290,10 +303,10 @@ describe("an input with lvt-upload and no name", () => {
       expect([chosen(inForm("one")), chosen(inForm("two"))]).toEqual(form === "one" ? ["", "two.txt"] : ["one.txt", ""]);
     });
 
-    it("goes to the second form when the first form goes, a fault until M5f", () => {
+    it("does not go to the second form when the first form goes", () => {
       client.updateDOM(wrapper, { 0: "" });
       expect(wrapper.querySelectorAll("[type=file]").length).toBe(1);
-      expect(chosen(inForm("two"))).toBe("one.txt");
+      expect(chosen(inForm("two"))).toBe("two.txt");
     });
   });
 
@@ -377,7 +390,7 @@ describe("an input with lvt-upload and no name", () => {
   it.each([
     ["with a data-key", `<div class="target" data-key="k"></div>`],
     ["in a keyed element", `<div data-key="k"><div class="target"></div></div>`],
-  ])("a named input is empty after each update of a target of updateDOM %s, until M5f", (_, page) => {
+  ])("a named input keeps its file when a text beside it changes in a target of updateDOM %s", (_, page) => {
     wrapper.removeAttribute("data-lvt-id");
     wrapper.innerHTML = page;
     const target = wrapper.querySelector(".target")!;
@@ -385,7 +398,7 @@ describe("an input with lvt-upload and no name", () => {
     choose(input(), "a.txt");
     client.updateDOM(target, { 0: "2" });
     expect(wrapper.querySelector("i")!.textContent).toBe("2");
-    expect(chosen(input())).toBe("");
+    expect(chosen(input())).toBe("a.txt");
   });
 
   it("does not mix the files of two forms that nothing tells apart", () => {

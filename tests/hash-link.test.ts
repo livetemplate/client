@@ -1,3 +1,4 @@
+import { openPopovers } from "./helpers/open-popovers";
 import {
   setupHashLink,
   teardownHashLink,
@@ -372,10 +373,7 @@ describe("hash-link", () => {
       const div = document.createElement("div");
       div.id = "pop";
       div.setAttribute("popover", "");
-      (div as any).matches = (sel: string) => {
-        if (sel === ":popover-open") return true;
-        return Element.prototype.matches.call(div, sel);
-      };
+      openPopovers.add(div);
       document.body.appendChild(div);
 
       setupHashLink();

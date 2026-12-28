@@ -18,7 +18,7 @@ const MAX_KEPT = 5000;
 const MAX_NODE = 1000;
 const REDACTED = "[data-lvt-redact]";
 
-export type KeptBecause = "focus" | "guard" | "popover" | "datalist" | "page" | "redact";
+export type KeptBecause = "focus" | "guard" | "page" | "redact";
 
 interface Kept {
   path: string;
@@ -56,6 +56,14 @@ const left = new WeakMap<Element, KeptBecause>();
 export function keepElement(el: Element, because: KeptBecause): false {
   left.set(el, because);
   return false;
+}
+
+/** The attributes that wait while the user types a date. Core does not compare them. */
+const waiting = new WeakMap<Element, Iterable<string>>();
+
+export function holdAttributes(el: Element, names?: Iterable<string>): void {
+  if (names) waiting.set(el, names);
+  else waiting.delete(el);
 }
 
 export function visitElement(el: Element): void {
@@ -219,6 +227,7 @@ function keptIn(root: Element): Kept[] {
       kept.push({ path: pathOf(el, root), because });
       continue;
     }
+    for (const attr of waiting.get(el) ?? []) kept.push({ path: pathOf(el, root), attr, because: "focus" });
     for (const attr of ownedAttributes(el)) {
       kept.push({ path: pathOf(el, root), attr, because: "page" });
     }
