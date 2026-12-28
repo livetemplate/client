@@ -1,5 +1,10 @@
+import { findAll } from "../utils/read-node";
+
 // These also work for a form with a control named "matches", for example.
 export { closest, matches, parentElementOf, parentOf } from "../utils/read-node";
+
+/** Like `el.querySelectorAll`, also for a form with a control named "querySelectorAll". */
+export const queryAll = (el: Element, selector: string): Element[] => Array.from(findAll(el, selector));
 
 /**
  * Resets a form's fields. A control named "reset" shadows `form.reset` in the

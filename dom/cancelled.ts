@@ -55,19 +55,23 @@ let yes: { element: Element; event: Event; label?: HTMLLabelElement } | null = n
 
 /**
  * Says if a click or a submit must do nothing, because a script of the page cancelled it or the
- * user answered No to data-confirm. It can ask the user. No also stops the browser.
+ * user answered No to data-confirm. It can ask the user. No also stops the browser. `action` is
+ * the element whose action goes, or null if none goes.
  */
-export function isCancelled(e: Event): boolean {
+export function isCancelled(e: Event, action?: Element | null): boolean {
   let cancelled = decided.get(e);
   if (cancelled === undefined) {
-    cancelled = e.defaultPrevented || isRefused(e);
+    cancelled = e.defaultPrevented || isRefused(e, action);
     decided.set(e, cancelled);
   }
   return cancelled;
 }
 
-function isRefused(e: Event): boolean {
-  const element = e.type === "submit" ? submitQuestion(e as SubmitEvent) : clickQuestion(e);
+/** Did the page cancel it? A client that follows a link or sends a form cancels it too, but later. */
+export const isCancelledByPage = (e: Event): boolean => decided.get(e) ?? e.defaultPrevented;
+
+function isRefused(e: Event, action = firstAction(e)): boolean {
+  const element = e.type === "submit" ? submitQuestion(e as SubmitEvent) : clickQuestion(e, action);
   const text = element?.getAttribute("data-confirm");
   if (!element || !text) return false;
   if (!(yes?.element === element && isSameAct(yes, e)) && !window.confirm(text)) {
@@ -91,14 +95,14 @@ function submitQuestion(e: SubmitEvent): Element {
   return e.submitter?.hasAttribute("data-confirm") ? e.submitter : (e.target as Element);
 }
 
-/** The element with the question: the first one with an action, or a link or a button with command. */
-function clickQuestion(e: Event): Element | null {
-  let action: Element | null = null;
-  for (const el of elementPath(e)) {
-    if (!action && (el.hasAttribute("lvt-on:click") || buttonAction(el, e))) action = el;
-    if ((el === action || matches(el, "a[href], button[commandfor]:enabled")) && el.hasAttribute("data-confirm")) return el;
-  }
-  return null;
+const firstAction = (e: Event): Element | null =>
+  elementPath(e).find((el) => el.hasAttribute("lvt-on:click") || buttonAction(el, e)) ?? null;
+
+/** The element with the question: the one with the action, or a link or a button with command. */
+function clickQuestion(e: Event, action: Element | null): Element | undefined {
+  return elementPath(e).find(
+    (el) => (el === action || matches(el, "a[href], button[commandfor]:enabled")) && el.hasAttribute("data-confirm")
+  );
 }
 
 /** The action of a button outside a form: its name. */
