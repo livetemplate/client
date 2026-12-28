@@ -18,8 +18,11 @@ const PLACE_HEADER = "X-Lvt-Place";
 /** The handler writes the name of the page here, on the wrapper. */
 export const PAGE_ATTRIBUTE = "data-lvt-page";
 
-/** Core gives the page with its slow data. It writes this address into a page without them. */
+/** With this in its address, core gives the full page, or its error. */
 export const FULL_PAGE_PARAM = "lvt-wait=1";
+
+/** Core writes this after the name of a page that does not have its slow data yet. */
+export const WAITING_MARK = "~wait";
 
 /**
  * Says to core which page of which browser sends a request. The name comes with the HTML,

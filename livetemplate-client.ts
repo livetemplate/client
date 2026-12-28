@@ -58,7 +58,7 @@ import { errorParts, FULL_PAGE, Repair, type Reply, withoutLists } from "./state
 import { Changes } from "./state/changes";
 import { keepElement, notApplied, UpdateRecord, visitElement } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, withoutToken, worked } from "./transport/page-token";
+import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -207,6 +207,16 @@ function fieldsOf(form: FormData): Record<string, unknown> {
 /** What the client knows about a message that it sends. */
 type Known = Pick<OpenAction, "submission" | "element" | "automatic" | "upload">;
 type Sent = { -readonly [K in keyof Known]: Known[K] } & { readonly n: number };
+
+/**
+ * Whether to show the error of a request for a page: a 4xx at once, another error after the
+ * third try. 502, 503 and 504 get five tries, about half a minute, because a proxy or a server
+ * that starts again answers so. Status is 0 if no answer came, and then the browser has no
+ * error page to show.
+ */
+const isLasting = (status: number, tries: number): boolean =>
+  (status >= 400 && status < 500) ||
+  (status !== 0 && tries >= ([502, 503, 504].includes(status) ? 5 : 3));
 
 /** A message that the client gives to `send`, which a page can replace. */
 interface Passed {
@@ -1199,7 +1209,7 @@ export class LiveTemplateClient {
         if (connectionResult.initialState && this.wrapperElement) {
           this.act(connectionResult.initialState);
         } else if (this.isLoadingPage) {
-          this.loadAgain(FULL_PAGE_PARAM);
+          this.askAgain(connectionResult.reason === "failed");
         }
       }
       // Set up click-away delegation
@@ -1456,14 +1466,30 @@ export class LiveTemplateClient {
     return this.ownsPage && Date.now() - this.leftAt >= LiveTemplateClient.LEAVE_MS;
   }
 
-  /**
-   * Core gave the page before its slow data, and says so to a browser without JavaScript. If
-   * the request for the data fails, "Loading" would stay. With the parameter, core gives the
-   * full page or its error.
-   */
+  /** Core gave the page before its slow data, and marks its name. */
   private get isLoadingPage(): boolean {
-    const isLoading = document.querySelector("noscript")?.textContent?.includes(FULL_PAGE_PARAM);
-    return !!isLoading && this.canLoadAgain && !window.location.search.includes(FULL_PAGE_PARAM);
+    return !!this.wrapperElement?.getAttribute(PAGE_ATTRIBUTE)?.endsWith(WAITING_MARK);
+  }
+
+  /**
+   * The data of a page with "Loading" did not come. Ask for the full page again, with a growing
+   * pause, and keep the page until a good answer, so that a short fault takes no typed text
+   * away. An error that stays must show, so the browser then loads the page (see isLasting).
+   */
+  private askAgain(lostSocket: boolean, pause = 1000, page = this.page, tries = 1): void {
+    setTimeout(async () => {
+      if (page !== this.page || this.isInitialized) return;
+      let movedTo: string | undefined;
+      let status = 0;
+      const message = await fetchInitialState(this.getLiveUrl(), this.logger, this.pageToken, (url) => (movedTo = url), (s) => (status = s));
+      if (page !== this.page || this.isInitialized) return;
+      if (movedTo) this.performFullNavigation(movedTo);
+      else if (message) {
+        this.act(message);
+        if (lostSocket) void this.performVisibilityReconnect();
+      } else if (isLasting(status, tries) && this.canLoadAgain) this.loadAgain(FULL_PAGE_PARAM);
+      else this.askAgain(lostSocket, Math.min(2 * pause, 30000), page, tries + 1);
+    }, pause);
   }
 
   private scheduleVisibilityReconnect(): void {
@@ -1507,7 +1533,7 @@ export class LiveTemplateClient {
   private async performVisibilityReconnect(): Promise<void> {
     if (this.reconnecting) return;
     this.reconnecting = true;
-    const queue: typeof this.pendingSends = []; // of clicks while there is no WebSocket
+    const queue: typeof this.pendingSends = []; // of clicks while there is no transport
 
     try {
       this.logger.info("Reconnecting after visibility change");
@@ -1519,7 +1545,10 @@ export class LiveTemplateClient {
       this.resetSessionState();
       if (!this.useHTTP) this.pendingSends = queue;
 
-      const result = await this.webSocketManager.connect();
+      // With a transport, a click does not wait for the new WebSocket: it goes over HTTP.
+      const result = await this.webSocketManager.connect(() => {
+        if (this.pendingSends === queue) this.flushPendingSends();
+      });
 
       // disconnect() may have run during the await above. It clears the
       // reconnecting flag, so the absence of that flag here is our

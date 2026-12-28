@@ -185,7 +185,8 @@ export class WebSocketManager {
     this.liveUrlOverride = liveUrl;
   }
 
-  async connect(): Promise<WebSocketConnectResult> {
+  /** onTransport is called when the WebSocket starts to open. */
+  async connect(onTransport?: () => void): Promise<WebSocketConnectResult> {
     const liveUrl = this.getLiveUrl();
 
     const wsAvailable = await checkWebSocketAvailability(
@@ -293,6 +294,7 @@ export class WebSocketManager {
     });
 
     this.transport.connect();
+    onTransport?.();
 
     try {
       return await openPromise;
@@ -361,12 +363,16 @@ export async function checkWebSocketAvailability(
   }
 }
 
-/** moved gets the address when the server answers with another page. */
+/**
+ * moved gets the address when the server answers with another page, and failed the status when
+ * it answers with an error.
+ */
 export async function fetchInitialState(
   liveUrl: string,
   logger?: Logger,
   pageToken?: PageToken,
-  moved?: (url: string) => void
+  moved?: (url: string) => void,
+  failed?: (status: number) => void
 ): Promise<Message | null> {
   const [first, ...others] = pageToken?.addressesOf(liveUrl) ?? [liveUrl];
   let refused = false;
@@ -381,6 +387,7 @@ export async function fetchInitialState(
 
     refused = !response.ok;
     if (refused) {
+      failed?.(response.status);
       throw new Error(`Failed to fetch initial state: ${response.status}`);
     }
     const url = response.redirected && withoutToken(response.url);
@@ -391,7 +398,7 @@ export async function fetchInitialState(
 
     return decode(await response.text());
   } catch (error) {
-    if (refused && others.length > 0) return fetchInitialState(liveUrl, logger, undefined, moved);
+    if (refused && others.length > 0) return fetchInitialState(liveUrl, logger, undefined, moved, failed);
     logger?.warn("Failed to fetch initial state:", error);
     return null;
   }

@@ -159,6 +159,8 @@ describe("Visibility-based reconnection", () => {
   describe("a click while a new WebSocket opens", () => {
     let sent: jest.SpyInstance[];
     const actions = () => sent.flatMap((s) => s.mock.calls.map(([m]) => JSON.parse(m as string).action));
+    const posted = () =>
+      (globalThis.fetch as jest.Mock).mock.calls.filter(([, o]) => o?.method === "POST").map(([, o]) => JSON.parse(o.body).action);
 
     beforeEach(async () => {
       await connectClient();
@@ -169,20 +171,19 @@ describe("Visibility-based reconnection", () => {
       client.send({ action: "more" }); // it opens
     });
 
-    it("waits for it", async () => {
+    it("goes over HTTP while it opens, after the clicks that waited", async () => {
+      expect(posted()).toEqual(["add", "more"]);
       expect(actions()).toEqual([]);
       mockSockets[1].simulateOpen();
       await jest.advanceTimersByTimeAsync(0);
-      expect(actions()).toEqual(["add", "more"]);
       client.send({ action: "last" });
-      expect(actions()).toEqual(["add", "more", "last"]);
+      expect(actions()).toEqual(["last"]);
     });
 
     it("goes over HTTP if it does not open", async () => {
-      const posts = () => (globalThis.fetch as jest.Mock).mock.calls.filter(([, o]) => o?.method === "POST");
       mockSockets[1].simulateClose();
       await jest.advanceTimersByTimeAsync(0);
-      expect(posts().map(([, o]) => JSON.parse(o.body).action)).toEqual(["add", "more"]);
+      expect(posted()).toEqual(["add", "more"]);
     });
 
     it("does not go to the page of a later connect()", async () => {
