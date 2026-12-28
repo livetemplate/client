@@ -406,6 +406,22 @@ describe("rows that a script moved go back if the server refuses the action", ()
       expect(both()).toBe("1,3|6,7,2");
     });
 
+    it("ends with a native drag whose row another person removed", async () => {
+      press(row("2"));
+      const el = row("2");
+      on(el, "dragstart");
+      on(el, "pointercancel");
+      list("a").append(el);
+      await tick();
+      receive({ tree: { 0: rows("1", "3") } });
+      expect(el.isConnected).toBe(false);
+      on(el, "dragend"); // the window does not hear of it
+      receive({ tree: { 0: rows("3", "1") } });
+      expect(keys("a")).toBe("3,1");
+      receive({ tree: { 0: rows("1", "3") } });
+      expect(keys("a")).toBe("1,3");
+    });
+
     it("stays during a drag of the browser, which cancels the pointer", async () => {
       press(row("2"));
       on(row("2"), "dragstart");

@@ -64,7 +64,11 @@ export class ScriptMoves {
       }],
       ["pointerup", release],
       ["pointercancel", () => this.isNative || release()],
-      ["dragstart", () => (this.isNative = true)],
+      ["dragstart", (e) => {
+        this.isNative = true;
+        // An update can take the row out of the page, and then the window does not hear of the end.
+        e.target?.addEventListener("dragend", release, { once: true });
+      }],
       ["dragend", release],
       ["drop", release],
     ];
