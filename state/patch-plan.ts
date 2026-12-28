@@ -267,6 +267,8 @@ export class Plan {
 
   /** How often the page or the new HTML has the key of a field. */
   private fields: Map<string, number> | undefined;
+  /** The children in which the user has a text, for each element around one. */
+  private typed: Map<Element, Set<Element>> | undefined;
   private readonly parsed = new Map<string, Element[]>();
   private readonly spaces = new Map<RowForm, ChildNode[]>();
   private readonly compares = new Map<RowPlan, boolean>();
@@ -565,7 +567,7 @@ export class Plan {
       if (isElement(a) && isElement(b)) {
         if (this.adoptedLive.has(a) || this.adopted.has(b)) return null;
         const equal = same || this.isSame(a, b);
-        if (!equal && !this.pairing.alike(a, b)) return null;
+        if (!equal && !this.alike(a, b)) return null;
         if (!equal || this.needsALook(a, b)) pairs.push([a, b, equal]);
       } else if (typeOf(a) !== typeOf(b)) return null;
       else if (!same && a.nodeValue !== b.nodeValue) plan.texts.push([a, b.nodeValue]);
@@ -581,6 +583,7 @@ export class Plan {
   /** Finds the element in the page for each element of `parts`. */
   private pair(live: Element, to: Element, parts: Part[], unsure: boolean): Pairs {
     const { pairing } = this;
+    const { fields } = this.page.hooks;
     const units = this.unitsOf(parts, live, to);
     const lists: KnownRows = new Map();
     for (const unit of units) {
@@ -597,7 +600,7 @@ export class Plan {
     had?.forEach((el, i) => at.set(el, i));
     const used = new Set<Element>();
     const match = (el: Element | undefined, wanted: Element): boolean => {
-      if (!el || used.has(el) || !pairing.alike(el, wanted)) return false;
+      if (!el || used.has(el) || !this.alike(el, wanted)) return false;
       used.add(el);
       pairs.set(wanted, el);
       return true;
@@ -614,7 +617,17 @@ export class Plan {
       } else {
         if (fit) for (let i = 0; i < els.length; i++) at.set(els[i]!, start + i);
         if (unit.kind === "static") match(els[0], unit.to[0]);
-        else pairing.inSlot(els.filter((el): el is Element => !!el), unit.to, match);
+        else {
+          // Rows can be a slot too, for example if an {{if}} is around each of them.
+          const typed = this.typedIn(live);
+          const isOther = (el: Element, wanted: Element): boolean => els.length + unit.to.length > 2 && typed.has(el) && fields.isOther(el, wanted);
+          const paired = [...typed].map((el) => {
+            if (!els.includes(el)) return undefined;
+            const record = this.recordOf(el, unit.to);
+            return record && match(el, record) && record;
+          });
+          pairing.inSlot(els.filter((el): el is Element => !!el && !used.has(el)), unit.to.filter((el) => !paired.includes(el)), (el, wanted) => !isOther(el, wanted) && match(el, wanted));
+        }
         for (const el of els) if (el) free.push(el);
       }
       start += els.length;
@@ -880,6 +893,7 @@ export class Plan {
     runs: Map<Element, Place[]>
   ): Element[] {
     const { from } = plan;
+    const typed = this.keepTyped(parts, plan, rows, live);
     const written: RowsPart[] = [];
     for (const part of parts) {
       if (!part.kept) {
@@ -895,13 +909,72 @@ export class Plan {
       return i < 0 || !match(rows.take(i), el);
     });
     // A row whose key is made from its content has a new key after each change.
+    const { fields } = this.page.hooks;
     const free = rows.free();
+    const isOther = (el: Element, to: Element): boolean => typed.has(el) && fields.isOther(el, to);
     let next = 0;
     for (const { el, first } of plan.key ? [] : left) {
       if (from[first] >= 0) continue;
-      while (next < free.length && !match(free[next++], el));
+      while (next < free.length) {
+        const row = free[next++];
+        if (!isOther(row, el) && match(row, el)) break;
+      }
     }
     return free;
+  }
+
+  /**
+   * A row without a key in which the user has a text goes with its record, also if a new row
+   * looks more like it: a first save gives the row an id, and a new empty row comes after it.
+   * Otherwise the next save goes out without the id. Gives the rows with a text.
+   */
+  private keepTyped(parts: RowsPart[], { from, key }: RowPlan, rows: PageRows, live: Element): Set<Element> {
+    const typed = this.typedIn(live);
+    if (typed.size === 0) return typed;
+    const coming = parts.filter(({ first, kept }) => !kept && from[first] < 0);
+    const els = coming.map(({ el }) => el);
+    for (const row of typed) {
+      const i = rows.els.indexOf(row);
+      if (i < 0 || (key && getAttribute(row, key))) continue;
+      const record = this.recordOf(row, els);
+      if (!record) continue;
+      const before = from.indexOf(i);
+      if (before >= 0) from[before] = -1;
+      from[coming[els.indexOf(record)].first] = i;
+    }
+    return typed;
+  }
+
+  /** The children in which the user has a text. */
+  private typedIn(parent: Element): Set<Element> {
+    if (!this.typed) {
+      this.typed = new Map();
+      for (const field of this.page.hooks.fields.typed()) {
+        for (let n: Node | null = field; n && n !== this.live; n = parentOf(n)) {
+          const around = parentOf(n) as Element;
+          const inside = this.typed.get(around);
+          if (inside?.has(n as Element)) break;
+          if (inside) inside.add(n as Element);
+          else this.typed.set(around, new Set([n as Element]));
+        }
+      }
+    }
+    return this.typed.get(parent) ?? new Set();
+  }
+
+  private recordOf(typed: Element, coming: readonly Element[]): Element | undefined {
+    const to = this.page.hooks.fields.recordOf(typed, coming);
+    if (to) this.memory.keys.give(typed, to);
+    return to;
+  }
+
+  /** Whether two elements can be the same one. A record that is new gets its key only with the answer to its first save. */
+  private alike(live: Element, to: Element): boolean {
+    if (this.pairing.alike(live, to)) return true;
+    if (getAttribute(live, "data-key") !== "" || nameOf(live) !== nameOf(to)) return false;
+    if (!this.typedIn(parentOf(live) as Element).has(live) || !this.page.hooks.fields.wasSent(live)) return false;
+    this.memory.keys.give(live, to);
+    return true;
   }
 
   /**

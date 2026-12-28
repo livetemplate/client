@@ -74,6 +74,36 @@ interface Save {
   element?: Element;
 }
 
+const textsIn = (row: Element): ControlElement[] =>
+  (Array.from(findAll(row, "input[name],textarea[name]")) as ControlElement[]).filter((el) => kindOf(el) === "text");
+/** An app can change the spaces and the case of a text before it stores it. */
+const textOf = (el: ControlElement, value: rule.Value): string => `${el.name} ${String(value).trim().toLowerCase()}`;
+
+const indexes = { id: new WeakMap<object, Map<string, Element | null>>(), text: new WeakMap<object, Map<string, Element | null>>() };
+
+/** The rows by their ids or by their texts. Null for one that more rows have. */
+function rowsBy(what: "id" | "text", rows: readonly Element[]): Map<string, Element | null> {
+  let index = indexes[what].get(rows);
+  if (!index) {
+    indexes[what].set(rows, (index = new Map()));
+    for (const row of rows) {
+      const values = what === "id" ? [idIn(row)?.value] : textsIn(row).map((el) => textOf(el, serverValue({ el, kind: "text" })));
+      for (const value of new Set(values)) if (value) index.set(value, index.has(value) ? null : row);
+    }
+  }
+  return index;
+}
+
+/** The hidden field with the id of a record. One with a different name, such as `list_id`, can change for the same record. */
+function idIn(row: Element): { value: string; isOwn: boolean } | undefined {
+  const hidden = Array.from(findAll(row, 'input[type="hidden" i][name]'));
+  for (const isOwn of [true, false]) {
+    const found = hidden.filter((el) => (isOwn ? /^id$/i : /(^|[_.-])(id|key|uuid)$|I[dD]$|Key$/).test(getAttribute(el, "name")!));
+    if (found.length) return found.length === 1 ? { value: getAttribute(found[0], "value") ?? "", isOwn } : undefined;
+  }
+  return undefined;
+}
+
 /** The events of a field that send the value of the field itself. */
 const OWN_EVENTS = new Set(["input", "change", "search"]);
 
@@ -115,6 +145,10 @@ export class UserState implements FieldRule {
   /** No first tree came yet. The user can be faster than the script of the page. */
   private isNew = true;
   private isFirst = false;
+  /** The update answers something that the user did himself, for example a click on Edit. Then the next record can come. */
+  private isByUser = false;
+  /** The action that the update answers. */
+  private answered: number | undefined;
 
   constructor(private readonly host: FieldHost) {}
 
@@ -147,6 +181,8 @@ export class UserState implements FieldRule {
     if (!this.wrapper) this.attach(root); // a page can call updateDOM without a connection
     this.changing = true;
     this.isFirst = this.isNew && cause.from === "connect";
+    this.answered = typeof cause.from === "object" ? cause.from.n : undefined;
+    this.isByUser = typeof cause.from === "object" && !cause.from.automatic;
     this.open.start();
     this.look();
     for (const k of this.records) if (CHOICES.has(k.kind)) k.choice = choiceOf(k);
@@ -199,6 +235,45 @@ export class UserState implements FieldRule {
   leaving(root: Element): void {
     this.restoreTicks ??= rememberTicks(root);
     this.focus.leaving();
+  }
+
+  typed(): readonly Element[] {
+    if (this.isByUser) return [];
+    return [...this.records].filter(({ field }) => (field.edit && !field.edit.made) || field.open.length > 0).map(({ el }) => el);
+  }
+
+  recordOf(row: Element, coming: readonly Element[]): Element | undefined {
+    const { value: id } = idIn(row) ?? {};
+    // A row without an id is new, so the page itself must have sent a text that the new row shows.
+    for (const text of id ? [id] : this.sentIn(row)) {
+      const record = rowsBy(id ? "id" : "text", coming).get(text);
+      if (record !== undefined) return record ?? undefined;
+    }
+    // The app stored a different text. Only the answer to the save itself can say then which row is the record.
+    const isAnswer = id === "" && textsIn(row).some((el) => this.kept.get(el)?.field.open.some(({ n }) => n === this.answered));
+    if (!isAnswer) return undefined;
+    const known = new Set(Array.from(row.parentElement!.children, (el) => idIn(el)?.value || undefined).concat(undefined));
+    const records = coming.filter((to) => !known.has(idIn(to)?.value || undefined));
+    return records.length === 1 ? records[0] : undefined;
+  }
+
+  isOther(row: Element, to: Element): boolean {
+    const [id, next] = [idIn(row), idIn(to)];
+    return !!id?.value && id.isOwn && !!next && next.value !== id.value;
+  }
+
+  wasSent(row: Element): boolean {
+    return this.sentIn(row).length > 0;
+  }
+
+  /** The texts in the row that automatic saves sent, the last one first. */
+  private sentIn(row: Element): string[] {
+    return textsIn(row).flatMap((el) => {
+      const field = this.kept.get(el)?.field;
+      const { accepted, read } = field?.edit ?? {};
+      const saves = field ? [accepted, read, ...field.lost, ...field.open].filter((save) => save?.automatic && save.value) : [];
+      return saves.map((save) => textOf(el, save!.value)).reverse();
+    });
   }
 
   update(live: Element, to: Element, write: () => void): void {

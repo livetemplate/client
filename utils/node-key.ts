@@ -63,11 +63,18 @@ export class NodeKeys {
   /** The ids of the rows on the page, and of the rows in the new HTML. */
   private onPage = new Set<string>();
   private wanted = new Set<string>();
+  /** The elements without a key that get one in this update, and the keys. */
+  private readonly given = new WeakMap<Element, string | undefined>();
 
   /** Takes the ids of the rows in the new HTML. The page has those of the last call. */
   update(ids: Set<string>): void {
     this.onPage = this.wanted;
     this.wanted = ids;
+  }
+
+  /** The element is the one with the key of `to`, so what is in both pairs too. */
+  give(el: Element, to: Element): void {
+    this.given.set(el, this.of(to));
   }
 
   /** Another page comes, so no id is a row's. */
@@ -82,7 +89,7 @@ export class NodeKeys {
    * its own, because an update must not move it into the select of another row.
    */
   of(el: Element): string | undefined {
-    let key = getAttribute(el, "data-key") || undefined;
+    let key = getAttribute(el, "data-key") || this.given.get(el);
     if (!key && this.hasIds()) {
       const id = getAttribute(el, "id");
       if (id && (this.onPage.has(id) || this.wanted.has(id))) key = `#${id}`;

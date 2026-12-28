@@ -334,6 +334,106 @@ describe("a list without a key", () => {
     expect([texts(), document.activeElement]).toEqual([["Eve", "Bob", "mine"], mine]);
   });
 
+  /**
+   * Rows as "id:title" without a key. "*" is the row in which the user types "Hel". Its form saves by itself
+   * before its answer brings the new rows. "own": the user pressed Save. "push": the rows come before the answer. "not": no save yet.
+   */
+  describe.each(["no key", "data-key", "id", "in an {{if}}"])("each row has a form with the id of its record, %s", (kind) => {
+    const isKeyed = kind === "data-key" || kind === "id";
+    const isInIf = kind === "in an {{if}}";
+    const FORM = ['<form><input type="hidden" name="id" value="', '"><input name="title" value="', '"></form></li>'];
+    const page = (text: string) => ({
+      s: ["<ul>", "</ul>"],
+      0: {
+        s: isInIf ? ["", ""] : isKeyed ? [`<li ${kind}="`, `">${FORM[0]}`, FORM[1], FORM[2]] : [`<li>${FORM[0]}`, FORM[1], FORM[2]],
+        d: text.split(",").map((row) => {
+          const [id, title] = row.replace("*", "").split(":");
+          const _k = isKeyed ? id : hash(row.replace("*", ""));
+          return isInIf ? { 0: { s: [`<li>${FORM[0]}`, FORM[1], FORM[2]], 0: id, 1: title }, _k } : isKeyed ? { 0: id, 1: id, 2: title, _k } : { 0: id, 1: title, _k };
+        }),
+        m: { idKey: "_k" },
+      },
+    });
+    const ids = () => all('[name="id"]').map((el) => el.getAttribute("value")).join();
+    const type = (el: HTMLInputElement, text: string) => {
+      el.value += text;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    /** Gives the id of the record in which the user goes on. "new": his row is gone. */
+    const goesTo = (before: string, now: string, save: "auto" | "own" | "own push" | "push" | "later" | "not" = "auto") => {
+      send(page(before));
+      const mine = all('[name="title"]')[before.split(",").findIndex((row) => row.includes("*"))] as HTMLInputElement;
+      mine.focus();
+      type(mine, "Hel");
+      Object.defineProperty(client.actions, "newest", { value: save === "not" ? 0 : 1 });
+      if (save !== "not") client.user.saveStarts({ n: 1, automatic: !save.startsWith("own") }, { title: mine.value }, { element: mine.form, event: "submit" });
+      type(mine, "l");
+      const action = { n: 1, automatic: !save.startsWith("own") };
+      const answer = { from: action, ended: [{ ...action, over: "socket" as const, data: {}, result: "accepted" as const }] };
+      if (save === "later") client.updateInTurn(wrapper, page(before), answer);
+      client.updateInTurn(wrapper, page(now), save === "auto" || save === "own" ? answer : { from: "push" });
+      expect(ids()).toBe(now.split(",").map((row) => row.split(":")[0]).join());
+      return mine.isConnected ? `${(mine.form!.elements.namedItem("id") as HTMLInputElement).value}:${mine.value}` : "new";
+    };
+
+    it.each<[string, string, string, string, ("own" | "own push" | "push" | "later" | "not")?]>([
+      ["the first record gets its id, and a new empty row comes", ":*", "7:Hel,:", "7:Hell"],
+      ["the same after other rows", "1:one,:*", "1:one,7:Hel,:", "7:Hell"],
+      ["the empty row is the first one", ":*,1:one", ":,1:one,7:Hel", "7:Hell"],
+      ["the server changes the text", "1:one,:*", "1:one,7:HEL ,:", "7:Hell"],
+      ["the app stores a different text", "1:one,:*", "1:one,7:x,:", "7:Hell"],
+      ["the app stores a different text, and one more row comes", "1:one,:*", "1:one,8:y,7:x,:", ":Hell"],
+      ["two new rows show the text", "1:one,:*", "1:one,7:Hel,8:Hel,:", ":Hell"],
+      ["the row comes some time after the answer", "1:one,:*", "1:one,7:Hel,:", "7:Hell", "later"],
+      ["no new empty row comes", "1:one,:*", "1:one,7:Hel", "7:Hell"],
+      ["and the server gives the text a different form", ":*", "7:x", "7:Hell"],
+      ["a row of a different person comes, and nothing went out yet", "1:one,:*", "1:one,9:Hel,:", ":Hell", "not"],
+      ["a row of a different person comes, and the server did not answer yet", "1:one,:*", "1:one,9:nine,:", ":Hell", "push"],
+      ["a row with the same text comes before his save, and the user has an id", "1:one*,2:two", "9:oneHel,1:oneHel,2:two", "1:oneHell"],
+      ["the user pressed Save, and then he types in the next empty row", "1:one,:*", "1:one,7:Hel,:", ":Hell", "own"],
+      ["the same, and the rows come before the answer", "1:one,:*", "1:one,7:Hel,:", ":Hell", "own push"],
+      ["a new row comes before the one that he edits", "1:one*,2:two", "9:nine,1:oneHel,2:two", "1:oneHell"],
+      ["his row goes, and the next one is empty", "1:one*,2:two", "2:two,:", "new"],
+      ["his row goes, and the one after it changes", "1:one*,2:two", "2:TWO", "new"],
+    ])("%s", (...[, before, now, record, save]) => {
+      expect(goesTo(before, now, save)).toBe(record);
+    });
+  });
+
+  it("a form outside of a list keeps its element when the first save gives it a data-key, but not after a click on Edit", () => {
+    const page = (id: string) => ({ s: ['<form data-key="', '"><input type="hidden" name="id" value="', '"><input name="title"></form>'], 0: id, 1: id });
+    for (const automatic of [true, false]) {
+      client.resetSessionState();
+      wrapper.innerHTML = "";
+      send(page(""));
+      const mine = $<HTMLInputElement>('[name="title"]');
+      mine.value = "Hel";
+      mine.dispatchEvent(new Event("input", { bubbles: true }));
+      client.user.saveStarts({ n: 1, automatic: true }, { title: "Hel" }, { element: mine.form, event: "submit" });
+      client.updateInTurn(wrapper, page("7"), { from: automatic ? "push" : { n: 2, automatic } });
+      expect([mine.isConnected, $("form").dataset.key]).toEqual([automatic, "7"]);
+    }
+  });
+
+  it.each<[string, string, string, string[], string[], boolean]>([
+    ["stays with its key, also if a new row shows the same text", "data-key", "", ["1:one"], ["1:oneHel", "9:oneHel"], true],
+    ["does not go to one of two new rows, if nothing says which one is its record", "data-key", "", ["1:one", ":"], ["1:one", "8:y", "7:x"], false],
+    ["stays if a different hidden id changes, such as list_id", "class", "list_id", ["1:one", "3:two"], ["1:one", "4:twoHel"], true],
+  ])("the row of the user %s", (_, key, hidden, before, now, isSame) => {
+    const page = (rows: string[]) => {
+      const d = rows.map((row) => row.split(":")).map(([id, title]) => ({ 0: id, 1: hidden && id, 2: title, _k: key === "data-key" ? id : hash(id + title) }));
+      return { s: ["<ul>", "</ul>"], 0: { s: [`<li ${key}="`, `"><form><input type="hidden" name="${hidden || "x"}" value="`, '"><input name="title" value="', '"></form></li>'], d, m: { idKey: "_k" } } };
+    };
+    send(page(before));
+    const mine = all('[name="title"]').pop() as HTMLInputElement;
+    mine.value += "Hel";
+    mine.dispatchEvent(new Event("input", { bubbles: true }));
+    client.user.saveStarts({ n: 1, automatic: true }, { title: mine.value }, { element: mine.form, event: "submit" });
+    send(page(now));
+    expect(mine.isConnected).toBe(isSame);
+    if (isSame) expect(all('[name="title"]')[before.length - 1]).toBe(mine);
+  });
+
   it("the rows are known after the first tree, also if a script moves them before the first update", () => {
     const texts = ["a", "", "", "b"];
     send({ s: ["<ul>", "</ul>"], 0: { s: LINE, d: lines(texts), m: { idKey: "_k" } } });

@@ -46,6 +46,14 @@ export interface FieldRule {
   update(live: Element, to: Element, write: () => void): void;
   /** Before the first change, if elements of `root` go. A radio button can leave its group then. */
   leaving(root: Element): void;
+  /** The fields with something of the user. */
+  typed(): readonly Element[];
+  /** The one of the new rows that is the record of a row in which the user typed, if the HTML shows it. */
+  recordOf(row: Element, coming: readonly Element[]): Element | undefined;
+  /** The HTML shows that this is a different record. */
+  isOther(row: Element, to: Element): boolean;
+  /** The page itself sent what the user typed in the row. */
+  wasSent(row: Element): boolean;
 }
 
 export interface PatchHooks {
