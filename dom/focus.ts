@@ -69,6 +69,8 @@ export class FocusKeeper {
   private sent: Sent | undefined;
   /** How often the user pressed or typed. */
   private acts = 0;
+  /** What the user ever pressed or typed in, and the elements around it. */
+  private readonly pressed = new WeakSet<Node>();
   /** The text field that had the focus before the element that has it now, if this is no field. */
   private cameFrom: Focused | undefined;
 
@@ -100,12 +102,19 @@ export class FocusKeeper {
     const el = (closest(target, "label") as HTMLLabelElement | null)?.control ?? target;
     if (el !== this.last) this.sent = undefined;
     this.last = isDown && el !== this.field && isField(el) ? null : el;
+    this.note(el);
+  }
+
+  private note(el: Node | null): void {
+    for (; el; el = el.parentNode ?? (el as ShadowRoot).host) this.pressed.add(el);
   }
 
   private typed({ key, target }: KeyboardEvent): void {
     this.acts++;
     if (MOVES.test(key)) this.sent = undefined;
-    if (target instanceof Element) this.last = key === "Tab" ? null : target;
+    if (!(target instanceof Element)) return;
+    this.last = key === "Tab" ? null : target;
+    this.note(target);
   }
 
   /** An action of the user goes out, with a form or without. `els`: what sends it. `around` gives the open <details> around an element. */
@@ -151,10 +160,11 @@ export class FocusKeeper {
     if (at && isField(at) && canHaveFocus(at)) return void (sent.field = undefined);
     const goal = this.goal();
     if (!goal || !canHaveFocus(goal.el)) return;
-    // An iframe keeps the focus. A new element takes it from no element that a script focused.
-    // What the user pressed and what sends are not such elements.
-    const isOwn = (el: Element): boolean => (!!this.last && contains(el, this.last)) || !!sent.by?.some((by) => contains(by, el));
-    if (at && at !== document.body && (nameOf(at) === "IFRAME" || (goal.el === sent.next && !isOwn(at)))) return;
+    // An iframe keeps the focus. So does an element that a script focused, if a new element wants it:
+    // one that the user never pressed and that does not send. A closed dialog gives the focus back to
+    // its button, which the user pressed.
+    const isScripts = (el: Element): boolean => !this.pressed.has(el) && !sent.by?.some((by) => contains(by, el));
+    if (at && at !== document.body && (nameOf(at) === "IFRAME" || (goal.el === sent.next && isScripts(at)))) return;
     giveFocus(goal.el);
     if (goal.el !== document.activeElement) return this.tryLater(goal.el, sent);
     this.sent = { menus: [] }; // the next step can come with a later update

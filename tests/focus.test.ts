@@ -652,6 +652,17 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=two]"));
   });
 
+  it("goes to a new element with autofocus if a closed dialog gave the focus back to its button", () => {
+    const opener = `<button id="open" type="button"><b>Open</b></button>`;
+    show(`${opener}<form name="step"><button id="go">Next</button></form>`);
+    press(find("#open b"));
+    press(find("#go"));
+    client.user.focus.sends(find<HTMLFormElement>("form"), [find("form"), find("#go")], () => []);
+    find("#open").focus();
+    show(`${opener}<form name="step"><input name="two" autofocus></form>`);
+    expect(document.activeElement).toBe(find("[name=two]"));
+  });
+
   it("goes to a new element with autofocus after a button that sends no form", () => {
     click(1, find<HTMLButtonElement>("#out"));
     show(`<button id="out" type="button">Out</button><input name="title" autofocus>`);
