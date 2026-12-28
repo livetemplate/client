@@ -683,6 +683,27 @@ describe("a custom element that draws itself from its attributes", () => {
       }
     });
 
+    it("in a new row that gets a row of the old one, because each row has a key from its content", () => {
+      const tag = "x-n-moved";
+      draws(tag, inside);
+      const rows = (...els: [v: string, ids: string[]][]) => ({
+        s: ["<ul>", "</ul>"],
+        0: {
+          s: [`<li><${tag} v="`, '">', `</${tag}></li>`], m: { idKey: "_k" },
+          d: els.map(([v, ids], i) => ({ 0: v, 1: ids.length ? { s: ['<p id="', '"></p>'], d: ids.map((id) => ({ 0: id, _k: id })), m: { idKey: "0" } } : "", _k: `${v}${i}0123456789`.padEnd(12, "0").slice(0, 12) })),
+        },
+      });
+      const now = () => Array.from(wrapper.querySelectorAll(tag), (el) => el.textContent);
+      send(rows(["2", []]));
+      send(rows(["2", ["a"]]));
+      const a = wrapper.querySelector("#a");
+      send(rows(["3", ["c"]], ["4", ["a"]]));
+      expect(now()).toEqual(["3 of 1", "4 of 1"]);
+      expect(wrapper.querySelector("#a")).toBe(a);
+      send(rows(["3", ["c"]], ["5", ["a"]]));
+      expect(now()).toEqual(["3 of 1", "5 of 1"]);
+    });
+
     it("on itself, if the page has its class only later", () => {
       send(page("x-on-self", "a", [["", 2], ["", 2]]));
       draws("x-on-self", onSelf);

@@ -1147,6 +1147,14 @@ export class Plan {
         }
       }
     }
+    // A new custom element around an adopted one draws itself now, because it comes in the page without it.
+    const around = new Set<Element>();
+    for (const to of this.adopted.keys()) {
+      for (let n = parentOf(to); n && n !== this.to; n = parentOf(n)) {
+        if (this.classOf(n as Element) && !this.visited.has(n as Element)) around.add(n as Element);
+      }
+    }
+    if (around.size) this.run(this.to, () => around.forEach((el) => customElements.upgrade(el)));
     this.marks?.parts.forEach((_, parent) => {
       if (this.visited.has(parent)) return;
       const top = this.topOf(parent);
