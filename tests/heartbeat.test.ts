@@ -185,6 +185,24 @@ describe("Liveness heartbeat", () => {
     expect(mockSockets.length).toBe(1);
   });
 
+  function flags(sock: MockWebSocket): boolean[] {
+    return sock.sent.map((m) => JSON.parse(m).data.hidden === true);
+  }
+
+  it("tells the server at once when the page hides and shows", async () => {
+    await connectWithHeartbeat(false);
+    fireVisibilityChange(true);
+    fireVisibilityChange(false);
+    expect(flags(mockSockets[0])).toEqual([true, false]);
+  });
+
+  it("tells the server that the page opened in the background", async () => {
+    setHidden(true);
+    await connectWithHeartbeat(false);
+    expect(flags(mockSockets[0])).toEqual([true]);
+    setHidden(false);
+  });
+
   it("sends a ping each interval when opted in", async () => {
     await connectWithHeartbeat(true);
     await jest.advanceTimersByTimeAsync(HB);

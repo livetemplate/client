@@ -623,6 +623,7 @@ export class LiveTemplateClient {
         this.shownAnswers = [];
         this.beforeSocket = this.actions.newest;
         this.logger.info("WebSocket connected");
+        if (typeof document !== "undefined" && document.hidden) this.ping(); // opened in the background
 
         // Clear flash-related query params from URL to prevent stale flash on reload
         // This handles the redirect pattern: /auth?error=invalid_credentials
@@ -874,8 +875,14 @@ export class LiveTemplateClient {
       };
       const timer = setTimeout(() => end(false), POSTED_ANSWER_MS);
       this.questions.set(n, end);
-      this.webSocketManager.send(JSON.stringify({ action: "__ping__", n, data: { wire: WIRE } }));
+      this.ping(n);
     });
+  }
+
+  /** Each ping says if the user sees the page. The server refreshes a hidden page rarely. */
+  private ping(n?: number): void {
+    const hidden = (typeof document !== "undefined" && document.hidden) || undefined;
+    this.webSocketManager.send(JSON.stringify({ action: "__ping__", n, data: { wire: WIRE, hidden } }));
   }
 
   /** Acts on one message of the server, whichever transport brought it. */
@@ -1360,6 +1367,7 @@ export class LiveTemplateClient {
     this.visibilityHandlerAttached = true;
 
     this.visibilityHandler = () => {
+      if (!this.useHTTP && this.webSocketManager.getReadyState() === 1) this.ping();
       if (document.hidden) {
         // Only track hidden time if WebSocket is currently open.
         // Prevents stale handlers from triggering reconnection on
@@ -1669,7 +1677,7 @@ export class LiveTemplateClient {
     try {
       // Send the ping directly over the socket — never via send()'s HTTP
       // fallback, which would trigger a full render instead of a pong.
-      this.webSocketManager.send(JSON.stringify({ action: "__ping__", data: { wire: WIRE } }));
+      this.ping();
     } catch {
       this.onHeartbeatDead("ping send threw");
       return;
