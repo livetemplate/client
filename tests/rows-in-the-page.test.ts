@@ -389,6 +389,8 @@ describe("a list without a key", () => {
       ["and the server gives the text a different form", ":*", "7:x", "7:Hell"],
       ["a row of a different person comes, and nothing went out yet", "1:one,:*", "1:one,9:Hel,:", ":Hell", "not"],
       ["a row of a different person comes, and the server did not answer yet", "1:one,:*", "1:one,9:nine,:", ":Hell", "push"],
+      // These messages are the same as when the app stores "nine" for the text of the user. No rule can tell them apart.
+      ["a row of a different person comes after the answer to the save", "1:one,:*", "1:one,9:nine,:", ":Hell", "later"],
       ["a row with the same text comes before his save, and the user has an id", "1:one*,2:two", "9:oneHel,1:oneHel,2:two", "1:oneHell"],
       ["the user pressed Save, and then he types in the next empty row", "1:one,:*", "1:one,7:Hel,:", ":Hell", "own"],
       ["the same, and the rows come before the answer", "1:one,:*", "1:one,7:Hel,:", ":Hell", "own push"],
