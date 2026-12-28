@@ -72,6 +72,7 @@ export class PageBefore {
   readonly kept = new Set<Node>();
   /** The elements with something in them that the client owns. */
   readonly owned: Set<Node>;
+  readonly drag: PatchHooks["drag"];
   /** The element with the focus, and those around it. */
   readonly focused: Set<Node>;
   private staleBy: Map<Node | null, Set<Node>> | undefined;
@@ -85,6 +86,7 @@ export class PageBefore {
     this.stale = pathsTo(this.refused, root);
     this.changed = pathsTo(memory.changedIn(root), root);
     this.owned = pathsTo(hooks.owned(root), root);
+    this.drag = hooks.drag;
     const { activeElement } = documentOf(root);
     this.focused = pathsTo(activeElement && contains(root, activeElement) ? [activeElement] : [], root);
   }
@@ -542,7 +544,8 @@ export class Plan {
 
   planChildren(live: Element, to: Element, same: boolean, unsure: boolean): ChildrenPlan | undefined {
     const parts = this.marks?.parts.get(to);
-    if (!parts && !unsure) {
+    const drag = this.page.drag?.lists.has(live) ? this.page.drag : undefined;
+    if (!parts && !unsure && !drag) {
       const plan = this.planInOrder(live, to, same, unsure);
       if (plan !== null) return plan;
     }
@@ -576,6 +579,12 @@ export class Plan {
     }
     for (const el of gone) this.gone.add(el);
     if (!unsure && !this.memory.serverOrder.has(live)) this.keepOrder(places);
+    // While the user holds a row of this list, the elements of the page stay in their order.
+    const here = drag ? places.flatMap(({ at }, i) => (at === undefined ? [] : [i])) : [];
+    if (here.some((i, n) => n > 0 && places[i].at! < places[here[n - 1]].at!)) {
+      keepPageOrder(places, here);
+      drag!.owe();
+    }
     let last = -1;
     if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push(live);
     return { live, to, texts: [], plans: [], places, end: texts, gone };
@@ -598,14 +607,8 @@ export class Plan {
       }
       // A listener of lvt:before-update can have sorted the new rows.
       if (!isSorted || !isOfServer || !hasSameRows(this.lists[list])) continue;
-      const rows = places.slice(start, end);
-      if (rows.some(({ at }) => at === undefined)) continue;
-      const texts = rows.map((place) => place.texts);
-      rows.sort((a, b) => a.at! - b.at!);
-      rows.forEach((place, i) => {
-        place.texts = texts[i];
-        places[start + i] = place;
-      });
+      const rows = Array.from({ length: end - start }, (_, i) => start + i);
+      if (rows.every((i) => places[i].at !== undefined)) keepPageOrder(places, rows);
     }
   }
 
@@ -647,9 +650,10 @@ export class Plan {
     for (const unit of units) {
       if (unit.kind === "list") lists.set(unit.list, this.memory.rowsOf(this.lists[unit.list].old, live));
     }
-    const fit = unsure ? undefined : this.fit(live, to, units, lists);
-    const sorted = fit || unsure ? undefined : this.sortedRows(live, units, lists);
-    const had = fit || sorted ? undefined : elementsIn(live).filter((el) => !this.adoptedLive.has(el));
+    const isHeld = this.page.drag?.lists.has(live);
+    const fit = unsure || isHeld ? undefined : this.fit(live, to, units, lists);
+    const sorted = fit || unsure || isHeld ? undefined : this.sortedRows(live, units, lists);
+    const had = fit || sorted ? undefined : elementsIn(live).filter((el) => !this.adoptedLive.has(el) && !(isHeld && this.isCopy(el)));
     const { before, keysTell } = fit ?? sorted ?? this.find(live, to, units, lists, had!, unsure);
 
     const pairs = new Map<Element, Element>();
@@ -1230,6 +1234,13 @@ export class Plan {
     }
   }
 
+  /** A copy of a held row, such as the one that a drag library shows under the pointer. */
+  private isCopy(el: Element): boolean {
+    const { rows } = this.page.drag!;
+    const key = this.pairing.keyOf(el);
+    return key !== undefined && !rows.has(el) && Array.from(rows).some((row) => this.pairing.keyOf(row as Element) === key);
+  }
+
   /** The name of a field is a key only if the page and the new HTML have it one time each. */
   private isOnlyOne(live: Element): boolean {
     const key = this.pairing.controlOf(live);
@@ -1264,6 +1275,15 @@ export class Plan {
     }
     return undefined;
   }
+}
+
+/** The places at these indexes take the order that their elements have in the page. */
+function keepPageOrder(places: Place[], indexes: number[]): void {
+  const texts = indexes.map((i) => places[i].texts);
+  indexes.map((i) => places[i]).sort((a, b) => a.at! - b.at!).forEach((place, n) => {
+    place.texts = texts[n];
+    places[indexes[n]] = place;
+  });
 }
 
 /** The rows of one list in the page, by their place in the old tree. */

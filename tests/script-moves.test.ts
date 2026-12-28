@@ -8,7 +8,8 @@ import { LiveTemplateClient } from "../livetemplate-client";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
 
 const ROW = ['<li data-key="', '">', "</li>"];
-const rows = (...keys: string[]) => (keys.length ? { s: ROW, d: keys.map((k) => ({ 0: k, 1: k })) } : "");
+/** As the server sends a list: it says where the key of a row is. */
+const rows = (...keys: string[]) => (keys.length ? { s: ROW, d: keys.map((k) => ({ 0: k, 1: k })), m: { idKey: "0" } } : "");
 const page = (left: string[], right: string[], error = "") => ({
   s: ['<ul id="a">', '</ul><ul id="b">', '</ul><form name="save"><input name="note"><button>Save</button></form><p>', "</p>"],
   0: rows(...left),
@@ -99,6 +100,7 @@ describe("rows that a script moved go back if the server refuses the action", ()
     press(row("2"));
     move();
     list("b").append(row("2"));
+    on(row("2"), "pointerup");
     await tick();
     answer(refused("move"));
     expect(both()).toBe("1,2,3|");
@@ -118,6 +120,16 @@ describe("rows that a script moved go back if the server refuses the action", ()
     move("save");
     answer(refused("save"), { 2: "not saved" });
     expect(both()).toBe("3,1,2|");
+  });
+
+  it("is not ended by keys while the pointer is down", async () => {
+    press(row("2"));
+    key(wrapper.querySelector("input")!, "Escape");
+    list("b").append(row("2"));
+    on(row("2"), "pointerup");
+    move();
+    answer(refused("move"));
+    expect(both()).toBe("1,2,3|");
   });
 
   it("goes back with native drag events", async () => {
@@ -308,6 +320,114 @@ describe("rows that a script moved go back if the server refuses the action", ()
     expect(both()).toBe("1,2,3|");
   });
 
+  describe("while the pointer is down on a dragged row", () => {
+    /** As `drag`, but the user still holds the row. */
+    const hold = async (which: string, to: string, before: string | null = null) => {
+      press(row(which));
+      list(to).insertBefore(row(which), before ? row(before) : null);
+      await tick();
+    };
+    const release = (which: string) => on(row(which), "pointerup");
+    const push = (tree: object) => receive({ tree });
+
+    beforeEach(() => push({ 1: rows("6", "7") }));
+
+    it.each([
+      ["its new list gets a row", { 1: rows("6", "7", "8") }, "1,3|6,2,7,8"],
+      ["its new list loses a row", { 1: rows("7") }, "1,3|2,7"],
+      ["its old list gets a row", { 0: rows("9", "1", "2", "3") }, "9,1,3|6,2,7"],
+      ["only a text changes", { 2: "news" }, "1,3|6,2,7"],
+    ])("stays when %s", async (_, tree, want) => {
+      const two = row("2");
+      await hold("2", "b", "7");
+      push(tree);
+      expect(both()).toBe(want);
+      expect(row("2")).toBe(two);
+      release("2");
+      move();
+      answer(refused("move"));
+      expect(row("2")).toBe(two);
+      expect(list("a").contains(two)).toBe(true);
+      expect(wrapper.querySelectorAll('[data-key="2"]')).toHaveLength(1);
+    });
+
+    it("stays at its place in its own list, also when the server reorders the rows", async () => {
+      await hold("3", "a", "1");
+      push({ 0: rows("2", "1", "3") });
+      expect(keys("a")).toBe("3,1,2");
+      release("3");
+      move();
+      answer(refused("move"));
+      expect(keys("a")).toBe("2,1,3");
+    });
+
+    it.each([
+      ["another list", "b", "1,3,2|6,7,2"],
+      ["its own list", "a", "1,3,2,2|6,7"],
+    ])("leaves the copy that a drag library shows under the pointer, with the row in %s", async (_, to, want) => {
+      const two = row("2");
+      press(two);
+      list("a").append(two.cloneNode(true));
+      list(to).append(two);
+      await tick();
+      push({ 2: "news" });
+      expect(both()).toBe(want);
+      expect(two.parentElement).toBe(list(to));
+    });
+
+    it("is gone if the server removes it", async () => {
+      await hold("2", "b");
+      push({ 0: rows("1", "3") });
+      expect(both()).toBe("1,3|6,7");
+    });
+
+    it("gets the order of the server at the next press, if no action went out", async () => {
+      await hold("2", "b");
+      push({ 2: "news" });
+      release("2");
+      expect(both()).toBe("1,3|6,7,2");
+      press(wrapper.querySelector("button")!);
+      expect(both()).toBe("1,2,3|6,7");
+    });
+
+    it("gets the order of the server with the answer, also if the server accepts", async () => {
+      await hold("3", "a", "1");
+      push({ 0: rows("2", "1", "3") });
+      release("3");
+      move();
+      answer(ok);
+      expect(keys("a")).toBe("2,1,3");
+    });
+
+    it("stays at the next press without an update before the release", async () => {
+      await hold("2", "b");
+      release("2");
+      press(wrapper.querySelector("button")!);
+      expect(both()).toBe("1,3|6,7,2");
+    });
+
+    it("stays during a drag of the browser, which cancels the pointer", async () => {
+      press(row("2"));
+      on(row("2"), "dragstart");
+      on(row("2"), "pointercancel");
+      list("b").append(row("2"));
+      await tick();
+      push({ 2: "news" });
+      expect(both()).toBe("1,3|6,7,2");
+      on(row("2"), "dragend");
+      push({ 2: "more" });
+      expect(both()).toBe("1,2,3|6,7");
+    });
+
+    it("waits with the refusal of the drag before it", async () => {
+      await drag("1", "b");
+      move();
+      await hold("2", "b");
+      answer(refused("move"));
+      expect(both()).toBe("3|6,7,1,2");
+    });
+  });
+
   describe("over HTTP", () => {
     const reply = (status: number, body: object) =>
       (globalThis.fetch as jest.Mock).mockResolvedValue({
@@ -342,5 +462,44 @@ describe("rows that a script moved go back if the server refuses the action", ()
       await tick();
       expect(both()).toBe("1,3|2");
     });
+  });
+});
+
+describe("a card in a list in a row, while the pointer is down on it", () => {
+  const card = ['<li data-key="', '">', "</li>"];
+  const cards = (...texts: string[]) => (texts.length ? { s: card, d: texts.map((t) => ({ 0: t.split(" ")[0], 1: t })) } : "");
+  const column = (key: string, ...texts: string[]) => ({ 0: key, 1: cards(...texts) });
+  const board = (...columns: object[]) => ({ s: ['<div id="board">', "</div>"], 0: { s: ['<ul data-key="', '">', "</ul>"], d: columns } });
+
+  it("keeps its place over two updates, and each text goes to its own card", async () => {
+    installMockWebSocket();
+    installFetchStub();
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-lvt-id", "cards-held");
+    document.body.replaceChildren(wrapper);
+    const client: any = new LiveTemplateClient({ logLevel: "silent" } as any);
+    const connecting = client.connect();
+    await new Promise((done) => setTimeout(done, 2));
+    mockSockets[mockSockets.length - 1].simulateOpen();
+    await connecting;
+    const show = (tree: object) => client.receive(JSON.stringify({ tree, meta: { success: true, errors: {} } }));
+    const texts = () => Array.from(wrapper.querySelectorAll("ul"), (ul) => `${ul.dataset.key}:${Array.from(ul.children, (li) => li.textContent).join()}`).join(" ");
+    show(board(column("a", "1", "2", "3"), column("b", "6", "7")));
+
+    const two = wrapper.querySelector<HTMLElement>('li[data-key="2"]')!;
+    two.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    wrapper.querySelector('[data-key="b"]')!.prepend(two);
+    await new Promise((done) => setTimeout(done, 2));
+
+    show(board(column("a", "1", "2 new", "3 new"), column("b", "6", "7 new")));
+    expect(texts()).toBe("a:1,3 new b:2 new,6,7 new");
+    show(board(column("a", "0", "1 x", "2 x", "3 x"), column("b", "6 x", "7", "8")));
+    expect(texts()).toBe("a:0,1 x,3 x b:2 x,6 x,7,8");
+    expect(wrapper.querySelector('li[data-key="2"]')).toBe(two);
+
+    two.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    two.parentElement!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(texts()).toBe("a:0,1 x,2 x,3 x b:6 x,7,8");
+    client.disconnect();
   });
 });

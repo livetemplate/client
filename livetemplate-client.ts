@@ -2352,7 +2352,7 @@ export class LiveTemplateClient {
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
     const watch = this.changes ?? new Changes(element, this.edited, this.scriptMoves);
-    const hooks = new PageHooks(this.user, this.changes, watch);
+    const hooks = new PageHooks(this.user, this.changes, watch, this.scriptMoves.held());
     if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
       decide(rules, "z1");
       return false;
@@ -2449,6 +2449,11 @@ export class LiveTemplateClient {
       this.changes = new Changes(element, this.edited, this.scriptMoves).watch(true);
       this.scriptMoves.listen();
       emptyMovedFiles(); // also after an error, because the page can have a part of the update
+    }
+    if (hooks.drag) {
+      // The lists that the user holds do not have the order of the tree.
+      memory.changedByScript(hooks.drag.lists);
+      return undefined;
     }
     return wrote;
   }

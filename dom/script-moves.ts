@@ -1,3 +1,5 @@
+import type { Drag } from "../state/patch";
+
 /** A press of the pointer or of a key, and what a script moved of the elements at its place. */
 interface Press {
   readonly at: ReadonlySet<EventTarget>;
@@ -22,6 +24,9 @@ export class ScriptMoves {
   /** Lists that get the order of the server as soon as no action with one of them is open. */
   private readonly owed = new Set<Node>();
   private keys: EventTarget | undefined;
+  private isDown = false;
+  /** A drag of the browser cancels the pointer while the button is still down. */
+  private isNative = false;
   private stop: (() => void) | undefined;
   /** While the client itself moves elements. */
   paused = false;
@@ -40,18 +45,28 @@ export class ScriptMoves {
       this.press = newPress(e.composedPath());
       this.settle();
     };
+    const release = (): void => {
+      this.isDown = false;
+    };
     const on: [string, (e: Event) => void][] = [
       ["pointerdown", (e) => {
+        this.isDown = true;
+        this.isNative = false;
         this.keys = undefined;
         start(e);
       }],
       // Several keys on one element are one press, as when arrows move a row.
       ["keydown", (e) => {
         const target = e.composedPath()[0];
-        if (target === this.keys) return;
+        if (this.isDown || target === this.keys) return;
         this.keys = target;
         start(e);
       }],
+      ["pointerup", release],
+      ["pointercancel", () => this.isNative || release()],
+      ["dragstart", () => (this.isNative = true)],
+      ["dragend", release],
+      ["drop", release],
     ];
     for (const [type, listener] of on) window.addEventListener(type, listener, true);
     this.stop = () => {
@@ -64,6 +79,7 @@ export class ScriptMoves {
     this.stop?.();
     this.stop = this.keys = undefined;
     this.press = newPress();
+    this.isDown = false;
     this.claims.clear();
     this.owed.clear();
   }
@@ -81,6 +97,18 @@ export class ScriptMoves {
         if (row) row.to = target;
       });
     }
+  }
+
+  /** What an update leaves as the user has it, while the pointer is down on a dragged row. */
+  held(): Drag | undefined {
+    this.flush();
+    const lists = this.isDown ? listsOf(this.press) : [];
+    if (lists.length === 0) return undefined;
+    return {
+      rows: new Set(this.press.rows.keys()),
+      lists: new Set(lists),
+      owe: () => lists.forEach((list) => this.owed.add(list)),
+    };
   }
 
   /** The action n goes out. */

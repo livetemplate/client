@@ -56,7 +56,16 @@ export interface FieldRule {
   wasSent(row: Element): boolean;
 }
 
+/** The rows that the user holds with the pointer, and the lists that the drag changed. */
+export interface Drag {
+  readonly rows: ReadonlySet<Node>;
+  readonly lists: ReadonlySet<Node>;
+  /** The page does not have the order of the server in them now. */
+  owe(): void;
+}
+
 export interface PatchHooks {
+  readonly drag?: Drag;
   /** True: leave the element and all that is in it. It is not behind. */
   skip(live: Element): boolean;
   /**
@@ -318,8 +327,12 @@ class Change {
         // An element can put another one beside itself when it comes in the page. The next one comes after both.
         const next = after === null || (after && parentOf(after) === live) ? after : afterGone(previous ? nextOf(previous) : firstOf(live), gone);
         after = isNew ? next : undefined;
+        const { drag } = this.page;
         if (isNew) this.insert(live, el, next);
-        else if (el !== next && !contains(el, live)) this.move(live, el, next);
+        else if (el !== next && !contains(el, live)) {
+          if (drag?.rows.has(el)) drag.owe();
+          else this.move(live, el, next);
+        }
         this.placed.add(el);
         previous = childAround(live, el) ?? previous;
       }

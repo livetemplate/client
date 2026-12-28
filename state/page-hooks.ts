@@ -13,7 +13,7 @@ import {
 import { OWN_FORM } from "./change-auto-wirer";
 import type { Changes } from "./changes";
 import type { PageMemory } from "./page-memory";
-import type { PatchHooks } from "./patch";
+import type { Drag, PatchHooks } from "./patch";
 import { keepElement, visitElement } from "./update-record";
 
 /** What the page and the client want from Patch in one update. */
@@ -24,7 +24,8 @@ export class PageHooks implements PatchHooks {
   constructor(
     readonly fields: UserState,
     private readonly changes: Changes | undefined,
-    private readonly watch: Changes
+    private readonly watch: Changes,
+    readonly drag?: Drag
   ) {}
 
   /** lvt-ignore, on the live element, so that the page can add it and take it away. */

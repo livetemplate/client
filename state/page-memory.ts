@@ -85,9 +85,14 @@ export class PageMemory {
 
   /** The next compare gives these elements the order of the server, also where a script sorted them. */
   toServerOrder(lists: Iterable<Node>): void {
-    this.touch(lists);
     for (const list of lists) this.serverOrder.add(list);
-    this.scriptChanged(lists);
+    this.changedByScript(lists);
+  }
+
+  /** The children of these elements are not where an update left them, or not where the tree says. */
+  changedByScript(parents: Iterable<Node>): void {
+    this.touch(parents);
+    this.scriptChanged(parents);
   }
 
   /** A script changed the children, an attribute or the text of these nodes. */
