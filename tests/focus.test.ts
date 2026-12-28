@@ -527,9 +527,8 @@ describe("the focus after the user sent a form with a click", () => {
 
   it("goes back to the checkbox that sent the form, after the form was locked", () => {
     type();
-    press(find("[name=all]"));
-    find("[name=all]").click();
     find("[name=all]").focus();
+    find("[name=all]").dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
     sendForm();
     for (const name of ["q", "all"]) find<HTMLInputElement>(`[name=${name}]`).disabled = true;
     find("[name=all]").blur();

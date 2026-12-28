@@ -283,7 +283,8 @@ export class Plan {
     this.lists = rendered?.lists ?? [];
     this.slots = rendered?.slots ?? [];
     this.onlyRows = rendered?.onlyRows ?? false;
-    this.hasIs = !!rendered?.html.includes(" is=");
+    const customs = rendered ? customIn(rendered.html) : [];
+    this.hasIs = customs.some((name) => name.startsWith("["));
     if (rendered && rendered.marks + rendered.lists.length > 0) {
       this.marks = takeMarks(to, rendered);
       if (this.marks.lost) throw new NeedsAllRows("the browser dropped a mark");
@@ -293,7 +294,17 @@ export class Plan {
       });
     }
     // Also the elements that are equal: while the browser read the page, they had no content yet when they drew themselves.
-    if (rendered?.isFirst && hasCustom(rendered.html)) this.drawAll();
+    // Later, one that is new, and one that draws beside itself, before anybody reads the children around it.
+    const kinds = customs.length ? findAll(to, customs.join()) : [];
+    const drawing = Array.from(kinds).filter((el) => {
+      const kind = this.classOf(el);
+      return kind && (rendered!.isFirst || !drew.has(kind) || drew.get(kind) === "beside");
+    });
+    for (const el of drawing) {
+      this.fillRows(this.marks?.rows.get(el)?.kept ? (parentOf(el) as Element) : el);
+      if (!drew.has(this.classOf(el)!)) drew.set(this.classOf(el)!, undefined);
+    }
+    if (drawing.length) this.drawAll();
     else this.look(findFrom(to, LOOK_INSIDE));
     this.hasShadows = findAll(to, "template[shadowrootmode]").length > 0;
   }
@@ -325,23 +336,47 @@ export class Plan {
    * A custom element draws itself in the new HTML, for example from its attributes, before the
    * client compares it. Otherwise the update takes away what the element drew in the page.
    */
-  private draw(to: Element, kind: CustomElementConstructor): void {
-    if (this.open.has(to) && !drawsContent.has(kind)) {
+  private draw(live: Element, to: Element, kind: CustomElementConstructor): void {
+    const note = (): void => void (drew.get(kind) ?? drew.set(kind, "inside"));
+    if (this.open.has(to) && this.hasMore(live, to)) note();
+    if (this.open.has(to) && !drew.get(kind)) {
       // Most elements draw nothing beside their rows, and then nobody needs all rows. One whose
       // code needs its rows or its parent throws here, and from then on it draws itself with them.
-      const note = (): void => void drawsContent.add(kind);
       window.addEventListener("error", note);
       const alone = document.importNode(to, false);
       customElements.upgrade(alone);
       window.removeEventListener("error", note);
       if (firstOf(alone)) note();
-      if (!drawsContent.has(kind)) return copyAttributes(to, alone);
+      if (!drew.get(kind)) return copyAttributes(to, alone);
     }
     this.fillRows(to);
     // One time: those with rows left out are not in it, and they draw themselves one by one.
     if (++this.drawings === FEW && !this.onlyRows) return this.drawAll();
     this.run(to, () => customElements.upgrade(to));
     this.look(findFrom(to, LOOK_INSIDE));
+  }
+
+  /** The page has more in the element than the old tree says, so its code drew something there. */
+  private hasMore(live: Element, to: Element): boolean {
+    const units = this.unitsOf(this.marks?.parts.get(to) ?? statics(to), live, to);
+    return countOf(live) > units.reduce((sum, { count }) => sum + count, 0);
+  }
+
+  /** What the code of the elements changed says where each class draws. If it is not sure which one did it, it takes all that can. */
+  private learn(changes: MutationRecord[]): void {
+    const around = new Set<Element>();
+    for (const { target, type } of changes) {
+      let el: Node | null = target;
+      while (el && !(isElement(el) && this.classOf(el))) el = parentOf(el);
+      const kind = el && this.classOf(el as Element);
+      if (kind) drew.get(kind) ?? drew.set(kind, "inside");
+      else if (type === "childList") around.add(target as Element);
+    }
+    for (const parent of around) {
+      const isCustom = (el: Element): boolean => !!this.classOf(el);
+      const near = elementsIn(parent).filter(isCustom);
+      for (const el of near.length ? near : Array.from(findAll(parent, "*")).filter(isCustom)) drawsBeside(el, this.classOf(el));
+    }
   }
 
   /** The class of a custom element, also of one with `is="..."`. */
@@ -367,6 +402,7 @@ export class Plan {
     const changes = changesBy(to, work);
     if (changes.length === 0) return;
     this.hasDrawn = true;
+    this.learn(changes);
     if (this.marks) this.updateParts(new Set(changes.map(({ target }) => target as Element)));
   }
 
@@ -401,7 +437,7 @@ export class Plan {
     const kind = this.classOf(to);
     if (kind && !(to instanceof kind) && !hooks.skip(live)) {
       if (this.onlyRows && !look && !this.page.changed.has(live) && !this.isInRow(to)) return undefined;
-      this.draw(to, kind);
+      this.draw(live, to, kind);
       same = this.isSame(live, to);
       look = this.needsALook(live, to);
       if (same && !look) return undefined;
@@ -966,6 +1002,8 @@ export class Plan {
     });
     removeNode(rows.el);
     this.marks!.rows.delete(rows.el);
+    // A script changed these rows, so the new HTML did not have them when the others drew themselves.
+    if (someDrawBeside && written.length) this.run(parent, () => written.forEach(({ el }) => customElements.upgrade(el)));
     this.look(looks);
     return written;
   }
@@ -1214,10 +1252,13 @@ function walkRows<T>(live: Element, rows: T[], of: (el: Element) => T, els?: Ele
 /** Only spaces and comments. */
 const isBlank = (html: string): boolean => !html.replace(/<!--[^]*?-->/g, "").trim();
 
-/** Whether the page has a class for an element in the HTML. */
-function hasCustom(html: string): boolean {
-  const names = new Set(html.match(/<[a-z][^\s/>]*-[^\s/>]*|\sis=[^\s>]*/gi));
-  return [...names].some((name) => customElements.get(name.toLowerCase().replace(/^<|^\sis=|["']/g, "")));
+/** The selectors for the elements in the HTML for which the page has a class. */
+function customIn(html: string): string[] {
+  const found = [...new Set(html.match(/<[a-z][^\s/>]*-[^\s/>]*|\sis=[^\s>]*/gi))].map((tag) => tag.toLowerCase().replace(/["']/g, ""));
+  return found.flatMap((tag) => {
+    const name = tag.replace(/^<|^\sis=/, "");
+    return customElements.get(name) ? [tag[0] === "<" ? name : `[is="${name}"]`] : [];
+  });
 }
 
 /** What `work` changes in an element and on it. */
@@ -1233,8 +1274,19 @@ export function changesBy(el: Element, work: () => void): MutationRecord[] {
 /** After so many, all of the others draw themselves together. */
 const FEW = 10;
 
-/** Those that draw something in themselves, also without their rows. */
-const drawsContent = new WeakSet<CustomElementConstructor>();
+/**
+ * Where the elements of a class draw something: in or on themselves, or beside themselves. Undefined if
+ * no element did it yet. At first all elements of the class draw themselves with all of their rows,
+ * because some draw nothing without rows, or without an attribute.
+ */
+const drew = new WeakMap<CustomElementConstructor, "inside" | "beside" | undefined>();
+let someDrawBeside = false;
+
+/** The element put something beside itself, so from now on its class draws before the client reads what is around it. */
+export function drawsBeside(el: Element, kind = el.constructor as CustomElementConstructor): void {
+  drew.set(kind, "beside");
+  someDrawBeside = true;
+}
 
 /** Whether two elements follow each other, with only these texts and comments between them. */
 function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {

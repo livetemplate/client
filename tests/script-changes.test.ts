@@ -577,8 +577,10 @@ describe("a custom element that draws itself from its attributes", () => {
     }
   });
 
-  it("also if its code needs a parent, and only the first copy writes an error", () => {
-    define("x-place", (el, v) => {
+  it.each([["and it writes no error", "1", 0], ["and only the first copy writes an error if it drew nothing before", "0", 1]])("also if its code needs a parent, %s", (_, first, count) => {
+    const name = `x-place${first}`;
+    define(name, (el, v) => {
+      if (v === "0") return;
       const { localName } = el.parentElement!;
       if (!el.querySelector("h6")) el.prepend(document.createElement("h6"));
       el.querySelector("h6")!.textContent = `${localName} ${v}`;
@@ -587,13 +589,13 @@ describe("a custom element that draws itself from its attributes", () => {
     const note = (e: ErrorEvent) => void errors.push(e.error);
     window.addEventListener("error", note);
     jest.spyOn(console, "error").mockImplementation(() => {});
-    const rows = ["a", "b", "c"].map((k) => ({ 0: k, 1: "1", 2: items("x", "y"), _k: k }));
-    send({ s: ["<div>", "</div>"], 0: { s: ['<div data-key="', '"><x-place v="', '">', "</x-place></div>"], m: { idKey: "0" }, d: rows } });
+    const rows = ["a", "b", "c"].map((k) => ({ 0: k, 1: first, 2: items("x", "y"), _k: k }));
+    send({ s: ["<div>", "</div>"], 0: { s: ['<div data-key="', `"><${name} v="`, '">', `</${name}></div>`], m: { idKey: "0" }, d: rows } });
     errors.length = 0;
     send({ 0: rows.map(({ _k }) => ["u", _k, { 1: "2" }]) });
     window.removeEventListener("error", note);
-    expect([...wrapper.querySelectorAll("x-place")].map((el) => el.textContent)).toEqual(["div 2xy", "div 2xy", "div 2xy"]);
-    expect(errors).toHaveLength(1);
+    expect([...wrapper.querySelectorAll(name)].map((el) => el.textContent)).toEqual(["div 2xy", "div 2xy", "div 2xy"]);
+    expect(errors).toHaveLength(count);
   });
 
   it("and an element that it puts beside itself comes one time, before what follows in the template", () => {
@@ -608,6 +610,71 @@ describe("a custom element that draws itself from its attributes", () => {
     send({ s: ["<ul>", "</ul>"], 0: { s: ["<li>none</li>"] } });
     send({ 0: rows("a", "b") });
     expect([...wrapper.querySelectorAll("li")].map((el) => [...el.children].map(({ localName }) => localName).join())).toEqual(["x-tip,output,i", "x-tip,output,i"]);
+  });
+
+  describe("from its rows, or beside itself, and only something else changes", () => {
+    /** Puts an element with the number of its rows in it, if it has rows. */
+    const draws = (name: string, put: (el: HTMLElement) => Element) => customElements.get(name) ?? define(name, (el, v) => {
+      if (!v || !el.querySelector("p")) return;
+      put(el).textContent = `${v} of ${el.querySelectorAll("p").length}`;
+    });
+    const beside = (el: HTMLElement) => {
+      if (el.nextElementSibling?.localName !== "output") el.after(document.createElement("output"));
+      return el.nextElementSibling!;
+    };
+    const inside = (el: HTMLElement) => el.querySelector("small") ?? el.appendChild(document.createElement("small"));
+    const onSelf = (el: HTMLElement) => ({ set textContent(text: string) { el.title = text; } }) as Element;
+    const inOther = (el: HTMLElement) => el.querySelector("b")!;
+    const names = (n: number) => ({ s: ["<p>", "</p>"], d: Array.from({ length: n }, (_, i) => ({ 0: `r${i}`, _k: `r${i}` })), m: { idKey: "_k" } });
+    const page = (tag: string, text: string, els: [v: string, rows: number][]) => ({
+      s: ["<i>", "</i>", "<ul>", "</ul>"], 0: text, 2: items("a"),
+      1: { s: ['<div data-key="', `"><${tag} v="`, '"><b></b>', `</${tag}></div>`], m: { idKey: "0" }, d: els.map(([v, n], i) => ({ 0: `e${i}`, 1: v, 2: names(n), _k: `e${i}` })) },
+    });
+    const drawn = (tag: string) => Array.from(wrapper.querySelectorAll(tag), (el) => el.parentElement!.textContent!.replace(/r\d/g, ""));
+
+    it.each<[string, (el: HTMLElement) => Element]>([["in-self", inside], ["in-other", inOther], ["beside", beside]])("%s, also if the first element of its class draws nothing", (how, put) => {
+      const tag = `x-n-${how}`;
+      draws(tag, put);
+      const els: [string, number][] = [["1", 0], ["", 2], ["3", 2], ["4", 1]];
+      send(page(tag, "a", els));
+      const all = ["", "", "3 of 2", "4 of 1"];
+      expect(drawn(tag)).toEqual(all);
+      const last = [...wrapper.querySelectorAll(tag)].pop();
+      send({ 0: "b" });
+      expect(drawn(tag)).toEqual(all);
+      send({ 2: [["a", [{ 0: "b", 1: "b", _k: "b" }]]] });
+      expect(drawn(tag)).toEqual(all);
+      send({ 1: [["u", "e2", { 2: [["a", [{ 0: "r9", _k: "r9" }]]] }]] });
+      send({ 0: "c" });
+      expect(drawn(tag)).toEqual(["", "", "3 of 3", "4 of 1"]);
+      expect([...wrapper.querySelectorAll(tag)].pop()).toBe(last);
+    });
+
+    it.each<[string, (el: HTMLElement) => Element, boolean]>([
+      ["in-self", inside, true], ["beside", beside, true], ["in-self", inside, false], ["beside", beside, false],
+    ])("%s, if its attribute comes after the first page, or the page has its class only later", (how, put, isEarly) => {
+      const tag = `x-l-${how}-${isEarly}`;
+      if (isEarly) draws(tag, put);
+      send(page(tag, "a", [["", 2], ["", 2]]));
+      if (!isEarly) draws(tag, put);
+      send({ 1: [["u", "e1", { 1: "5" }]] });
+      expect(drawn(tag)).toEqual(["", "5 of 2"]);
+      for (const text of ["b", "c"]) {
+        send({ 0: text });
+        expect(drawn(tag)).toEqual(["", "5 of 2"]);
+      }
+      send({ 1: [["u", "e1", { 1: "6" }]] });
+      expect(drawn(tag)).toEqual(["", "6 of 2"]);
+      send({ 0: "d", 1: [["u", "e1", { 2: [["a", [{ 0: "r9", _k: "r9" }]]] }]] });
+      expect(drawn(tag)[1]).toMatch(/^6 of [23]$/);
+    });
+
+    it("on itself, if the page has its class only later", () => {
+      send(page("x-on-self", "a", [["", 2], ["", 2]]));
+      draws("x-on-self", onSelf);
+      send({ 1: [["u", "e1", { 1: "5" }]] });
+      expect(Array.from(wrapper.querySelectorAll<HTMLElement>("x-on-self"), (el) => el.title)).toEqual(["", "5 of 2"]);
+    });
   });
 
   it("but not if it has lvt-ignore", () => {

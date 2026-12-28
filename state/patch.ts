@@ -20,6 +20,7 @@ import {
   nextOf,
   parentElementOf,
   parentOf,
+  previousOf,
   removeNode,
   sameAttributes,
   setAttribute,
@@ -31,7 +32,7 @@ import type { RowsPart } from "./marks";
 import { PageMemory } from "./page-memory";
 import { heaviestRun } from "./pairing";
 import {
-  changesBy, NeedsAllRows, PageBefore, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place,
+  changesBy, drawsBeside, NeedsAllRows, PageBefore, pathsTo, Plan, type ChildrenPlan, type ElementPlan, type Place,
 } from "./patch-plan";
 import type { Rendered } from "./render";
 
@@ -175,7 +176,11 @@ function writeElement(
 
 /** Gives `live` the attributes of `to`. True if this made a custom element change its own content. */
 function copyTo(live: Element, to: Element, draws: boolean): boolean {
-  const copy = (): void => copyAttributes(live, to);
+  const beside = [previousOf(live), nextOf(live)];
+  const copy = (): void => {
+    copyAttributes(live, to);
+    if (previousOf(live) !== beside[0] || nextOf(live) !== beside[1]) drawsBeside(live);
+  };
   if (draws && firstElementOf(live)) return changesBy(live, copy).some(({ type, target }) => type !== "attributes" || target !== live);
   const text = draws ? textOf(live) : null;
   copy();
