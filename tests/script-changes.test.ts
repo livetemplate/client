@@ -683,6 +683,16 @@ describe("a custom element that draws itself from its attributes", () => {
       }
     });
 
+    it("from its text, also if it drew nothing for the two texts before", () => {
+      const tag = "x-n-stars";
+      define(tag, (el) => {
+        if (el.textContent!.includes("*")) el.innerHTML = el.textContent!.replace(/\*(\w+)\*/, "<b>$1</b>");
+      });
+      send({ s: [`<${tag} v="1">`, `</${tag}>`], 0: "one" });
+      for (const text of ["*two*", "three", "four", "*five*"]) send({ 0: text });
+      expect(wrapper.querySelector(tag)!.innerHTML).toBe("<b>five</b>");
+    });
+
     it("in a new row that gets a row of the old one, because each row has a key from its content", () => {
       const tag = "x-n-moved";
       draws(tag, inside);

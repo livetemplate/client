@@ -107,7 +107,7 @@ export function patch(
     }
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
-    if (change.isOnlyTexts) wrote = change.texts;
+    if (change.isOnlyTexts && !plan.changesDrawn) wrote = change.texts;
     if (!rendered?.onlyRows) memory.hasDrawn = plan.hasDrawn;
   });
   return wrote;

@@ -242,6 +242,8 @@ export class Plan {
   private readonly hasShadows: boolean;
   /** A custom element drew itself in the new HTML. */
   hasDrawn = false;
+  /** Something changes in a custom element whose class draws, so the next text does not go directly into it. */
+  changesDrawn = false;
   /** Most pages have no `is="..."`, and a look at each element takes time. */
   private readonly hasIs: boolean;
   /** How many elements drew themselves one by one. */
@@ -475,6 +477,7 @@ export class Plan {
     if (written) same = this.isSame(live, to);
     if (same && !look) return undefined;
 
+    if (kind && drew.get(kind)) this.changesDrawn = true;
     plan.differs = !same;
     plan.field = this.looks.has(to) && matches(to, FIELDS);
     plan.content = contentOf(live, to);
