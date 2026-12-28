@@ -669,6 +669,20 @@ describe("a custom element that draws itself from its attributes", () => {
       expect(drawn(tag)[1]).toMatch(/^6 of [23]$/);
     });
 
+    it.each<[string, (el: HTMLElement) => Element]>([["in-self", inside], ["beside", beside]])("%s, if its attribute comes after the first page, and then a text beside its rows or beside it changes", (how, put) => {
+      const tag = `x-m-${how}`;
+      draws(tag, put);
+      const row = { 0: "e", 1: "", 2: "a", 3: names(2), 4: "a", _k: "e" };
+      send({ s: ["<div>", "</div>"], 0: { s: ['<div data-key="', `"><${tag} v="`, '"><u>', "</u>", `</${tag}><i>`, "</i></div>"], m: { idKey: "0" }, d: [row] } });
+      send({ 0: [["u", "e", { 1: "5" }]] });
+      const el = wrapper.querySelector("small,output");
+      for (const at of [2, 4]) {
+        send({ 0: [["u", "e", { [at]: "b" }]] });
+        expect(el!.textContent).toBe("5 of 2");
+        expect(wrapper.querySelector("small,output")).toBe(el);
+      }
+    });
+
     it("on itself, if the page has its class only later", () => {
       send(page("x-on-self", "a", [["", 2], ["", 2]]));
       draws("x-on-self", onSelf);

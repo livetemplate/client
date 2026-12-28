@@ -530,10 +530,10 @@ describe("the focus after the user sent a form with a click", () => {
     find("[name=all]").focus();
     find("[name=all]").dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
     sendForm();
-    for (const name of ["q", "all"]) find<HTMLInputElement>(`[name=${name}]`).disabled = true;
+    find("[name=chat]").toggleAttribute("inert");
     find("[name=all]").blur();
     client.user.focus.changed();
-    for (const name of ["q", "all"]) find<HTMLInputElement>(`[name=${name}]`).disabled = false;
+    find("[name=chat]").toggleAttribute("inert");
     client.user.focus.unlocked();
     expect(document.activeElement).toBe(find("[name=all]"));
   });

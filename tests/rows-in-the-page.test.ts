@@ -380,7 +380,7 @@ describe("a list without a key", () => {
       ["the first record gets its id, and a new empty row comes", ":*", "7:Hel,:", "7:Hell"],
       ["the same after other rows", "1:one,:*", "1:one,7:Hel,:", "7:Hell"],
       ["the empty row is the first one", ":*,1:one", ":,1:one,7:Hel", "7:Hell"],
-      ["the server changes the text", "1:one,:*", "1:one,7:HEL ,:", "7:Hell"],
+      ["the server changes the spaces and the case, and one more row comes", "1:one,:*", "1:one,8:y,7:HEL ,:", "7:Hell"],
       ["the app stores a different text", "1:one,:*", "1:one,7:x,:", "7:Hell"],
       ["the app stores a different text, and one more row comes", "1:one,:*", "1:one,8:y,7:x,:", ":Hell"],
       ["two new rows show the text", "1:one,:*", "1:one,7:Hel,8:Hel,:", ":Hell"],
