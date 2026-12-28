@@ -564,6 +564,47 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("#out"));
   });
 
+  describe("a new element with autofocus that draws its field later", () => {
+    let tries = 0;
+    beforeAll(() => {
+      customElements.define("x-later", class extends HTMLElement {
+        connectedCallback() {
+          setTimeout(() => this.append(document.createElement("input")));
+        }
+        focus() {
+          tries++;
+          const field = this.querySelector("input");
+          if (!field) throw new Error("no field yet");
+          field.focus();
+        }
+      });
+    });
+    const later = () => new Promise((done) => setTimeout(done, 5));
+    const open = () => {
+      tries = 0;
+      click(1, find<HTMLButtonElement>("#out"));
+      show(`<button id="out" type="button">Out</button><button id="two" type="button">Two</button><x-later tabindex="0" autofocus></x-later>`);
+    };
+
+    it("gets the focus when it drew", async () => {
+      open();
+      expect(document.activeElement).toBe(find("#out"));
+      await later();
+      expect(document.activeElement).toBe(find("x-later input"));
+      expect(tries).toBe(2);
+    });
+
+    it.each([
+      ["pressed something else", () => press(find("#two"))],
+      ["typed", () => find("#out").dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }))],
+    ])("does not get it if the user %s", async (_, act) => {
+      open();
+      act();
+      await later();
+      expect(tries).toBe(1);
+    });
+  });
+
   it("goes to a new element with autofocus after a button that sends no form", () => {
     click(1, find<HTMLButtonElement>("#out"));
     show(`<button id="out" type="button">Out</button><input name="title" autofocus>`);

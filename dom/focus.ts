@@ -65,6 +65,10 @@ export class FocusKeeper {
    */
   private last: Element | null | undefined;
   private sent: Sent | undefined;
+  /** How often the user pressed or typed. */
+  private acts = 0;
+  /** The elements whose focus() had an error. Each one gets one more try. */
+  private readonly failed = new WeakSet<Element>();
   /** The text field that had the focus before the element that has it now, if this is no field. */
   private cameFrom: Focused | undefined;
 
@@ -90,6 +94,7 @@ export class FocusKeeper {
   }
 
   private presses(target: EventTarget | null, isDown = false): void {
+    this.acts++;
     this.waits = undefined;
     if (!(target instanceof Element)) return;
     const el = (closest(target, "label") as HTMLLabelElement | null)?.control ?? target;
@@ -98,6 +103,7 @@ export class FocusKeeper {
   }
 
   private typed({ key, target }: KeyboardEvent): void {
+    this.acts++;
     if (MOVES.test(key)) this.sent = undefined;
     if (target instanceof Element) this.last = key === "Tab" ? null : target;
   }
@@ -145,10 +151,23 @@ export class FocusKeeper {
     if (at && isField(at) && canHaveFocus(at)) return void (sent.field = undefined);
     const goal = this.goal();
     if (!goal || !canHaveFocus(goal.el)) return;
-    giveFocus(goal.el);
+    if (!giveFocus(goal.el)) this.tryLater(goal.el, sent);
     if (goal.el !== document.activeElement) return;
     this.sent = { menus: [] }; // the next step can come with a later update
     if (goal.marked) mark(goal.el as HTMLInputElement, goal.marked);
+  }
+
+  /** After the element drew, if the user did nothing else. Lit says with `updateComplete` when it did. */
+  private tryLater(el: HTMLElement, sent: Sent): void {
+    if (this.failed.has(el)) return;
+    this.failed.add(el);
+    const { acts } = this;
+    const at = document.activeElement;
+    const again = (): void =>
+      void setTimeout(() => {
+        if (this.sent === sent && this.acts === acts && document.activeElement === at) this.goOn();
+      });
+    Promise.resolve((el as { updateComplete?: unknown }).updateComplete).then(again, again);
   }
 
   private entered({ target, relatedTarget: from }: FocusEvent): void {
@@ -215,12 +234,16 @@ export class FocusKeeper {
   }
 }
 
-/** The focus() of a custom element can have an error, for example if the element did not draw its field yet. */
-function giveFocus(el: HTMLElement, options?: FocusOptions): void {
+/**
+ * The focus() of a custom element can have an error, for example if the element did not draw
+ * its field yet. Gives false then, and the focus stays where it is.
+ */
+function giveFocus(el: HTMLElement, options?: FocusOptions): boolean {
   try {
     el.focus(options);
+    return true;
   } catch {
-    // Then the focus stays where it is.
+    return false;
   }
 }
 
