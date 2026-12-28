@@ -4,6 +4,7 @@ import {
   checkWebSocketAvailability,
   fetchInitialState,
 } from "../transport/websocket";
+import type { PageToken } from "../transport/page-token";
 import { createLogger } from "../utils/logger";
 
 // Mock WebSocket
@@ -773,5 +774,22 @@ describe("fetchInitialState", () => {
 
     expect(result).toBeNull();
     expect(mockConsole.warn).toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, 2],
+    [404, 2],
+    [500, 1],
+    [503, 1],
+    ["no answer", 1],
+  ])("sends %s to a named request %i time(s)", async (answer, requests) => {
+    if (answer === "no answer") mockFetch.mockRejectedValue(new Error("Network error"));
+    else mockFetch.mockResolvedValue({ ok: false, status: answer });
+    const failed = jest.fn();
+    const pageToken = { addressesOf: () => ["/live?lvt-page=a", "/live"] } as unknown as PageToken;
+
+    expect(await fetchInitialState("/live", mockLogger, pageToken, undefined, failed)).toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(requests);
+    if (answer !== "no answer") expect(failed).toHaveBeenLastCalledWith(answer);
   });
 });

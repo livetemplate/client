@@ -375,7 +375,7 @@ export async function fetchInitialState(
   failed?: (status: number) => void
 ): Promise<Message | null> {
   const [first, ...others] = pageToken?.addressesOf(liveUrl) ?? [liveUrl];
-  let refused = false;
+  let retryUnnamed = false;
   try {
     const response = await fetch(first, {
       method: "GET",
@@ -385,8 +385,9 @@ export async function fetchInitialState(
       },
     });
 
-    refused = !response.ok;
-    if (refused) {
+    if (!response.ok) {
+      // A server that does not know the page name refuses it with a 4xx.
+      retryUnnamed = others.length > 0 && response.status >= 400 && response.status < 500;
       failed?.(response.status);
       throw new Error(`Failed to fetch initial state: ${response.status}`);
     }
@@ -398,7 +399,7 @@ export async function fetchInitialState(
 
     return decode(await response.text());
   } catch (error) {
-    if (refused && others.length > 0) return fetchInitialState(liveUrl, logger, undefined, moved, failed);
+    if (retryUnnamed) return fetchInitialState(liveUrl, logger, undefined, moved, failed);
     logger?.warn("Failed to fetch initial state:", error);
     return null;
   }
