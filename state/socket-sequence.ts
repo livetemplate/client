@@ -256,8 +256,11 @@ function isNoResult(message: PlacedMessage): message is PageMessage | ErrorMessa
   return message.kind !== "result";
 }
 
-/** The places in the tree that an update changes, or undefined if it has more than a tree. */
-function changedPlaces({ tree, meta: _, answers: __, ...more }: PageMessage["update"]): string[] | undefined {
+/**
+ * The places in the tree that an update changes, or undefined if it has more than a tree.
+ * meta, answers and read say something about the action, and change no place.
+ */
+function changedPlaces({ tree, meta: _, answers: __, read: ___, ...more }: PageMessage["update"]): string[] | undefined {
   if (tree.s || Object.keys(more).length > 0) return undefined;
   const places: string[] = [];
   const visit = (node: Record<string, unknown>, prefix: string) => {

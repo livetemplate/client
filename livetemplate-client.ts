@@ -818,9 +818,9 @@ export class LiveTemplateClient {
       this.act(message, { overSocket: true });
       return;
     }
-    const { meta, answers, reset } = message.update;
+    const { meta, answers, reset, read } = message.update;
     if (meta && answers !== undefined && !this.actions.waits(answers)) return;
-    if (meta) this.act({ ...message, update: { tree: {}, meta, answers, reset } }, { overSocket: true });
+    if (meta) this.act({ ...message, update: { tree: {}, meta, answers, reset, read } }, { overSocket: true });
   }
 
   /** The request ended without the update, so only the full page is right. */
