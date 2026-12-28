@@ -38,7 +38,7 @@ import { rowKey } from "./merge";
 import type { PageMemory } from "./page-memory";
 import { Pairing, type Wanted } from "./pairing";
 import type { PatchHooks } from "./patch";
-import type { Rendered, RowPlan } from "./render";
+import { fullHTML, type Rendered, type RowPlan } from "./render";
 import type { RowForm } from "./row-element";
 import { rowElements, textsBefore } from "./row-nodes";
 
@@ -246,6 +246,12 @@ export class Plan {
   changesDrawn = false;
   /** Most pages have no `is="..."`, and a look at each element takes time. */
   private readonly hasIs: boolean;
+  /** The class by the name of an element. Null for none. */
+  private readonly kinds = new Map<string, CustomElementConstructor | null>();
+  /** The custom elements of the new HTML. */
+  private readonly customs: Element[];
+  /** The rows that are parsed already, for those that are left out. */
+  private readonly ready = new Map<RowsPart, Element[]>();
   /** How many elements drew themselves one by one. */
   private drawings = 0;
   /** The update changes only rows of lists that are directly in the template of the page. */
@@ -299,8 +305,8 @@ export class Plan {
     }
     // Also the elements that are equal: while the browser read the page, they had no content yet when they drew themselves.
     // Later, one that is new, and one that draws beside itself, before anybody reads the children around it.
-    const kinds = customs.length ? findAll(to, customs.join()) : [];
-    const drawing = Array.from(kinds).filter((el) => {
+    this.customs = customs.length ? Array.from(findAll(to, customs.join())) : [];
+    const drawing = this.customs.filter((el) => {
       const kind = this.classOf(el);
       return kind && (rendered!.isFirst || !drew.has(kind) || drew.get(kind) === "beside");
     });
@@ -355,7 +361,11 @@ export class Plan {
     }
     this.fillRows(to);
     // One time: those with rows left out are not in it, and they draw themselves one by one.
-    if (++this.drawings === FEW && !this.onlyRows) return this.drawAll();
+    if (++this.drawings === FEW) {
+      if (!this.onlyRows) return this.drawAll();
+      this.drawRest();
+      if (to instanceof kind) return;
+    }
     this.run(to, () => customElements.upgrade(to));
     this.look(findFrom(to, LOOK_INSIDE));
   }
@@ -386,7 +396,10 @@ export class Plan {
   /** The class of a custom element, also of one with `is="..."`. */
   private classOf(el: Element): CustomElementConstructor | undefined {
     const name = (this.hasIs && getAttribute(el, "is")) || nameOf(el);
-    return name.includes("-") ? customElements.get(name.toLowerCase()) : undefined;
+    if (!name.includes("-")) return undefined;
+    let kind = this.kinds.get(name);
+    if (kind === undefined) this.kinds.set(name, (kind = customElements.get(name.toLowerCase()) ?? null));
+    return kind ?? undefined;
   }
 
   /** One call for all elements is quicker than one for each of them. */
@@ -397,6 +410,48 @@ export class Plan {
     };
     this.run(this.to, () => drawIn(this.to));
     this.look(findFrom(this.to, LOOK_INSIDE));
+  }
+
+  /**
+   * Draws at one time all elements that are left and whose class draws, when the new HTML has
+   * rows left out. Their rows are parsed together, and one look sees what all of them changed.
+   */
+  private drawRest(): void {
+    const left = this.customs.filter((el) => {
+      const kind = this.classOf(el);
+      return kind && !(el instanceof kind) && drew.get(kind) && contains(this.to, el);
+    });
+    this.parseRows(left);
+    for (const el of left) this.fillRows(el);
+    this.run(this.to, () => left.forEach((el) => customElements.upgrade(el)));
+    this.look(left.flatMap((el) => findFrom(el, LOOK_INSIDE)));
+  }
+
+  /** One call of the parser for the rows that are left out in all of these elements. */
+  private parseRows(els: Element[]): void {
+    const wanted: { part: RowsPart; rows: number[]; html: string }[] = [];
+    // In these, the parser reads rows as in an element of its own.
+    const parents = new Set(els.flatMap((el) => [el, ...Array.from(findAll(el, "*"))]));
+    for (const parent of parents) {
+      if (!this.open.has(parent) || !PLAIN.test(nameOf(parent)) || namespaceOf(parent) !== "http://www.w3.org/1999/xhtml") continue;
+      for (const part of this.marks!.parts.get(parent) ?? []) {
+        if (part.kind !== "rows" || !part.kept) continue;
+        const { now, form } = this.lists[part.list];
+        if (form.open) continue;
+        const rows = Array.from({ length: part.count }, (_, i) => part.first + i);
+        wanted.push({ part, rows, html: fullHTML({ s: now.s, m: now.m, d: rows.map((i) => now.d[i]) }) });
+      }
+    }
+    if (wanted.length === 0) return;
+    // An element of no class around the rows of each list, so that they stay apart.
+    const all = parseIn(wanted[0].part.el.parentElement!, wanted.map(({ html }) => `<lvt-rows>${html}</lvt-rows>`).join(""));
+    const apart = elementsIn(all);
+    // Raw HTML that is not closed can mix them. Then each list is parsed alone.
+    if (apart.length !== wanted.length) return;
+    wanted.forEach(({ part, rows }, i) => {
+      const found = elementsIn(apart[i]);
+      if (found.length === rows.length) this.ready.set(part, found);
+    });
   }
 
   /** Runs custom elements in the new HTML. */
@@ -1050,7 +1105,7 @@ export class Plan {
     const missing = pieces.flatMap(({ run, row }, i) =>
       run ? [] : Array.from({ length: endOf(i) - row!.first }, (_, j) => row!.first + j)
     );
-    const els = rowElements(plan.now, plan.form, parent, missing);
+    const els = this.ready.get(rows) ?? rowElements(plan.now, plan.form, parent, missing);
     const looks = els.length > 0 ? findAll(parentOf(els[0]) as Element, LOOK_INSIDE) : [];
     const written: RowsPart[] = [];
     let isFirst = true;
@@ -1345,15 +1400,22 @@ function customIn(html: string): string[] {
   });
 }
 
+/** The observers that are free. A script of an element can start an update in an update. */
+const free: MutationObserver[] = [];
+
 /** What `work` changes in an element and on it. */
 export function changesBy(el: Element, work: () => void): MutationRecord[] {
-  const observer = new MutationObserver(() => {});
+  const observer = free.pop() ?? new MutationObserver(() => {});
   observer.observe(el, { childList: true, subtree: true, attributes: true, characterData: true });
   work();
   const records = observer.takeRecords();
   observer.disconnect();
+  free.push(observer);
   return records;
 }
+
+/** A custom element, or an element that holds any content. */
+const PLAIN = /-|^(DIV|UL|OL|LI|SECTION|ARTICLE|SPAN)$/;
 
 /** After so many, all of the others draw themselves together. */
 const FEW = 10;
