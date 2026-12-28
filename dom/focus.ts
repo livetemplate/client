@@ -1,5 +1,5 @@
 import { cssEscape } from "../utils/css-escape";
-import { closest, contains, findAll, findFrom, getAttribute, isInPage, matches, nameOf, shadowOf } from "../utils/read-node";
+import { closest, contains, findAll, findFrom, getAttribute, isInPage, matches, nameOf, parentOf, shadowOf } from "../utils/read-node";
 import { mapCaret } from "./caret";
 import { kindOf, type Kind } from "./controls";
 
@@ -106,7 +106,7 @@ export class FocusKeeper {
   }
 
   private note(el: Node | null): void {
-    for (; el; el = el.parentNode ?? (el as ShadowRoot).host) this.pressed.add(el);
+    for (; el; el = parentOf(el) ?? (el as ShadowRoot).host) this.pressed.add(el);
   }
 
   private typed({ key, target }: KeyboardEvent): void {

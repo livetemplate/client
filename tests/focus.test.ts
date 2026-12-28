@@ -663,6 +663,15 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=two]"));
   });
 
+  // A walk up with the member of the form has no end, because the field gives the form again.
+  it("does not read a member of the form that a control with the name parentNode hides", () => {
+    show(`<form name="step"><input name="parentNode"></form>`);
+    let reads = 0;
+    Object.defineProperty(find("form"), "parentNode", { get: () => (++reads > 9 ? document.body : find("input")) });
+    press(find("input"));
+    expect(reads).toBe(0);
+  });
+
   it("goes to a new element with autofocus after a button that sends no form", () => {
     click(1, find<HTMLButtonElement>("#out"));
     show(`<button id="out" type="button">Out</button><input name="title" autofocus>`);
