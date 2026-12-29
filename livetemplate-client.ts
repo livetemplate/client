@@ -242,6 +242,7 @@ export class LiveTemplateClient {
     },
     writesTicks: (name) => this.changeAutoWirer.getBoundFields().get(name) === "attribute",
     served: () => this.shown && parsePage(this.shown.element, fullHTML(this.shown.tree)),
+    ruleOf: (el) => this.record?.ruleOf(el),
     unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
   });
   /** The next first tree is of a new connection. */

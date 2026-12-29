@@ -69,6 +69,8 @@ export interface FieldHost {
   writesTicks(name: string): boolean;
   /** The page as the server sent it the last time, without what the user and scripts did. */
   served(): Element | undefined;
+  /** While core records updates: keeps which rule of list h decides for this field. */
+  ruleOf?(el: Element): ((rule: string) => void) | undefined;
 }
 
 interface Save {
@@ -384,7 +386,7 @@ export class UserState implements FieldRule {
       // Not when the user leaves the field: the click on a button that sends it comes after that.
       if (!focused) this.writeWaiting(k, LOCKS);
       const isRead = read?.includes(k.el.name);
-      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isNear: k.el === this.last && this.isNear, noCaret: focused && NO_CARET.has(k.el.type) }));
+      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isNear: k.el === this.last && this.isNear, noCaret: focused && NO_CARET.has(k.el.type) }, this.host.ruleOf?.(k.el)));
     }
   }
 

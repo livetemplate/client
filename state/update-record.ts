@@ -6,10 +6,11 @@
  * page and the places that it keeps on purpose back to core, which compares the
  * page with the correct one.
  */
-import type { TreeNode, UpdateRules } from "../types";
+import type { RuleDecision, TreeNode, UpdateRules } from "../types";
 import type { PageMessage } from "./decode";
 import type { MergeRules } from "./merge";
 import { ownedAttributes } from "../dom/client-owned-state";
+import { fullHTML } from "./render";
 
 /** What core takes in one message. */
 const MAX_BYTES = 8 << 20;
@@ -84,6 +85,8 @@ export class UpdateRecord {
   private patch: PatchChange[] = [];
   /** The rules of Merge. */
   readonly merge: MergeRules = { u: [], v: [] };
+  /** The rules of list h for the fields. */
+  private readonly fields: RuleDecision[] = [];
   private tree: TreeNode | undefined;
   private leftOut = 0;
 
@@ -107,6 +110,11 @@ export class UpdateRecord {
     });
   }
 
+  /** Keeps which rule of list h decides for this field. */
+  ruleOf(el: Element): (rule: string) => void {
+    return (rule) => void this.fields.push(decision(rule, `${el.localName}.${el.getAttribute("name") ?? el.id}`));
+  }
+
   /** Merge is over, with the new tree. */
   merged(tree: TreeNode): void {
     this.tree = tree;
@@ -124,7 +132,10 @@ export class UpdateRecord {
   message({ ok, y, z, failed }: UpdateRules): string {
     const number = this.decoded.update.number!;
     const { u, v } = this.merge;
-    const rules = { o: [this.decoded.rule], u: few(u), v: few(v), y: few(y), z };
+    const short = new Set(y.filter(({ rule }) => rule === "y3").map(({ at }) => at));
+    const w = renderRules(this.tree, short);
+    const kept = keptIn(this.root);
+    const rules = { o: [this.decoded.rule], u: few(u), v: few(v), w: few(w), y: few(y), z, h: few(this.patchRules(kept)) };
     const said = { number, page, failed, rules };
     if (this.root.closest(REDACTED)) return pack({ ...said, none: "private" });
     const all: Record<string, unknown> = {
@@ -135,14 +146,15 @@ export class UpdateRecord {
       last: this.last,
       before: this.before,
       after: pageOf(this.root),
+      html: this.tree && fullHTML(this.tree),
       patch: this.patch,
       leftOut: this.leftOut,
-      kept: keptIn(this.root),
+      kept,
     };
     // A character has at most 3 bytes, so only a long message has to be measured.
     const fits = (m: string) => m.length * 3 <= MAX_BYTES || new Blob([m]).size <= MAX_BYTES;
     let message = pack(all);
-    for (const part of ["changes", "treeBefore", "tree", "before"] as const) {
+    for (const part of ["html", "changes", "treeBefore", "tree", "before"] as const) {
       if (fits(message)) break;
       delete all[part];
       message = pack(all);
@@ -153,6 +165,60 @@ export class UpdateRecord {
     if (ok) last = number;
     return message;
   }
+
+  /**
+   * By list h of core's inspect/stages.json: h1 for each element that the app protects, h2
+   * for each slot that Patch wrote, and what the rules of the fields said.
+   */
+  private patchRules(kept: Kept[]): RuleDecision[] {
+    const guarded = kept.filter(({ because }) => because === "guard").map(({ path }) => path.slice(path.lastIndexOf("/") + 1).replace(/\[.*/, ""));
+    const ignored = Array.from(this.root.querySelectorAll("[lvt-ignore]"), (el) => el.localName);
+    return [
+      ...Array.from(new Set([...guarded, ...ignored]), (tag) => decision("h1", tag)),
+      ...(this.patch.length ? writtenSlots(this.decoded.update.tree).map((at) => say("h2", at)) : []),
+      ...this.fields,
+    ];
+  }
+}
+
+const say = (rule: string, at: string): RuleDecision => ({ rule, at, applied: true, because: "" });
+
+/** The same for an element. Core takes its name only with these characters. */
+const decision = (rule: string, name: string): RuleDecision => say(rule, name.replace(/[^\w.-]/g, "_"));
+
+/** The slots that a message changes, and the rows that it changes in a list. */
+function writtenSlots(changes: any, at = "", found: string[] = []): string[] {
+  for (const key in changes) {
+    const value = changes[key];
+    if (!/^\d+$/.test(key) || found.length >= MAX_CHANGES) continue;
+    const path = at ? `${at}.${key}` : key;
+    // A part without its statics has only the slots that changed.
+    if (value && typeof value === "object" && !Array.isArray(value) && !value.s && !value.d) {
+      writtenSlots(value, path, found);
+      continue;
+    }
+    found.push(path);
+    if (!Array.isArray(value)) continue;
+    for (const op of value) if (op[0] === "u") found.push(`${path}[${JSON.stringify(op[1])}]`);
+  }
+  return found;
+}
+
+/** By list w of core's inspect/stages.json: what Render writes for each slot. */
+function renderRules(tree: any, short: ReadonlySet<string>, at = "", found: RuleDecision[] = []): RuleDecision[] {
+  for (const key in tree) {
+    const value = tree[key];
+    if (!/^\d+$/.test(key) || found.length >= MAX_CHANGES) continue;
+    const path = at ? `${at}.${key}` : key;
+    let rule = "w6";
+    if (value === null) rule = "w3";
+    else if (value === "") rule = "w1";
+    else if (Array.isArray(value.d)) rule = short.has(path) ? "w2" : "w4";
+    else if (typeof value === "object") rule = "w5";
+    found.push(say(rule, path));
+    if (rule === "w5") renderRules(value, short, path, found);
+  }
+  return found;
 }
 
 const few = <T>(list: T[]): T[] => list.slice(0, MAX_CHANGES);
