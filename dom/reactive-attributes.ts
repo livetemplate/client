@@ -142,17 +142,24 @@ export function resolveTarget(element: Element): Element {
 }
 
 /**
+ * An event of a form says how to reset a form for its action: what the user typed after the
+ * send stays.
+ */
+export type ActionEvent = CustomEvent & { resetForm?: (form: HTMLFormElement) => void };
+
+/**
  * Execute a reactive action on an element.
  */
 export function executeAction(
   element: Element,
   action: ReactiveAction,
-  param?: string
+  param?: string,
+  reset = resetForm
 ): void {
   switch (action) {
     case "reset":
       if (element instanceof HTMLFormElement) {
-        resetForm(element);
+        reset(element);
       }
       break;
 
@@ -217,7 +224,8 @@ export function matchesEvent(
  */
 export function processReactiveAttributes(
   lifecycle: LifecycleEvent,
-  actionName?: string
+  actionName?: string,
+  reset?: (form: HTMLFormElement) => void
 ): void {
   // Not a selector built from the action name: it would find only one spelling.
   // A scoped trigger written on:save-draft:pending must fire for the action
@@ -230,7 +238,7 @@ export function processReactiveAttributes(
 
       const binding = parseReactiveAttribute(attr.name, attr.value);
       if (binding && matchesEvent(binding, lifecycle, actionName)) {
-        executeAction(resolveTarget(element), binding.action, binding.param);
+        executeAction(resolveTarget(element), binding.action, binding.param, reset);
       }
     });
   });
@@ -271,9 +279,9 @@ export function setupReactiveAttributeListeners(): void {
     document.addEventListener(
       `lvt:${lifecycle}`,
       (e: Event) => {
-        const customEvent = e as CustomEvent;
+        const customEvent = e as ActionEvent;
         const actionName = customEvent.detail?.action;
-        processReactiveAttributes(lifecycle, actionName);
+        processReactiveAttributes(lifecycle, actionName, customEvent.resetForm);
       },
       true
     );
