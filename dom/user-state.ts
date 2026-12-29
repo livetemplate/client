@@ -416,7 +416,7 @@ export class UserState implements FieldRule {
   saveStarts(action: rule.Action, data: Readonly<Record<string, unknown>>, origin?: Partial<Origin>): void {
     const { element, event, by } = origin ?? {};
     this.saves.set(action.n, { data, element });
-    const form = element instanceof HTMLFormElement ? element : event === "click" && (element as HTMLButtonElement).type === "submit" ? (element as HTMLButtonElement).form : null;
+    const form = element instanceof HTMLFormElement ? element : event === "click" && (element as HTMLButtonElement).type === "submit" ? (element as HTMLButtonElement).form ?? null : null;
     if (!action.automatic) this.focus.sends(form, [element, by].filter((el) => !!el), (el) => this.open.around(el));
     const clicked = event === "click" && element ? this.clicked(element) : undefined;
     this.look(clicked);

@@ -1,3 +1,4 @@
+import { isGivingFocus } from "../dom/focus";
 import { elementPath, isCancelled, isCancelledByPage, listenLast } from "../dom/cancelled";
 import { matches, parentElementOf } from "../dom/form-methods";
 import { FormLifecycleManager } from "../state/form-lifecycle-manager";
@@ -114,7 +115,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   function decide(e: Event): void {
     const all = elementPath(e, root);
     if (nearestRoot(all) !== root) return;
-    if (marks.isFocusing) return;
+    if (isGivingFocus) return;
     const path = e.bubbles ? all : all.slice(0, 1);
     const gesture = gestures.of(e);
     const asked = e.type === "click" ? gestures.askedBy(e) : [];

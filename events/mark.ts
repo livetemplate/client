@@ -1,4 +1,5 @@
 import { holdAttr } from "../dom/client-owned-state";
+import { giveFocus, isGivingFocus } from "../dom/focus";
 import { formElements } from "../dom/form-methods";
 import type { FormLifecycleManager } from "../state/form-lifecycle-manager";
 import type { ResponseMetadata } from "../types";
@@ -34,9 +35,6 @@ export class Marks {
   private readonly locks = new Map<number, Lock>();
   /** The last button outside a form that lost the focus because the client locked it. */
   private focused: HTMLButtonElement | null = null;
-  /** The button gets its focus back now. The user did not do it. */
-  isFocusing = false;
-
   constructor(private readonly forms: Forms) {}
 
   /**
@@ -107,7 +105,7 @@ export class Marks {
 
   /** The user moved on, so the button does not get the focus back. */
   leave(): void {
-    if (!this.isFocusing) this.focused = null;
+    if (!isGivingFocus) this.focused = null;
   }
 
   private lockOf = (form: Element | null): Lock | undefined =>
@@ -119,9 +117,7 @@ export class Marks {
     this.focused = null;
     const now = document.activeElement;
     if (now && now !== document.body) return; // a click into an <iframe> tells this page nothing
-    this.isFocusing = true;
-    button.focus({ preventScroll: true });
-    this.isFocusing = false;
+    giveFocus(button, { preventScroll: true });
   }
 }
 

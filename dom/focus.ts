@@ -240,12 +240,18 @@ export class FocusKeeper {
   }
 }
 
+/** The client moves the focus now. The user did not do it, so it sends no action. */
+export let isGivingFocus = false;
+
 /** The focus() of a custom element can have an error, for example if it did not draw its field yet. */
-function giveFocus(el: HTMLElement, options?: FocusOptions): void {
+export function giveFocus(el: HTMLElement, options?: FocusOptions): void {
+  isGivingFocus = true;
   try {
     el.focus(options);
   } catch {
     // The focus stays where it is.
+  } finally {
+    isGivingFocus = false;
   }
 }
 

@@ -110,3 +110,12 @@ it("gives an act that waits the values of before, if an update opens a different
   jest.useRealTimers();
   expect(sent).toEqual([{ id: "1", t: "mine" }]);
 });
+
+// A button of a component library says `type = "submit"` and has no `.form`.
+it("sends the click of a custom element whose type is submit", () => {
+  page.client.updateDOM(page.wrapper, { s: [`<x-button lvt-on:click="preview">Preview</x-button>`, ``], 0: "" });
+  const button = page.wrapper.querySelector("x-button") as HTMLElement & { type?: string };
+  button.type = "submit";
+  button.click();
+  expect(socket().sent.map((m) => JSON.parse(m).action)).toContain("preview");
+});
