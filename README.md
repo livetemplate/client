@@ -187,8 +187,8 @@ handler registered before the client connects runs over the server-rendered page
 at connect, and one registered later runs against the live DOM immediately.
 
 - `needsServerChannel: true` gives the handler `ctx.send({ action, data })`.
-- `delegatedEvents: ["my-widget-change"]` makes `lvt-on:my-widget-change="Save"`
-  reach the server. Event types must be lowercase, and the event must bubble.
+- `lvt-on:my-widget-change="Save"` sends the events of a custom element to the
+  server. The client finds the event name in the page, and needs no registration.
 - A low-level handler (`selectors` + `setup()`) declares the names it implements
   in `claims`, so the census below counts them as handled. Its `setup()` runs on
   every render that changes the DOM (and at connect with `runOnConnect: true`),

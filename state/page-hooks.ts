@@ -6,11 +6,9 @@ import {
   getAttribute,
   hasAttribute,
   hasAttributeNS,
-  matches,
   nameOf,
   setAttributeNode,
 } from "../utils/read-node";
-import { OWN_FORM } from "./change-auto-wirer";
 import type { Changes } from "./changes";
 import type { PageMemory } from "./page-memory";
 import type { Drag, PatchHooks } from "./patch";
@@ -91,7 +89,6 @@ export class PageHooks implements PatchHooks {
     if (hasNewHandler(live, to)) changes.touched.add(live);
     if (hasAttribute(to, "name")) changes.named.add(live);
     // The client watches the fields in this form from now on.
-    if (nameOf(live) === "FORM" && matches(live, OWN_FORM) && !matches(to, OWN_FORM)) changes.add(live);
   }
 
   added(el: Element): void {

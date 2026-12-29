@@ -23,8 +23,8 @@ export class ChangeFields {
 
   constructor(private readonly root: Element) {}
 
-  scan(el: Element): void {
-    const all = [el, ...queryAll(el, "[name]")];
+  scan(el: Element, isAlone = false): void {
+    const all = [el, ...(isAlone ? [] : queryAll(el, "[name]"))];
     all.forEach((field) => this.note(field));
     for (const field of all) {
       if (!canSave(field) || NO_TEXT.includes((field as HTMLInputElement).type)) continue;

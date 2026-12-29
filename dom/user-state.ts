@@ -135,6 +135,8 @@ export class UserState implements FieldRule {
   private served: { el: Element; attributes: Map<string, string> } | undefined;
   /** The checkboxes and radio buttons that had a tick of the server at some time. */
   private readonly ticked = new WeakSet<Element>();
+  /** What the last update said about each field of the user. It can have no record any more. */
+  private others = new Map<Element, boolean>();
   /** An update moves elements, which can send events that are not from the user. */
   private changing = false;
 
@@ -384,7 +386,10 @@ export class UserState implements FieldRule {
       // Not when the user leaves the field: the click on a button that sends it comes after that.
       if (!focused) this.writeWaiting(k, LOCKS);
       const isRead = read?.includes(k.el.name);
-      this.carryOut(k, rule.update(k.field, { from, ended, held, value, read: isRead, reset: again.has(k), focused, isNear: k.el === this.last && this.isNear, noCaret: focused && NO_CARET.has(k.el.type) }));
+      const update: rule.Update = { from, ended, held, value, read: isRead, reset: again.has(k), focused, isNear: k.el === this.last && this.isNear, noCaret: focused && NO_CARET.has(k.el.type) };
+      const isOther = rule.isOther(k.field, update);
+      for (const el of k.group ?? [k.el]) this.others.set(el, isOther);
+      this.carryOut(k, rule.update(k.field, update));
     }
   }
 
@@ -424,7 +429,8 @@ export class UserState implements FieldRule {
       const inForm = element instanceof HTMLFormElement && el.form === element;
       if (element && !isOwn && !inForm) continue;
       // A checkbox sends "on" for both states. A select with more than one choice sends only one of them.
-      const value = isOwn && k.kind !== "many" ? field.shown : sentChoice(k, sentValue(el, data, field.shown, inForm));
+      // An act that waited can have the text of before an update, so a text counts as its data says.
+      const value = isOwn && k.kind !== "many" && k.kind !== "text" ? field.shown : sentChoice(k, sentValue(el, data, field.shown, inForm));
       // A script of the page can use the name of the field for something else.
       if (value === undefined || (!element && !rule.sameValue(value, field.shown))) continue;
       this.carryOut(k, rule.saveStarts(field, action, value));
@@ -450,6 +456,14 @@ export class UserState implements FieldRule {
   saveEnds(end: ActionEnd): void {
     this.saves.delete(end.n);
     for (const k of this.records) this.carryOut(k, rule.saveEnds(k.field, end, k.el === this.current));
+  }
+
+  /** Did the last update bring a value of a different person or record? Undefined for a field that the user did not change. */
+  hasOtherValue = (el: Element): boolean | undefined => this.others.get(el);
+
+  /** A new change of the page starts. */
+  forgetOtherValues(): void {
+    this.others.clear();
   }
 
   /** The server does not have the text of the field, and nobody else changed it there. */

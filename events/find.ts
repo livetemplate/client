@@ -142,10 +142,14 @@ export function fieldOf(e: Event, { element }: Named): Element | undefined {
 let names: XPathExpression | undefined;
 
 /** The events that `lvt-on:` names at an element or in it. XPath can look for the start of a name, and gives no form to the script. */
-export function eventNames(el: Element): Set<string> {
+export function eventNames(el: Element, isAlone = false): Set<string> {
   names ??= document.createExpression('descendant-or-self::*/@*[starts-with(name(), "lvt-on:")]');
-  const found = names.evaluate(el, XPathResult.UNORDERED_NODE_SNAPSHOT_TYPE);
-  return new Set(Array.from({ length: found.snapshotLength }, (_, i) => (found.snapshotItem(i) as Attr).name.slice("lvt-on:".length)));
+  const found = isAlone
+    ? Array.from(el.attributes).filter((a) => a.name.startsWith("lvt-on:"))
+    : snapshot(names.evaluate(el, XPathResult.UNORDERED_NODE_SNAPSHOT_TYPE));
+  return new Set(found.map((a) => a.name.slice("lvt-on:".length)));
 }
+
+const snapshot = (found: XPathResult): Attr[] => Array.from({ length: found.snapshotLength }, (_, i) => found.snapshotItem(i) as Attr);
 
 export const isKey = (e: Event): e is KeyboardEvent => e.type === "keydown" || e.type === "keyup";

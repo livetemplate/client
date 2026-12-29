@@ -12,6 +12,8 @@ export interface LinkInterceptorContext {
   // actually receive the navigate eliminates the TOCTOU window where
   // the WS could close between canSendNavigate() and the actual send.
   sendNavigate(href: string): boolean;
+  /** Before the client fetches a different page: the saves that wait go out. */
+  leaving?(): void;
   // Returns true when an in-band navigate message can be sent (i.e.
   // WebSocket mode is active and the socket is OPEN). In HTTP mode or
   // when the WS is not yet open, this is false and the same-pathname
@@ -219,6 +221,7 @@ export class LinkInterceptor {
       // fall through to normal fetch. pushState is handled downstream.
     }
 
+    this.context.leaving?.();
     // Cancel any in-flight navigation fetch
     this.abortController?.abort();
     this.abortController = new AbortController();

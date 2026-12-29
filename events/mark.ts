@@ -1,6 +1,6 @@
 import { holdAttr } from "../dom/client-owned-state";
 import { formElements } from "../dom/form-methods";
-import { FormLifecycleManager } from "../state/form-lifecycle-manager";
+import type { FormLifecycleManager } from "../state/form-lifecycle-manager";
 import type { ResponseMetadata } from "../types";
 import type { Act } from "./act";
 import { attr, formOf, isSubmit, sentForm } from "./forms";
@@ -9,7 +9,10 @@ import { attr, formOf, isSubmit, sentForm } from "./forms";
 export type End = ResponseMetadata | "lost";
 
 /** Locks a form, and opens it with the answer. */
-export type Forms = Pick<FormLifecycleManager, "setActiveSubmission" | "handleResponse" | "release">;
+export interface Forms extends Pick<FormLifecycleManager, "handleResponse" | "release"> {
+  /** `act` is the number of the act, which the client knows from `send`. Returns the number for the answer. */
+  setActiveSubmission(form: HTMLFormElement | null, button: HTMLButtonElement | null, text: string | null, act: number): number;
+}
 
 interface Lock {
   submission: number;
@@ -88,7 +91,7 @@ export class Marks {
       holdAttr(button, "disabled", "");
       button.textContent = label;
     }
-    const submission = this.forms.setActiveSubmission(form, button, text);
+    const submission = this.forms.setActiveSubmission(form, button, text, id);
     this.locks.set(id, { submission, form, button, content, fieldset: isOurs ? fieldset : null, sent });
   }
 

@@ -121,20 +121,6 @@ interface BaseHandler {
    */
   dispose?(): void;
 
-  /**
-   * Extra DOM event types the core event delegator should listen for, so that
-   * `lvt-on:<type>="Action"` reaches the server for an event the built-in set
-   * does not cover — typically a custom element's own event.
-   *
-   * Only widens the delegator's listener set; routing is unchanged, because a
-   * second delegator would fork the action protocol. Must be lowercase: HTML
-   * parsers lowercase attribute names, so `lvt-on:myEvent` can only ever be
-   * found as `lvt-on:myevent`, and an uppercase type here could never match.
-   * The event must bubble (and be `composed` if dispatched inside a shadow
-   * root) — the listener is on `document`.
-   */
-  delegatedEvents?: string[];
-
   // Reserved: per-element questions of an update (state/page-hooks.ts).
   // Deferred, not designed. Every extension point on this interface is an
   // OPTIONAL member by construction, so adding one stays a minor release.
@@ -257,8 +243,6 @@ export interface RegistryRoot {
   /** The client's wrapper, read at call time — it is replaced on navigation. */
   root(): Element | null;
   send: SendFn;
-  /** Called when a registration widens the delegated event set. */
-  delegatedEventsChanged?(): void;
   /** Handlers owned by this client rather than the module registry. */
   handlers?(): readonly AttributeHandler[];
 }
@@ -564,25 +548,9 @@ export function registerAttribute(handler: AttributeHandler): void {
     );
   }
 
-  const extraEvents = handler.delegatedEvents ?? [];
-  for (const type of extraEvents) {
-    if (!isListenableEventType(type)) {
-      logger.warn(
-        `registerAttribute("${handlerName(handler)}"): delegatedEvents entry ${JSON.stringify(type)} ` +
-          `can never match — lvt-on: attribute names are lowercased by the HTML parser, so the ` +
-          `event type must be a non-empty lowercase string. Ignored.`
-      );
-    }
-  }
-
   resolved.set(handler, { category: deriveCategory(handler), selector });
 
-  const eventCountBefore = extraEvents.length > 0 ? registeredDelegatedEvents().length : 0;
   registry.push(handler);
-
-  if (extraEvents.length > 0 && registeredDelegatedEvents().length > eventCountBefore) {
-    for (const liveRoot of liveRoots) liveRoot.delegatedEventsChanged?.();
-  }
 
   // Late-registration catch-up.
   //
@@ -698,22 +666,6 @@ export function runConnectPass(
   for (const handler of handlers) {
     if (isDeclarative(handler) || handler.runOnConnect) runHandler(handler, roots, send);
   }
-}
-
-/** The extra event types registered handlers asked the delegator to listen for. */
-export function registeredDelegatedEvents(): string[] {
-  const types = new Set<string>();
-  for (const handler of registry) {
-    for (const type of handler.delegatedEvents ?? []) {
-      if (isListenableEventType(type)) types.add(type);
-    }
-  }
-  return Array.from(types);
-}
-
-/** Whether an lvt-on: attribute could ever name this event type (see `delegatedEvents`). */
-function isListenableEventType(type: unknown): type is string {
-  return typeof type === "string" && type !== "" && type === type.toLowerCase();
 }
 
 /**

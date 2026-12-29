@@ -115,10 +115,17 @@ describe("the page sees the same", () => {
   });
 
   it("wires a new field of an answer over HTTP", async () => {
+    client.attachActions(wrapper); // as connect() does
     overSocket(JSON.stringify({ ...FIRST, meta: { ...FIRST.meta, capabilities: ["change"] } }));
-    const wired = jest.spyOn(client.changeAutoWirer, "analyzeStatics");
     await overHTTP('{"tree":{"0":{"s":["<input name=\\"q\\" value=\\"","\\">"],"0":"a"}}}');
-    expect(wired).toHaveBeenCalledTimes(1);
+    const send = jest.spyOn(client, "send").mockImplementation(() => {});
+    const field = wrapper.querySelector<HTMLInputElement>("[name=q]")!;
+    jest.useFakeTimers();
+    field.value = "b";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    jest.advanceTimersByTime(300);
+    jest.useRealTimers();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ action: "change", data: { q: "b" } }));
   });
 
   describe("the number of the message format", () => {

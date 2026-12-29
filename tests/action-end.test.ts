@@ -127,7 +127,7 @@ describe("the end of an action", () => {
       sendCopies();
       find("#more").click();
       receive({ tree: {}, meta: ok("more"), answers: 1 });
-      expect(ends).toEqual([{ n: 1, result: "accepted", action: "more", over: "socket", data: { value: 10 } }]);
+      expect(ends).toEqual([{ n: 1, result: "accepted", action: "more", over: "socket", data: { value: "10" } }]);
     });
   });
 
@@ -135,7 +135,7 @@ describe("the end of an action", () => {
     const automatic = (...numbers: number[]) => numbers.map((n) => client.actions.isAutomatic(n));
 
     it("is known by its number, also for a later result", () => {
-      client.changeAutoWirer.context.send({ action: "change", data: { note: "a" } });
+      client.passOn({ action: "change", data: { note: "a" } }, { automatic: true }); // as sendAct sends a save
       find("#more").click();
       submit();
       client.observerManager.context.send({ action: "load_more" });
@@ -148,7 +148,7 @@ describe("the end of an action", () => {
 
     it("is known if the page sends a copy, and for the end of an upload over HTTP", async () => {
       sendCopies();
-      client.changeAutoWirer.context.send({ action: "change", data: { note: "a" } });
+      client.passOn({ action: "change", data: { note: "a" } }, { automatic: true }); // as sendAct sends a save
       void client.postUploadCompleteHTTP({}).catch(() => {});
       expect(automatic(1, 2)).toEqual([true, true]);
       await tick();

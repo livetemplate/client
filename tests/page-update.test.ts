@@ -461,13 +461,23 @@ it("an update of rows that the parser puts at other places compares the full pag
   expect(find("[data-key=b]").textContent).toContain("x");
 });
 
-it("a <textarea> that gets its text from an action sends its changes from then on", () => {
+// M5e decision 14: Change() gets each named field, also one that no action writes.
+it("a <textarea> sends its changes before and after an action gives it a text", () => {
+  jest.useFakeTimers();
   const field = { s: ['<textarea name="note">fixed</textarea>'] };
   client.receive(JSON.stringify({ tree: { s: ["<main>", "</main>"], 0: field }, meta: { success: true, errors: {}, capabilities: ["change"] } }));
-  const textarea = find("textarea");
-  const wired = () => client.changeAutoWirer.elementCleanups.has(textarea);
-  expect(wired()).toBe(false);
+  const textarea = find("textarea") as HTMLTextAreaElement;
+  client.attachActions(wrapper); // as connect() does
+  const send = jest.spyOn(client, "send").mockImplementation(() => {});
+  const type = (text: string) => {
+    textarea.value = text;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    jest.advanceTimersByTime(300);
+  };
+  type("one");
   client.receive(JSON.stringify({ tree: { 0: { s: ['<textarea name="note">', "</textarea>"], 0: "typed" } } }));
   expect(find("textarea")).toBe(textarea);
-  expect(wired()).toBe(true);
+  type("two");
+  expect(send.mock.calls.map(([m]: any) => m.data)).toEqual([{ note: "one" }, { note: "two" }]);
+  jest.useRealTimers();
 });

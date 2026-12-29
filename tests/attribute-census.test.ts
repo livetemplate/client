@@ -32,7 +32,6 @@ import {
  */
 const REAL_CORPUS = [
   "lvt-autofocus",
-  "lvt-debounce",
   "lvt-el:addClass",
   "lvt-el:removeClass",
   "lvt-el:reset",
@@ -112,6 +111,11 @@ describe("attribute census", () => {
   it("warns about nothing for the real template corpus", () => {
     reportUnclaimedAttributes(REAL_CORPUS, instanceHandlers);
     expect(warnings()).toEqual([]);
+  });
+
+  it("warns about lvt-debounce, which has no effect any more (M5e decision 22)", () => {
+    reportUnclaimedAttributes(["lvt-debounce"], instanceHandlers);
+    expect(warnings()).toEqual([expect.stringContaining("lvt-debounce")]);
   });
 
   it("folds case: the server's authored lvt-el:addClass is claimed", () => {

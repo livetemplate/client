@@ -70,7 +70,7 @@ function addValues(data: Data, e: Event, named: Named): void {
   if (isButton) return addButton(data, element as HTMLButtonElement);
   const field = fieldOf(e, named);
   if (field && isField(field)) data[nameOf(field)] = valueOf(field, element);
-  if (e.type === "click" && element instanceof HTMLButtonElement && element.value) data.value = element.value;
+  if (e.type === "click" && element instanceof HTMLButtonElement) addButtonValue(data, element);
   addAttributes(data, element);
 }
 
@@ -85,8 +85,13 @@ export function addAttributes(data: Data, element: Element): void {
 }
 
 function addButton(data: Data, button: HTMLButtonElement): void {
-  if (button.value) data.value = button.value;
+  addButtonValue(data, button);
   addAttributes(data, button);
+}
+
+/** A custom button without a value makes a hidden button that has "undefined" as its value. */
+function addButtonValue(data: Data, { value }: HTMLButtonElement): void {
+  if (value && value !== "undefined") data.value = value;
 }
 
 function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null): Data {
@@ -137,8 +142,11 @@ export function shownBy(field: Element): string {
   return JSON.stringify([checked, field instanceof HTMLSelectElement ? chosenIn(field).map((option) => option.value) : !isBox(field) && `${value}`]);
 }
 
-/** The options that the user chose. An update can give them other values, for example the id of a new entry. */
-export const chosenIn = (field: Element): HTMLOptionElement[] => (field instanceof HTMLSelectElement ? Array.from(field.selectedOptions) : []);
+/**
+ * The options that the user chose. An update can give them other values, for example the id of a new
+ * entry. Not `selectedOptions`: jsdom does not clear it at the reset of a form.
+ */
+export const chosenIn = (field: Element): HTMLOptionElement[] => (field instanceof HTMLSelectElement ? Array.from(field.options).filter((option) => option.selected) : []);
 
 /** Checkboxes with one name are a list. One checkbox is its value or false, and without a value true or false. */
 function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
@@ -149,7 +157,7 @@ function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
 
 /** `element` names the action, or it is the root for Change(). */
 export function valueOf(field: Element, element: Element): unknown {
-  if (field instanceof HTMLSelectElement && field.multiple) return Array.from(field.selectedOptions, (option) => option.value);
+  if (field instanceof HTMLSelectElement && field.multiple) return chosenIn(field).map((option) => option.value);
   if (!isCheckbox(field)) {
     const { checked, value } = field as HTMLInputElement;
     // A custom checkbox or switch

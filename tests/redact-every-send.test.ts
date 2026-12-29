@@ -182,10 +182,7 @@ describe("a data-lvt-redact value is never sent", () => {
   it("change auto-wiring", async () => {
     const w = wire(`<input name="ssn" data-lvt-redact="ssn" value=""><button lvt-on:click="ping">p</button>`);
     await connect();
-    const wirer = (client as any).changeAutoWirer;
-    wirer.setCapabilities(["change"]);
-    wirer.analyzeStatics({ s: ['<input name="ssn" data-lvt-redact="ssn" value="', '">'], "0": "" });
-    wirer.wireElements();
+    (client as any).hasChange = true;
 
     typeInto(w.querySelector("input")!, SECRET);
     await jest.advanceTimersByTimeAsync(2000);
@@ -201,10 +198,7 @@ describe("a data-lvt-redact value is never sent", () => {
       `<form name="a"><input name="ssn" data-lvt-redact="ssn"></form><form name="b"><input id="plain" name="ssn" value=""></form>`
     );
     await connect();
-    const wirer = (client as any).changeAutoWirer;
-    wirer.setCapabilities(["change"]);
-    wirer.analyzeStatics({ s: ['<input id="plain" name="ssn" value="', '">'], "0": "" });
-    wirer.wireElements();
+    (client as any).hasChange = true;
 
     typeInto(w.querySelector("#plain") as HTMLInputElement, "public-text");
     await jest.advanceTimersByTimeAsync(2000);

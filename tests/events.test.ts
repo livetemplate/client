@@ -2092,12 +2092,25 @@ describe("Change()", () => {
     expect(data()).toEqual([{ title: "new" }]);
   });
 
-  it("a part of a date goes away: the server gets the empty text", () => {
+  // As M4b: a date or a number that is typed only in part is an edit, and the client does not save it.
+  it.each([
+    ["a part of a date goes away", true, []],
+    ["a date is cleared completely", false, [{ d: "" }]],
+  ])("%s", (_, badInput, sends) => {
     page(`<input type="date" name="d" value="2026-01-02">`, withChange);
-    Object.defineProperty($("input"), "validity", { value: { badInput: true } }); // jsdom has no parts of a date
+    Object.defineProperty($("input"), "validity", { value: { badInput } }); // jsdom has no parts of a date
     type($("input"), "");
     wait(300);
-    expect(data()).toEqual([{ d: "" }]);
+    expect(data()).toEqual(sends);
+  });
+
+  it("an update takes a half-typed date away in the pause: nothing goes out", () => {
+    page(`<input type="date" name="d">`, withChange);
+    Object.defineProperty($("input"), "validity", { value: { badInput: true } });
+    type($("input"), "");
+    events.update(() => (root.innerHTML = ""));
+    wait(300);
+    expect(sent).toEqual([]);
   });
 
   it("starts when the controller is known to have it", () => {
@@ -3692,5 +3705,32 @@ describe("the fifth attack", () => {
     events = attachEvents(root, { ...waits, signal: end.signal } as Page, forms);
     click($("button"));
     expect([actions(), posted]).toEqual([["save"], []]);
+  });
+});
+
+describe("duties of the client of before", () => {
+  it("the value \"undefined\" of a custom button is no value", () => {
+    page(`<button lvt-on:click="a" value="undefined">x</button><form><button name="b" value="undefined">y</button></form>`);
+    const [first, second] = Array.from(document.querySelectorAll("button"));
+    click(first);
+    click(second);
+    wait(0);
+    expect(data()).toEqual([{}, {}]);
+  });
+
+  it("repeat() saves a field one more time, with what it shows then", () => {
+    page(`<input name="a">`, withChange);
+    type($("input"), "one");
+    wait(300);
+    $("input").value = "two";
+    events.repeat($("input"));
+    expect(sent.map((act) => [act.action, act.data, act.automatic])).toEqual([["change", { a: "one" }, true], ["change", { a: "two" }, true]]);
+  });
+
+  it("repeat() does not send a field that is private now", () => {
+    page(`<input name="a">`, withChange);
+    $("input").setAttribute("data-lvt-redact", "a");
+    events.repeat($("input"));
+    expect(sent).toEqual([]);
   });
 });

@@ -380,7 +380,7 @@ it("does not look again at rows that only moved", async () => {
 it("looks one time in a list, and not one time in each of its 1,000 new rows", async () => {
   const { added } = handler();
   const { client, update } = await connected();
-  client.changeAutoWirer.setCapabilities(["change"]);
+  client.hasChange = true;
   update(list(ROW, { 0: "a", 1: "a" }));
   added();
   const queries = jest.spyOn(Element.prototype, "querySelectorAll");

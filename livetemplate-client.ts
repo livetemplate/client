@@ -42,7 +42,8 @@ import { reportUnclaimedAttributes } from "./attribute-census";
 import type { Merged } from "./state/merge";
 import { TreeRenderer } from "./state/tree-renderer";
 import { FormLifecycleManager } from "./state/form-lifecycle-manager";
-import { ChangeAutoWirer } from "./state/change-auto-wirer";
+import { attachEvents, type Act, type Events, type Forms } from "./events/attach";
+import { TickFields } from "./utils/tick-fields";
 import { NO_NUMBER, OpenActions, type ActionEnd, type EndedAction, type OpenAction } from "./state/open-actions";
 import { InOrder } from "./state/in-order";
 import { asPage, type PlacedMessage, SocketSequence } from "./state/socket-sequence";
@@ -51,7 +52,8 @@ import { Changes } from "./state/changes";
 import { ScriptMoves } from "./dom/script-moves";
 import { UserState, type Cause } from "./dom/user-state";
 import { kindOf } from "./dom/controls";
-import { originOf, type Origin as SentFrom } from "./state/origins";
+import { originOf, setOrigin, type Origin as SentFrom } from "./state/origins";
+import { fileInputs } from "./dom/form-methods";
 import { DirectTexts, type TextWrite } from "./state/direct-text";
 import { noteRows } from "./state/note-rows";
 import { PageHooks } from "./state/page-hooks";
@@ -173,6 +175,17 @@ function hasStatics(node: any): boolean {
 }
 
 /** The fields of a form that goes as multipart. A name with more than one value has a list. */
+/** The data of a submit with files, or null. Core reads the action and the button from it. */
+function formWithFiles(form: HTMLFormElement, submitter: HTMLButtonElement | undefined, action: string): FormData | null {
+  if (!fileInputs(form).some((input) => !input.hasAttribute("lvt-upload") && input.files?.length)) return null;
+  // Not `new FormData(form, submitter)`, which older browsers do not have.
+  const data = new FormData(form);
+  if (submitter?.name) data.set(submitter.name, submitter.value);
+  data.set("lvt-action", action);
+  if (submitter?.name) data.set("lvt-submitter", submitter.name);
+  return data;
+}
+
 function fieldsOf(form: FormData): Record<string, unknown> {
   const fields = new Map<string, unknown[]>();
   form.forEach((value, name) => {
@@ -237,10 +250,10 @@ export class LiveTemplateClient {
   private readonly user = new UserState({
     newest: () => this.actions.newest,
     wrote: (el) => {
-      this.changeAutoWirer.forget(el);
+      this.events?.forget(el);
       if (el instanceof HTMLInputElement && el.type === "file") this.uploadHandler.inputEmptied(el);
     },
-    writesTicks: (name) => this.changeAutoWirer.getBoundFields().get(name) === "attribute",
+    writesTicks: (name) => this.ticks.has(name),
     served: () => this.shown && parsePage(this.shown.element, fullHTML(this.shown.tree)),
     unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
   });
@@ -275,13 +288,23 @@ export class LiveTemplateClient {
   // Bumped by disconnect(): the answer to an earlier request is for a page that went away.
   private page = 0;
   // Set once a connect() has chosen a transport; cleared by disconnect(). While
-  // false the delegator leaves form submits to the browser (see
-  // EventDelegationContext.hasTransport).
+  // false the browser keeps the form submits (events/forms.ts).
   private transportChosen: boolean = false;
 
-  // Rate limiting: cache of debounced/throttled handlers per element+eventType
-  private rateLimitedHandlers: WeakMap<Element, Map<string, Function>> =
-    new WeakMap();
+  /** What the user does in the wrapper (events/attach.ts), and what ends it. */
+  private events?: { root: Element; stop: AbortController } & Events;
+  /** The controller has a method Change(). */
+  private hasChange = false;
+  private readonly ticks = new TickFields();
+  /** By the number of an act: the submission that waits for its answer. */
+  private readonly submissionOf = new Map<number, number>();
+  /** The fields whose lost save of Change() goes out one more time, after the next update. */
+  private readonly toRepeat = new Set<Element>();
+  /** Those that have their one more time. */
+  private readonly repeated = new WeakSet<Element>();
+  private isRepeating = false;
+  /** The events code is in an update. */
+  private isShowing = false;
 
   private eventDelegator: EventDelegator;
   private linkInterceptor: LinkInterceptor;
@@ -290,7 +313,6 @@ export class LiveTemplateClient {
   private loadingIndicator: LoadingIndicator;
   private formDisabler: FormDisabler;
   private uploadHandler: UploadHandler;
-  private changeAutoWirer: ChangeAutoWirer;
 
   /**
    * Built-in handlers that close over a per-client object rather than module
@@ -354,7 +376,6 @@ export class LiveTemplateClient {
     // A handler declaring delegatedEvents registered while this client is
     // live: re-run delegation so the new types get document listeners too.
     // Idempotent — each type's previous listener is replaced, not stacked.
-    delegatedEventsChanged: () => this.eventDelegator.setupEventDelegation(),
     handlers: () => this.instanceHandlers,
   };
 
@@ -510,7 +531,7 @@ export class LiveTemplateClient {
       isNewer: (control, n) => this.user.isNewer(control, n),
       reset: (control) => this.user.reset(control),
       unlocked: () => this.user.focus.unlocked(),
-    });
+    }, (submission) => this.submissionEnded(submission));
     this.loadingIndicator = new LoadingIndicator();
     this.formDisabler = new FormDisabler();
 
@@ -560,40 +581,7 @@ export class LiveTemplateClient {
     );
 
     this.eventDelegator = new EventDelegator(
-      {
-        getWrapperElement: () => this.wrapperElement,
-        getRateLimitedHandlers: () => this.rateLimitedHandlers,
-        parseValue: (value: string) => this.parseValue(value),
-        send: (message: any, submission?: number) => {
-          this.sendWaitingChanges(message);
-          if (submission === undefined) this.send(message);
-          else this.passOn(message, { submission, element: this.formLifecycleManager.form(submission) });
-        },
-        sendHTTPMultipart: (
-          form: HTMLFormElement,
-          action: string,
-          formData: FormData,
-          submission?: number,
-          dialog?: boolean
-        ) => {
-          this.changeAutoWirer.flush(form, fieldsOf(formData));
-          this.sendHTTPMultipart(form, action, formData, submission, dialog);
-        },
-        setActiveSubmission: (
-          form: HTMLFormElement | null,
-          button: HTMLButtonElement | null,
-          originalButtonText: string | null
-        ) =>
-          this.formLifecycleManager.setActiveSubmission(
-            form,
-            button,
-            originalButtonText
-          ),
-        getWebSocketReadyState: () => this.webSocketManager.getReadyState(),
-        triggerPendingUploads: (uploadName: string, input: HTMLInputElement) =>
-          this.uploadHandler.triggerPendingUploads(uploadName, input),
-        hasTransport: () => this.transportChosen,
-      },
+      { getWrapperElement: () => this.wrapperElement },
       this.logger.child("EventDelegator")
     );
 
@@ -603,6 +591,7 @@ export class LiveTemplateClient {
         handleNavigationResponse: (html: string, destinationHref: string) =>
           this.handleNavigationResponse(html, destinationHref),
         sendNavigate: (href) => this.sendNavigate(href),
+        leaving: () => this.events?.flush(),
         // Only take the in-band fast path when the WS is actually OPEN.
         // If WS is CONNECTING or CLOSED, falling through to the normal fetch
         // path is safer: pushState fires after the fetch resolves (not before),
@@ -622,15 +611,6 @@ export class LiveTemplateClient {
         send: (message: any) => this.passOn(message, { automatic: true }),
       },
       this.logger.child("ObserverManager")
-    );
-
-    this.changeAutoWirer = new ChangeAutoWirer(
-      {
-        getWrapperElement: () => this.wrapperElement,
-        send: (message) => this.passOn(message, { automatic: true }),
-        canRepeat: (el) => this.user.canRepeat(el),
-      },
-      this.logger.child("ChangeAutoWirer")
     );
 
     this.webSocketManager = new WebSocketManager({
@@ -659,6 +639,8 @@ export class LiveTemplateClient {
         this.questions.forEach((end) => end(false));
         this.sequence.close();
         this.ws = null;
+        // The saves that wait go out now, into the page that the user still sees.
+        this.events?.flush();
         this.repair.closed();
         this.actions.socketClosed();
         this.uploadHandler.connectionLost();
@@ -971,15 +953,12 @@ export class LiveTemplateClient {
     }
     if (update.tree.s) this.compareWire(update.wire);
     if (update.meta?.capabilities) {
-      this.changeAutoWirer.setCapabilities(update.meta.capabilities);
+      this.hasChange = update.meta.capabilities.includes("change");
     }
     if (update.meta?.attributes) {
       reportUnclaimedAttributes(update.meta.attributes, this.instanceHandlers);
     }
-    // Analyze statics before updateDOM so wireElements() inside updateDOM
-    // has bound fields to work with. Additive: new fields from conditionally
-    // rendered templates are detected as they appear in updates.
-    this.changeAutoWirer.analyzeStatics(update.tree);
+    this.ticks.note(update.tree);
 
     const cause = { ...this.causeOfPage(message, reply), uploads: update.uploads };
     const record = update.number === undefined ? undefined : new UpdateRecord(element, message, before);
@@ -1102,7 +1081,7 @@ export class LiveTemplateClient {
     for (const reply of replies) {
       const { meta, answers, submission, used } = reply;
       if (reply !== decided && !used && (!unseen || answers !== undefined)) {
-        this.user.decide({ ...this.causeOf(reply), unseen });
+        this.showing(() => this.user.decide({ ...this.causeOf(reply), unseen }));
       }
       if (!meta || used) continue;
       if (meta.noMethod) {
@@ -1113,9 +1092,9 @@ export class LiveTemplateClient {
         this.actions.end(answers, meta.success ? "accepted" : "refused");
         if (!submission) this.formLifecycleManager.releaseUnsent();
       }
-      this.formLifecycleManager.handleResponse(meta, submission);
+      this.endForm(meta, submission);
     }
-    this.scriptMoves.settle();
+    this.showing(() => this.scriptMoves.settle());
   }
 
   /** Compares the page again, with the order of the server in these lists. */
@@ -1132,14 +1111,32 @@ export class LiveTemplateClient {
     const { n, result, over, submission, action, automatic, element, withoutAnswer } = end;
     const meta = withoutAnswer ? { success: true, errors: {}, action } : undefined;
     this.uploadEnds.get(n)?.(meta); // after its answer, this does nothing
-    if (meta && submission) this.formLifecycleManager.handleResponse(meta, submission);
+    if (meta && submission) this.endForm(meta, submission);
     this.scriptMoves.end(n, result === "refused");
-    this.user.saveEnds(end);
+    this.showing(() => this.user.saveEnds(end));
     if (result !== "lost") return;
     if (over === "socket" || over === "posted") this.formLifecycleManager.release(submission);
-    // With a socket, a later message can be the reason that it has no answer.
-    if (this.ws || !automatic || action !== "change" || !element) return;
-    if (!this.user.isInLaterAction(element, n)) this.changeAutoWirer.sendAgain(element as HTMLElement);
+    // With a socket, a later message can be the reason that it has no answer. A request that
+    // failed did not get to the server, also if a new socket is open by now.
+    if ((this.ws && over !== "request") || !automatic || action !== "change" || !element || element.hasAttribute("lvt-on:input")) return;
+    // Only one time, because this message can be the reason that the server closed the connection.
+    if (this.repeated.has(element) || this.user.isInLaterAction(element, n)) return;
+    this.repeated.add(element);
+    this.toRepeat.add(element);
+  }
+
+  /** The lost saves of Change(), if nobody else changed the value of the field. */
+  private repeatSaves(): void {
+    for (const field of this.toRepeat) {
+      this.toRepeat.delete(field);
+      if (!field.isConnected || !this.user.canRepeat(field)) continue;
+      this.isRepeating = true;
+      try {
+        this.events?.repeat(field);
+      } finally {
+        this.isRepeating = false;
+      }
+    }
   }
 
   /** Puts the errors of the answers back that the full page over HTTP does not have. */
@@ -1244,19 +1241,18 @@ export class LiveTemplateClient {
 
     // Arm everything that sends before the handshake, not after it: on a
     // remote site the SSR'd markup is clickable well before the socket opens.
-    // That is the lvt-on:* delegators and the registry; attaching to the
+    // That is the listeners for lvt-on:* and the registry; attaching to the
     // registry runs the connect pass, which arms declarative handlers and
     // low-level ones with runOnConnect (file inputs), and lets a
     // handler registered later catch up against the live DOM. Their sends
     // queue in pendingSends until the transport is chosen, rather than taking
     // send()'s CONNECTING→HTTP fallback, whose POST would race the WS mount.
     // Form submits stay native until a first transport is chosen
-    // (hasTransport). All of this is idempotent, so a later connect() re-runs
-    // it safely. The delegators send nothing while being set up, so they run
+    // (transportChosen). All of this is idempotent, so a later connect() re-runs
+    // it safely. The listeners send nothing while being set up, so they run
     // before the queue opens and one that throws cannot leave it open;
     // attaching can send (runOnConnect), so it runs after.
-    this.eventDelegator.setupEventDelegation();
-    this.eventDelegator.setupWindowEventDelegation();
+    this.attachActions(this.wrapperElement);
     this.pendingSends ??= [];
     const generation = ++this.connectGeneration;
     if (this.changes?.element !== this.wrapperElement) {
@@ -1363,6 +1359,7 @@ export class LiveTemplateClient {
    * Disconnect from WebSocket
    */
   disconnect(): void {
+    this.detachActions(); // first, so that a save that waits does not go out
     this.pendingSends = null;
     this.connectGeneration++;
     this.page++;
@@ -1415,6 +1412,9 @@ export class LiveTemplateClient {
     this.awaitsFirstTree = false;
     this.endedUnseen = [];
     this.formLifecycleManager.reset();
+    this.submissionOf.clear();
+    this.toRepeat.clear();
+    this.hasChange = false;
     this.repair.reset();
     this.actions.reset();
     this.uploadEnds.forEach((end) => end());
@@ -1440,7 +1440,7 @@ export class LiveTemplateClient {
     this.lookAt = undefined;
     this.looksAtAll = true;
     this.observerManager.teardown();
-    this.changeAutoWirer.teardown();
+    this.ticks.clear();
     this.loadingIndicator.hide();
     this.formDisabler.enable(this.wrapperElement);
     this.isInitialized = false;
@@ -1636,6 +1636,7 @@ export class LiveTemplateClient {
       this.repair.reconnect();
       this.resetSessionState();
       if (!this.useHTTP) this.pendingSends = queue;
+      this.events?.flush();
 
       // With a transport, a click does not wait for the new WebSocket: it goes over HTTP.
       const result = await this.webSocketManager.connect(() => {
@@ -1912,12 +1913,99 @@ export class LiveTemplateClient {
     if (!automatic) this.scriptMoves.claim(n);
   }
 
-  /** A save of a field that waits goes out before a click or a submit, and not after it. */
-  private sendWaitingChanges(message: any): void {
-    const { element, event } = originOf(message) ?? {};
-    if (!element) return;
-    if (event === "submit") this.changeAutoWirer.flush(element as HTMLFormElement, message.data);
-    else if (event === "click" || element.hasAttribute("lvt-key")) this.changeAutoWirer.flush();
+  private attachActions(root: Element): void {
+    if (this.events?.root === root) return; // it keeps the saves that wait, and what it knows
+    this.detachActions();
+    const end = new AbortController();
+    const events = attachEvents(root, {
+      send: (act) => this.sendAct(act),
+      signal: end.signal,
+      ready: () => this.transportChosen,
+      hasChange: () => this.hasChange,
+      isOther: (field) => this.user.hasOtherValue(field),
+    }, this.lockedForms);
+    this.events = { ...events, root, stop: end };
+  }
+
+  private detachActions(): void {
+    this.events?.stop.abort();
+    this.events = undefined;
+  }
+
+  /** `send` opened the entry of the form, and the events code locks it then. */
+  private readonly lockedForms: Forms = {
+    setActiveSubmission: (form, button, text, act) =>
+      this.formLifecycleManager.lock(this.submissionOf.get(act) ?? this.formLifecycleManager.open(form), form, button, text),
+    handleResponse: (meta, submission) => this.formLifecycleManager.handleResponse(meta, submission),
+    release: (submission) => this.formLifecycleManager.release(submission),
+  };
+
+  /**
+   * Sends one act of the user. True: a form or a button waits, and `events.end` follows. Never
+   * false, because that gives the act back to the browser.
+   */
+  private sendAct(act: Act): true | void {
+    const { id, action, data, element, field, submitter, event, dialog } = act;
+    // A new save of Change() can be repeated again, one time.
+    if (action === "change" && act.automatic && field && !this.isRepeating) this.repeated.delete(field);
+    const form = event === "submit" && element instanceof HTMLFormElement ? element : null;
+    const message: any = { action, data };
+    if (submitter?.name) message.submitter = submitter.name;
+    if (dialog) message.dialog = true;
+    const waits = !!form || (event === "click" && element instanceof HTMLButtonElement && element.hasAttribute("lvt-form:disable-with"));
+    const submission = waits ? this.formLifecycleManager.open(form) : undefined;
+    if (submission !== undefined) this.submissionOf.set(id, submission);
+    if (form) {
+      // Before the form is locked: a field in a locked fieldset does not travel with an upload.
+      const files = formWithFiles(form, submitter, action);
+      fileInputs(form).forEach((input) => {
+        const upload = input.getAttribute("lvt-upload");
+        if (upload) this.uploadHandler.triggerPendingUploads(upload, input);
+      });
+      if (files) {
+        this.sendHTTPMultipart(form, action, files, submission, dialog);
+        return true;
+      }
+    }
+    setOrigin(message, element, event, submitter);
+    const automatic = act.automatic || undefined; // a save that the user did not ask for
+    // The page can replace `send`. What it returns does not give the act back to the browser.
+    if (submission === undefined && !automatic) return void this.send(message);
+    this.passOn(message, { submission, automatic, element: form ?? undefined });
+    if (waits) return true;
+  }
+
+  /** The answer to a form, or the end of its action without one. */
+  private endForm(meta: ResponseMetadata, submission: number): void {
+    const act = this.takeAct(submission);
+    if (act !== undefined) this.events?.end(act, meta); // it locked the form, so it opens it
+    this.formLifecycleManager.handleResponse(meta, submission);
+  }
+
+  /** The form is open again, also without an answer. */
+  private submissionEnded(submission: number): void {
+    const act = this.takeAct(submission);
+    if (act !== undefined) this.events?.end(act, "lost");
+  }
+
+  private takeAct(submission: number): number | undefined {
+    for (const [act, other] of this.submissionOf) {
+      if (other !== submission) continue;
+      this.submissionOf.delete(act);
+      return act;
+    }
+    return undefined;
+  }
+
+  /** A change that the client makes in the page. An act that waits learns what it does. */
+  private showing(run: () => void): void {
+    if (!this.events || this.isShowing) return run();
+    this.isShowing = true;
+    try {
+      this.events.update(run);
+    } finally {
+      this.isShowing = false;
+    }
   }
 
   /** The message has a field, so the user can have a text in it. */
@@ -2054,7 +2142,7 @@ export class LiveTemplateClient {
     this.liveUrlOverride = newLiveUrl;
     this.webSocketManager.setLiveUrl(newLiveUrl);
     this.logger.debug("sendNavigate", { href, data });
-    this.changeAutoWirer.flush(); // the next page can have other values
+    this.events?.flush(); // the next page can have other values
     this.send({ action: "__navigate__", data });
     return true;
   }
@@ -2099,7 +2187,7 @@ export class LiveTemplateClient {
       if (other) { // the page stays if the address is a download
         const isDone = hasWorked || redirect?.worked === true;
         this.actions.end(n, isDone ? "accepted" : "lost");
-        if (isDone && sent.submission) this.formLifecycleManager.handleResponse({ success: true, errors: {}, action }, sent.submission);
+        if (isDone && sent.submission) this.endForm({ success: true, errors: {}, action }, sent.submission);
         else this.formLifecycleManager.release(sent.submission);
         this.performFullNavigation(other);
         return;
@@ -2152,6 +2240,7 @@ export class LiveTemplateClient {
     this.showAddress(address);
     if (this.useHTTP) return;
     const epoch = ++this.navigationEpoch;
+    this.events?.flush();
     this.disconnect();
     this.goToPage(name?.split(".")[0] ?? null);
     const id = this.wrapperElement?.getAttribute("data-lvt-id")?.replace(/[\\"]/g, "\\$&");
@@ -2234,7 +2323,7 @@ export class LiveTemplateClient {
     this.actions.end(n, "lost");
     if (!submission) return;
     const meta = failed(action);
-    this.formLifecycleManager.handleResponse(meta, submission);
+    this.endForm(meta, submission);
     this.dispatchUpdated(meta, { ok: true, y: [], z: [] });
   }
 
@@ -2443,6 +2532,8 @@ export class LiveTemplateClient {
     const doc = parser.parseFromString(html, "text/html");
     const oldId = this.wrapperElement.getAttribute("data-lvt-id");
 
+    this.events?.flush(); // the user can have typed during the fetch
+
     // Update document title from the fetched page. Only apply if the
     // new title is non-empty — blanking the title would be surprising
     // and unhelpful.
@@ -2503,7 +2594,6 @@ export class LiveTemplateClient {
       // Clean up stale event listeners keyed to the old wrapper ID.
       // Each component knows its own listener keys, so we delegate.
       this.linkInterceptor.teardownForWrapper(oldId);
-      this.eventDelegator.teardownForWrapper(oldId);
 
       // Supersede any previous in-flight connect() from an earlier navigation
       const myEpoch = ++this.navigationEpoch;
@@ -2522,7 +2612,7 @@ export class LiveTemplateClient {
       // the same key before adding the new one. Calling them twice in
       // quick succession results in a single active listener per event
       // type per wrapper ID.
-      this.eventDelegator.setupEventDelegation();
+      this.attachActions(this.wrapperElement);
       this.linkInterceptor.setup(this.wrapperElement);
 
       // Scroll to top for cross-handler navigation
@@ -2600,7 +2690,6 @@ export class LiveTemplateClient {
     // old listeners keyed to the previous wrapper ID, then use body
     // content fallback.
     this.linkInterceptor.teardownForWrapper(oldId);
-    this.eventDelegator.teardownForWrapper(oldId);
     this.disconnect();
     this.goToPage(null);
     const body = doc.querySelector("body");
@@ -2609,7 +2698,7 @@ export class LiveTemplateClient {
         ...Array.from(body.childNodes).map((n) => n.cloneNode(true))
       );
     }
-    this.eventDelegator.setupEventDelegation();
+    this.attachActions(this.wrapperElement);
     this.linkInterceptor.setup(this.wrapperElement);
   }
 
@@ -2618,38 +2707,6 @@ export class LiveTemplateClient {
     if (name === null) this.wrapperElement?.removeAttribute(PAGE_ATTRIBUTE);
     else this.wrapperElement?.setAttribute(PAGE_ATTRIBUTE, name);
     this.pageToken.newPage(name);
-  }
-
-  /**
-   * Guess the type of the value of a button or of a data-* attribute: number, boolean or string
-   * @param value - String value to parse
-   * @returns Parsed value with correct type
-   */
-  private parseValue(value: string): any {
-    // Trim once for consistent handling
-    const trimmed = value.trim();
-
-    // Try to parse as number
-    const num = parseFloat(trimmed);
-    if (!isNaN(num)) {
-      // Check range FIRST - large integers (like UnixNano timestamps) must stay as strings
-      // to preserve precision. JavaScript's Number can only safely represent integers
-      // up to 2^53-1 (MAX_SAFE_INTEGER = 9,007,199,254,740,991).
-      if (Number.isInteger(num) && Math.abs(num) > Number.MAX_SAFE_INTEGER) {
-        return trimmed;
-      }
-      // Only convert to number if string representation matches (no precision loss)
-      if (trimmed === num.toString()) {
-        return num;
-      }
-    }
-
-    // Try to parse as boolean
-    if (value === "true") return true;
-    if (value === "false") return false;
-
-    // Return as string
-    return value;
   }
 
   private dispatchUpdated(meta: ResponseMetadata | undefined, { y, z }: UpdateRules): void {
@@ -2703,7 +2760,10 @@ export class LiveTemplateClient {
    */
   updateDOM(element: Element, update: TreeNode, meta?: ResponseMetadata): UpdateRules {
     let rules: UpdateRules = { ok: true, y: [], z: [] };
-    this.turns.take(() => (rules = this.updateNow(element, update, meta)));
+    this.turns.take(() => {
+      this.user.forgetOtherValues(); // what this message brings is new
+      this.showing(() => (rules = this.updateNow(element, update, meta)));
+    });
     return rules;
   }
 
@@ -2759,7 +2819,7 @@ export class LiveTemplateClient {
     }
     if (changed) this.afterChange(element);
     if (meta) {
-      this.formLifecycleManager.handleResponse(meta);
+      this.endForm(meta, this.formLifecycleManager.waiting);
     }
     return rules;
   }
@@ -2929,10 +2989,6 @@ export class LiveTemplateClient {
     runRegisteredHandlers(roots, this.boundSend, domChanged);
 
     if (domChanged) {
-      // Event delegation stays OUTSIDE the registry by design: action routing
-      // (lvt-on:, lvt-mod:, lvt-key) must remain single-implementation, and a
-      // second delegator would fork the protocol. Handlers extend the event
-      // SET via `delegatedEvents`, never the routing.
       this.eventDelegator.setupDOMEventTriggerDelegation(changes);
     }
 
@@ -2941,9 +2997,16 @@ export class LiveTemplateClient {
     // after the module registry, holding the position their hardcoded calls had.
     runHandlers(this.instanceHandlers, roots, this.boundSend, domChanged);
 
-    // changeAutoWirer always runs: its eviction loop must process
-    // wirings on removed elements too, regardless of additions.
-    this.changeAutoWirer.wireElements(changes);
+    // Action routing stays OUTSIDE the registry by design: lvt-on:, lvt-mod: and lvt-key
+    // have one implementation. It finds the new event names and the new fields.
+    if (this.events) {
+      if (!changes) this.events.scan(element);
+      else {
+        changes.places().filter((el) => el.isConnected).forEach((el) => this.events!.scan(el));
+        changes.touched.forEach((el) => el.isConnected && this.events!.scan(el, true));
+      }
+    }
+    this.repeatSaves();
     if (isOwn) changes?.stop();
   }
 

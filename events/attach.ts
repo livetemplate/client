@@ -7,7 +7,7 @@ import { ChangeFields } from "./change";
 import { addAttributes, collect, fieldsIn, nameOf, ownValues, valueOf } from "./collect";
 import { prepareDrag, staysInside } from "./drag";
 import { eventNames, fieldOf, find, hasKeyup, isKey, type Named } from "./find";
-import { attr, has, isForBrowser, isPrivate, isSubmit, methodOf, msOf, sentForm, startsAt, submitName, warnPrivate } from "./forms";
+import { attr, has, isChoice, isForBrowser, isPrivate, isSubmit, methodOf, msOf, sentForm, startsAt, submitName, warnPrivate } from "./forms";
 import { Gesture, Gestures, isOfKeyboard, pressedButton } from "./gesture";
 import { isCombo, isTyping, keyFits } from "./keys";
 import { Line, type Held } from "./line";
@@ -19,13 +19,15 @@ export type { End, Forms } from "./mark";
 
 export interface Events {
   /** Finds the events that `lvt-on:` names, and the fields that save themselves with Change(), in an element, for example after an update. */
-  scan(el: Element): void;
+  scan(el: Element, isAlone?: boolean): void;
   /** Sends the saves that wait. Call it before the page goes away, and when the connection ends. */
   flush(): void;
   /** The client shows something of the server in `run`. */
   update(run: () => void): void;
   /** Drops the save of a field that shows the value of the server now. */
   forget(field: Element): void;
+  /** Change() saves the field one more time, for a save that got no answer. */
+  repeat(field: Element): void;
   /** The answer to an act for which `send` returned true. */
   end(id: number, result: End): void;
 }
@@ -39,6 +41,8 @@ const BUBBLES = [
   "dragstart", "dragover", "drop", "dragend", "dragenter", "dragleave",
 ];
 const WINDOW = "window:";
+/** These of the window listen from the start too. */
+const OF_WINDOW = ["keydown", "keyup", "scroll", "resize", "focus", "blur"];
 
 interface Shared {
   /** All roots of the page, each with the function that ends it. */
@@ -58,7 +62,7 @@ const sharedByPage = (page: Document & { [SHARED]?: Shared } = document): Shared
  * gives its own `forms`, because it opens a form also when the connection ends. A second call for
  * the same root takes the place of the first one.
  */
-export function attachEvents(root: Element, page: Page, forms: Forms = new FormLifecycleManager()): Events {
+export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly()): Events {
   const end = new AbortController();
   const { signal } = end;
   const shared = sharedByPage();
@@ -84,9 +88,15 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
     const wait = fields.pauseOf(e, field, !!near);
     if (wait === null) return;
     ["e8", "g7"].forEach((rule) => page.decided?.(rule, e, field));
-    const act = { action: "change", event: e.type, element: field, field, automatic: true };
-    const read = () => ({ [attr(field, "name")!]: valueOf(field, root) });
-    line.add({ act, type: "Change()", own: {}, read, fields: () => typed.of(field, field) }, wait);
+    line.add(saveOf(field, e.type), wait);
+  }
+
+  /** What Change() sends for a field. */
+  function saveOf(field: Element, at: string): Held {
+    const event = at === "input" ? "input" : "change"; // the client knows the value of these two
+    const act = { action: "change", event, element: field, field, automatic: true };
+    const read = () => ({ [attr(field, "name")!]: hasNoValue(field) ? undefined : valueOf(field, root) });
+    return { act, type: "Change()", own: {}, read, fields: () => typed.of(field, field) };
   }
 
   function onEvent(e: Event): void {
@@ -312,9 +322,10 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
     return true;
   }
 
-  function scan(el: Element): void {
-    fields.scan(el);
-    eventNames(el).forEach(listen);
+  /** `isAlone`: only the attributes of this element are new. */
+  function scan(el: Element, isAlone = false): void {
+    fields.scan(el, isAlone);
+    eventNames(el, isAlone).forEach(listen);
   }
 
   function listen(name: string): void {
@@ -343,6 +354,11 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
     flush: () => void line.flush(),
     update: (run) => line.update(run),
     forget: (field) => line.forget(field),
+    repeat(field) {
+      const save = saveOf(field, isChoice(field) ? "change" : "input");
+      line.replace(save); // it has the newer value of the field
+      go(save);
+    },
     end(id, result) {
       open.delete(id);
       if (marks.has(id)) line.update(() => marks.end(id, result), true);
@@ -374,8 +390,25 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   }, { signal, capture: true });
   for (const type of ["input", "change"]) document.addEventListener(type, onChange, { signal, capture: true });
   BUBBLES.forEach(listen);
+  OF_WINDOW.forEach((name) => listen(WINDOW + name));
   scan(root);
   return events;
+}
+
+/** A date or a number that is typed only in part has no value yet, and a different radio button has the choice. */
+function hasNoValue(field: Element): boolean {
+  const { type, checked, validity } = field as HTMLInputElement;
+  return !!validity?.badInput || (type === "radio" && !checked);
+}
+
+/** For a page without a client: the forms have no numbers of actions. */
+function lockOnly(): Forms {
+  const forms = new FormLifecycleManager();
+  return {
+    setActiveSubmission: (form, button, text) => forms.setActiveSubmission(form, button, text),
+    handleResponse: (meta, submission) => forms.handleResponse(meta, submission),
+    release: (submission) => forms.release(submission),
+  };
 }
 
 /** These come very often and open nothing, so the saves that wait keep their pause. */

@@ -1,8 +1,5 @@
-import {
-  EventDelegator,
-  EventDelegationContext,
-  keyFilterMatches,
-} from "../dom/event-delegation";
+import { Delegation as EventDelegator, type DelegationContext as EventDelegationContext } from "./helpers/delegation";
+import { isCombo, keyFits } from "../events/keys";
 import { createLogger } from "../utils/logger";
 
 describe("EventDelegator", () => {
@@ -23,16 +20,11 @@ describe("EventDelegator", () => {
     wrapper: Element,
     overrides: Partial<EventDelegationContext> = {}
   ) => {
-    const rateLimitedHandlers = new WeakMap<Element, Map<string, Function>>();
-
     const baseContext: EventDelegationContext = {
       getWrapperElement: () => wrapper,
-      getRateLimitedHandlers: () => rateLimitedHandlers,
-      parseValue: (value: string) => value,
       send: jest.fn(),
       sendHTTPMultipart: jest.fn(),
       setActiveSubmission: jest.fn(),
-      getWebSocketReadyState: () => 1,
       triggerPendingUploads: jest.fn(),
       hasTransport: () => true,
     };
@@ -123,13 +115,7 @@ describe("EventDelegator", () => {
     const form = document.getElementById("login-form") as HTMLFormElement;
     const submitButton = document.getElementById("submit") as HTMLButtonElement;
 
-    // Use a parseValue that would convert "12345" to number
-    const context = createContext(wrapper, {
-      parseValue: (value: string) => {
-        const num = Number(value);
-        return !isNaN(num) && value.trim() !== "" ? num : value;
-      },
-    });
+    const context = createContext(wrapper); // M5e decision 15: each text stays a text
     const delegator = new EventDelegator(
       context,
       createLogger({ scope: "EventDelegatorTest", level: "silent" })
@@ -357,7 +343,7 @@ describe("EventDelegator", () => {
     expect(sentData.ids).toEqual(["a"]);
   });
 
-  it("lvt-form:action attribute takes priority over button name", () => {
+  it("lvt-form:action has no effect any more (M5e decision 22)", () => {
     const wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "wrapper-form-action");
     wrapper.innerHTML = `
@@ -387,10 +373,9 @@ describe("EventDelegator", () => {
     form.dispatchEvent(submitEvent);
 
     expect(context.send).toHaveBeenCalledTimes(1);
-    // lvt-form:action="checkout" takes priority over button name="save"
     expect(context.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: "checkout",
+        action: "save",
         data: expect.objectContaining({ item: "widget" }),
       })
     );
@@ -400,7 +385,7 @@ describe("EventDelegator", () => {
     const wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "wrapper-action-data");
     wrapper.innerHTML = `
-      <form id="workflow-form" lvt-form:action="processStep">
+      <form id="workflow-form" name="processStep">
         <input type="hidden" name="action" value="approve" />
         <input type="text" name="reason" value="looks good" />
         <button type="submit" id="submit">Submit</button>
@@ -648,7 +633,7 @@ describe("EventDelegator", () => {
         context,
         createLogger({ scope: "EventDelegatorTest", level: "silent" })
       );
-      delegator.setupWindowEventDelegation();
+      delegator.setupEventDelegation();
       return { wrapper, context };
     };
 
@@ -1714,7 +1699,7 @@ describe("EventDelegator", () => {
 
     it("WS message omits submitter field when submitter has no name", () => {
       const { context } = setupForm(
-        `<form id="anon-form" lvt-form:action="post">
+        `<form id="anon-form" name="post">
           <input name="title" value="My Post" />
           <button type="submit" id="anon-btn">Post</button>
         </form>`,
@@ -1773,7 +1758,6 @@ describe("EventDelegator", () => {
         ["with formmethod=post", false, `<dialog><form method="dialog"><button name="cancel" formmethod="post">x</button></form></dialog>`],
         ["of an ordinary form in a dialog", false, `<dialog><form method="post"><button name="cancel" formnovalidate>x</button></form></dialog>`],
         ["of an ordinary form with form=", false, `<form id="f"></form><dialog><form method="dialog"><button name="cancel" form="f">x</button></form></dialog>`],
-        ["of a form with lvt-form:action", true, `<form method="dialog" lvt-form:action="cancel"><button name="other">x</button></form>`],
       ])("%s: %s", (_, dialog, page) => {
         const { wrapper, context } = setupForm(page, "wrapper-dialog-button");
         const button = [...wrapper.querySelectorAll("button")].pop()!;
@@ -1845,6 +1829,8 @@ describe("EventDelegator", () => {
     });
   });
 });
+
+const keyFilterMatches = (e: KeyboardEvent, filter: string) => ({ matched: keyFits(e, filter), combo: isCombo(filter) });
 
 describe("keyFilterMatches (lvt-key)", () => {
   const ev = (key: string, mods: Partial<KeyboardEventInit> = {}) =>

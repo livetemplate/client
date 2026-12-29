@@ -1,12 +1,12 @@
 /**
  * Registration paths that do not go through a render: the pre-load queue, the
- * connect pass, and `delegatedEvents`.
+ * connect pass, and the events of a custom element.
  *
  * Each exists because of a load-order fact, not a preference. An inline
  * `<script>` ignores `defer`, so it runs before the client and must queue; a
  * queued handler registers before any client exists, and a page load hydrates
  * without a changing render, so it must run at connect; and a custom element's
- * event reaches no server action unless the delegator listens for its type.
+ * event reaches no server action unless the client listens for its name.
  */
 
 import {
@@ -20,7 +20,7 @@ import {
   type RegistryRoot,
   type SendFn,
 } from "../attribute-registry";
-import { EventDelegator, delegatedEventTypes, type EventDelegationContext } from "../dom/event-delegation";
+import { Delegation as EventDelegator, type DelegationContext as EventDelegationContext } from "./helpers/delegation";
 import { createLogger } from "../utils/logger";
 
 const noopSend: SendFn = () => {};
@@ -161,16 +161,14 @@ describe("connect pass", () => {
 
 });
 
-describe("delegatedEvents", () => {
+// M5e decision 3: the client listens to each event name that it finds in lvt-on:.
+describe("an event name of lvt-on:", () => {
   function delegatorFor(wrapper: Element, send: jest.Mock): EventDelegator {
     const context: EventDelegationContext = {
       getWrapperElement: () => wrapper,
-      getRateLimitedHandlers: () => new WeakMap(),
-      parseValue: (value: string) => value,
       send,
       sendHTTPMultipart: jest.fn(),
       setActiveSubmission: jest.fn(),
-      getWebSocketReadyState: () => 1,
       triggerPendingUploads: jest.fn(),
       hasTransport: () => true,
     };
@@ -181,63 +179,14 @@ describe("delegatedEvents", () => {
   const fire = () =>
     document.getElementById("w")!.dispatchEvent(new CustomEvent("my-widget-change", { bubbles: true }));
 
-  it("leaves a custom event unrouted until a handler declares it", () => {
+  it("routes a custom event without a declaration, and not after teardown", () => {
     const send = jest.fn();
-    delegatorFor(makeWrapper(widget), send).setupEventDelegation();
-    fire();
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it("routes lvt-on:<custom-event> once a handler declares delegatedEvents", () => {
-    registerAttribute({
-      attribute: "lvt-x:widget",
-      delegatedEvents: ["my-widget-change"],
-      onElementAdded: () => {},
-    });
-    const send = jest.fn();
-    delegatorFor(makeWrapper(widget), send).setupEventDelegation();
-    fire();
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ action: "Save" }));
-  });
-
-  it("tells live clients when a late registration widens the set", () => {
-    const changed = jest.fn();
-    attach(makeWrapper(""), { delegatedEventsChanged: changed });
-    registerAttribute({ name: "w", selectors: ["*"], delegatedEvents: ["my-event"], setup: () => {} });
-    expect(changed).toHaveBeenCalledTimes(1);
-    registerAttribute({ name: "plain", selectors: ["[p]"], setup: () => {} });
-    expect(changed).toHaveBeenCalledTimes(1);
-  });
-
-  it("removes declared types on teardown, not only the built-ins", () => {
-    registerAttribute({ name: "w", selectors: ["*"], delegatedEvents: ["my-widget-change"], setup: () => {} });
-    const send = jest.fn();
-    const wrapper = makeWrapper(widget);
-    const delegator = delegatorFor(wrapper, send);
+    const delegator = delegatorFor(makeWrapper(widget), send);
     delegator.setupEventDelegation();
     fire();
-    expect(send).toHaveBeenCalledTimes(1);
-    delegator.teardownForWrapper(wrapper.getAttribute("data-lvt-id"));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ action: "Save" }));
+    delegator.teardownForWrapper(null);
     fire();
     expect(send).toHaveBeenCalledTimes(1);
-  });
-
-  it("warns about and ignores a type lvt-on: can never name", () => {
-    registerAttribute({
-      name: "w",
-      selectors: ["*"],
-      delegatedEvents: ["myEvent", "", 7 as unknown as string, "ok-event"],
-      setup: () => {},
-    });
-    expect(warn.mock.calls.map((a) => a.join(" ")).join("\n")).toMatch(/lowercase/);
-    expect(delegatedEventTypes()).toContain("ok-event");
-    expect(delegatedEventTypes()).not.toContain("myEvent");
-    expect(delegatedEventTypes()).not.toContain("");
-    expect(delegatedEventTypes()).not.toContain(7);
-  });
-
-  it("dedupes a declared type that is already built in", () => {
-    registerAttribute({ name: "w", selectors: ["*"], delegatedEvents: ["click"], setup: () => {} });
-    expect(delegatedEventTypes().filter((t) => t === "click")).toHaveLength(1);
   });
 });

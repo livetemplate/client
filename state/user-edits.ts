@@ -347,6 +347,17 @@ export function update(field: Field, u: Update): Decision {
   return f.open.length || !canGo ? keep(f, "save") : writeUnlessItWaits();
 }
 
+/**
+ * Did the update bring a value that this page did not send, for example of a different person or a
+ * different record? It must run before `update`. The answer to a save of this field is not other:
+ * the server can clean the text up. For the event code (events/act.ts :: isOther).
+ */
+export function isOther({ server, open, lost, edit }: Field, { from, value }: Update): boolean {
+  if (value === undefined || sameValue(value, server)) return false;
+  const saves = [...open, ...lost, edit?.accepted, edit?.read, edit?.refused];
+  return !saves.some((s) => s && (sameValue(s.value, value) || (typeof from === "object" && s.n === from.n)));
+}
+
 /** Notes if the page went on from `base`, as the released client did with the attribute. */
 function passBase(f: Field, { value }: Update, isThere: boolean): Field {
   if (!f.edit || value === undefined || isThere) return f;
