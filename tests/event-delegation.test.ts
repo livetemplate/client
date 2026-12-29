@@ -585,6 +585,22 @@ describe("EventDelegator", () => {
       expect((wrapper as any)[observerKey]).toBeDefined();
     });
 
+    it("finds a new element among thousands of new ones", async () => {
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("data-lvt-id", "wrapper-autofocus-many");
+      document.body.appendChild(wrapper);
+      const delegator = new EventDelegator(createContext(wrapper), createLogger({ scope: "EventDelegatorTest", level: "silent" }));
+      delegator.setupAutofocusDelegation();
+      for (let i = 0; i < 300; i++) wrapper.appendChild(document.createElement("p"));
+      await new Promise((done) => setTimeout(done, 2));
+
+      for (let i = 0; i < 300; i++) wrapper.appendChild(document.createElement("p"));
+      const input = wrapper.appendChild(document.createElement("input"));
+      input.setAttribute("lvt-autofocus", "");
+      await new Promise((done) => setTimeout(done, 2));
+      expect(input.getAttribute("data-lvt-autofocused")).toBe("true");
+    });
+
     it("does not mark hidden elements for autofocus", () => {
       const wrapper = document.createElement("div");
       wrapper.setAttribute("data-lvt-id", "wrapper-autofocus-hidden");

@@ -206,6 +206,9 @@ export function delegatedEventTypes(): string[] {
   return Array.from(new Set<string>([...DELEGATED_EVENT_TYPES, ...registeredDelegatedEvents()]));
 }
 
+/** With more records than this, one search of the page is cheaper than a look at each. */
+const MANY_RECORDS = 100;
+
 export class EventDelegator {
   constructor(
     private readonly context: EventDelegationContext,
@@ -1138,6 +1141,8 @@ export class EventDelegator {
 
     // Set up MutationObserver to watch for new autofocus elements or visibility changes
     const observer = new MutationObserver((mutations) => {
+      // A sort makes thousands of records. Without such an element there is nothing to do for them.
+      if (mutations.length > MANY_RECORDS && !this.context.getWrapperElement()?.querySelector("[lvt-autofocus]")) return;
       let shouldProcess = false;
 
       mutations.forEach((mutation) => {

@@ -91,15 +91,24 @@ export class ScriptMoves {
   note(records: MutationRecord[]): void {
     const { at, rows } = this.press;
     if (this.paused || at.size === 0) return;
-    for (const { type, target, addedNodes, removedNodes } of records) {
-      if (type !== "childList") continue;
-      removedNodes.forEach((n) => {
-        if (at.has(n) && !rows.has(n)) rows.set(n, { from: target });
-      });
-      addedNodes.forEach((n) => {
-        const row = rows.get(n);
+    for (const record of records) {
+      if (record.type !== "childList") continue;
+      const { target } = record;
+      // The parent of an element of the press is one of them too, so a row first leaves such a
+      // list. The lists of nodes are slow to read, and a sort makes thousands of records.
+      if (at.has(target)) {
+        const removed = record.removedNodes;
+        for (let i = 0; i < removed.length; i++) {
+          const n = removed[i];
+          if (at.has(n) && !rows.has(n)) rows.set(n, { from: target });
+        }
+      }
+      if (rows.size === 0) continue;
+      const added = record.addedNodes;
+      for (let i = 0; i < added.length; i++) {
+        const row = rows.get(added[i]);
         if (row) row.to = target;
-      });
+      }
     }
   }
 
