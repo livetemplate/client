@@ -2270,6 +2270,16 @@ describe("the values", () => {
 });
 
 describe("listeners", () => {
+  it("finds each name on one page, also next to a name that no event can have", () => {
+    page(`<p id="p" lvt-on:click="c" lvt-on:mouseenter="m" lvt-on:my-event="e"><b lvt-on:a"b="q" lvt-on:paste="p" lvt-on:mouseenter="n">x</b></p>`);
+    for (const name of ["mouseenter", "my-event", "paste"]) fire($("b"), new Event(name, { bubbles: name !== "mouseenter" }));
+    expect(actions()).toEqual(["n", "e", "p"]);
+    $("#p").setAttribute("lvt-on:my-other", "o");
+    events.scan($("#p"), true);
+    fire($("#p"), new Event("my-other"));
+    expect(actions()).toEqual(["n", "e", "p", "o"]);
+  });
+
   it.each(["dblclick", "paste", "pointerdown", "focusin", "my-event"])("lvt-on:%s", (name) => {
     page(`<p lvt-on:${name}="go" data-id="1"><b>x</b></p>`);
     fire($("b"), new Event(name, { bubbles: true }));

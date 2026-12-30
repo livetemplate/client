@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A script can set an `lvt-` attribute on an element with `lvt-ignore` that is in the page already. The client finds it at the next update. Before, it found such an attribute only at the first update.
 - **A client that ends leaves nothing in the page.** After `disconnect()`, a click on a link or Back still ran its code.
 - **`lvt-el:toggleClass:on:success` runs one time.** After a link to another page of the app, or with two apps on one page, it ran two times and so changed nothing. This applies to each `lvt-el:` with a state of an action.
 - **In an `lvt-focus-trap` inside another one, Tab stays in the inner one.** It left the inner one, because the outer one won.

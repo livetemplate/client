@@ -24,11 +24,11 @@ export class ChangeFields {
   constructor(private readonly root: Element) {}
 
   scan(el: Element, isAlone = false): void {
-    const all = [el, ...(isAlone ? [] : queryAll(el, "[name]"))];
+    const all = [el, ...(isAlone ? [] : queryAll(el, "[name]:not(button)"))];
     all.forEach((field) => this.note(field));
     for (const field of all) {
-      if (!canSave(field) || NO_TEXT.includes((field as HTMLInputElement).type)) continue;
-      if (!this.known.has(field) && !(field as HTMLInputElement).value && !(this.lastOf(field) && this.like(field).some((other) => this.passwords.has(other)))) this.empty.set(field, ++this.count);
+      if (this.known.has(field) || !canSave(field) || NO_TEXT.includes((field as HTMLInputElement).type)) continue;
+      if (!(field as HTMLInputElement).value && !(this.lastOf(field) && this.like(field).some((other) => this.passwords.has(other)))) this.empty.set(field, ++this.count);
       this.known.add(field);
     }
   }

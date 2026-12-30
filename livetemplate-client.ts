@@ -247,6 +247,8 @@ export class LiveTemplateClient {
   private lookAt: Changes | undefined;
   /** The handlers start again, so the next look for lvt-* attributes reads the full page. */
   private looksAtAll = false;
+  /** The same for `events`. They read the full page in `connect`, so they need only what is new since then. */
+  private eventsLookAt: Changes | undefined;
   /** What the user typed in an editor of the page, until the user leaves it. */
   private readonly edited = new Set<Node>();
   /** What scripts moved for the actions that wait, so that it goes back if one is refused. */
@@ -1926,7 +1928,7 @@ export class LiveTemplateClient {
   }
 
   private attachActions(root: Element): void {
-    if (this.events?.root === root) return; // it keeps the saves that wait, and what it knows
+    if (this.events?.root === root) return this.events.scan(root); // it keeps the saves that wait, and what it knows
     this.detachActions();
     const end = new AbortController();
     const events = attachEvents(root, {
@@ -2929,6 +2931,7 @@ export class LiveTemplateClient {
     this.nodeKeys.update(rowIdsOf(tree, lists));
     this.user.focus.remember(element);
     if (this.logger.isDebugEnabled()) warnDuplicateKeys(element, this.logger, this.nodeKeys);
+    this.eventsLookAt = changes;
     this.lookAt = this.looksAtAll ? undefined : changes;
     const emptyMovedFiles = rememberRows(element, this.nodeKeys, this.keepsFiles, (input) => this.uploadHandler.inputEmptied(input));
     decide(rules, shown ? "z7" : "z3");
@@ -2938,7 +2941,7 @@ export class LiveTemplateClient {
       // Patch throws NeedsAllRows before the first change.
       if (!(err instanceof NeedsAllRows)) {
         this.logger.error("A change of the page failed; comparing the full page:", err);
-        this.lookAt = undefined; // it can stop before it notes an element
+        this.lookAt = this.eventsLookAt = undefined; // it can stop before it notes an element
       }
       decideAgain(rules, String(err));
       const full = render(tree);
@@ -3013,11 +3016,14 @@ export class LiveTemplateClient {
     // Action routing stays OUTSIDE the registry by design: lvt-on:, lvt-mod: and lvt-key
     // have one implementation. It finds the new event names and the new fields.
     if (this.events) {
-      if (!changes) this.events.scan(element);
-      else {
-        changes.places().filter((el) => el.isConnected).forEach((el) => this.events!.scan(el));
-        changes.touched.forEach((el) => el.isConnected && this.events!.scan(el, true));
+      // If the handlers read the full page, `this.changes` has what they added.
+      const looks = changes ? [changes] : this.eventsLookAt ? [this.eventsLookAt, this.changes!] : [];
+      if (!looks.length) this.events.scan(element);
+      for (const look of looks) {
+        look.places().filter((el) => el.isConnected).forEach((el) => this.events!.scan(el));
+        look.touched.forEach((el) => el.isConnected && this.events!.scan(el, true));
       }
+      this.eventsLookAt = undefined;
     }
     this.repeatSaves();
     if (isOwn) changes?.stop();
@@ -3027,7 +3033,7 @@ export class LiveTemplateClient {
   private forgetChanges(): void {
     this.changes?.stop();
     this.lookAt?.stop();
-    this.changes = this.lookAt = undefined;
+    this.changes = this.lookAt = this.eventsLookAt = undefined;
   }
 
   /**
