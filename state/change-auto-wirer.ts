@@ -149,6 +149,11 @@ export class ChangeAutoWirer {
     this.waiting.delete(el as HTMLElement);
   }
 
+  /** The session is over, so no save of before goes out. */
+  forgetAll(): void {
+    for (const el of this.waiting.keys()) this.forget(el);
+  }
+
   teardown(): void {
     for (const cleanup of this.elementCleanups.values()) {
       cleanup();

@@ -75,7 +75,7 @@ describe("a data-lvt-redact value is never sent", () => {
   beforeEach(() => {
     jest.useFakeTimers();
     document.body.replaceChildren();
-    localStorage.clear();
+    sessionStorage.clear();
     installMockWebSocket();
     installFetchStub();
     history.replaceState(null, "", "/test");
@@ -116,7 +116,7 @@ describe("a data-lvt-redact value is never sent", () => {
     expect(pendingDetails).toHaveLength(1);
     expect(JSON.parse(pendingDetails[0]).data.ssn).toEqual(SENTINEL);
     expectNoSecret();
-    expect(localStorage.getItem("lvt-redact:redact-every-send:ssn")).toBe(SECRET);
+    expect(sessionStorage.getItem("lvt-redact:redact-every-send:ssn")).toBe(SECRET);
   });
 
   it("form submit over HTTP", async () => {

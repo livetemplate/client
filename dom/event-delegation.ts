@@ -210,10 +210,19 @@ export function delegatedEventTypes(): string[] {
 const MANY_RECORDS = 100;
 
 export class EventDelegator {
+  /** The timers of `lvt-mod:debounce`. Each has the text of its event. */
+  private readonly waiting = new Set<number>();
+
   constructor(
     private readonly context: EventDelegationContext,
     private readonly logger: Logger
   ) {}
+
+  /** The session is over, so no event of before goes out. */
+  forgetAll(): void {
+    this.waiting.forEach((timer) => clearTimeout(timer));
+    this.waiting.clear();
+  }
 
   /**
    * Remove all document-level event listeners registered by
@@ -673,7 +682,7 @@ export class EventDelegator {
                   rateLimitedHandler = throttle(callLatest, limit);
                 } else if (debounceValue) {
                   const wait = parseInt(debounceValue, 10);
-                  rateLimitedHandler = debounce(callLatest, wait);
+                  rateLimitedHandler = debounce(callLatest, wait, this.waiting);
                 }
                 if (rateLimitedHandler) {
                   handlerCache.set(cacheKey, rateLimitedHandler);
@@ -792,7 +801,7 @@ export class EventDelegator {
                 rateLimitedHandler = throttle(handleAction, limit);
               } else if (debounceValue) {
                 const wait = parseInt(debounceValue, 10);
-                rateLimitedHandler = debounce(handleAction, wait);
+                rateLimitedHandler = debounce(handleAction, wait, this.waiting);
               }
               if (rateLimitedHandler) {
                 handlerCache.set(cacheKey, rateLimitedHandler);

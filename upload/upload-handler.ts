@@ -683,6 +683,13 @@ export class UploadHandler {
       .forEach(apply);
   }
 
+  /** The session is over, so no file of before goes out. */
+  forgetAll(): void {
+    this.entries.forEach((entry) => entry.abortController?.abort());
+    this.entries.clear();
+    this.revokePreviews();
+  }
+
   /** Revoke all preview object URLs. Called on teardown to avoid leaks. */
   revokePreviews(): void {
     // Abort in-flight offline handshakes and proxied upload fetches first, so a

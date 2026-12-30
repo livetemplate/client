@@ -9,7 +9,7 @@ import {
 } from "../dom/redact";
 
 // Minimal in-memory Storage stand-in so tests don't depend on jsdom's
-// localStorage and can assert exactly what was written.
+// sessionStorage and can assert exactly what was written.
 class FakeStorage implements Storage {
   private map = new Map<string, string>();
   get length() {
@@ -124,12 +124,12 @@ describe("redactActionData", () => {
     expect(data.passport).toEqual({ redacted: true, field: "passport" });
   });
 
-  it("redacts even when localStorage is entirely unavailable (fail-closed)", () => {
-    // Simulate a browser where localStorage is absent (disabled storage /
+  it("redacts even when sessionStorage is entirely unavailable (fail-closed)", () => {
+    // Simulate a browser where sessionStorage is absent (disabled storage /
     // sandboxed iframe): getStorage() sees no global and returns null. The raw
     // value must still be dropped from the payload rather than leaked.
-    const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    Object.defineProperty(globalThis, "localStorage", {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", {
       configurable: true,
       value: undefined,
     });
@@ -144,7 +144,7 @@ describe("redactActionData", () => {
 
       expect(data.passport).toEqual({ redacted: true, field: "passport" });
     } finally {
-      if (desc) Object.defineProperty(globalThis, "localStorage", desc);
+      if (desc) Object.defineProperty(globalThis, "sessionStorage", desc);
     }
   });
 
