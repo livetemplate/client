@@ -15,8 +15,8 @@ export function trapForms(root: ParentNode): void {
         configurable: true,
         get: () => {
           const error = new Error(`form.${name}`);
-          // The selectors and the XPath of jsdom are scripts too. Those of a browser are not.
-          if (/nwsapi|xpath/.test(error.stack!)) return real;
+          // The selectors of jsdom are scripts too. Those of a browser are not.
+          if (/nwsapi/.test(error.stack!)) return real;
           throw error;
         },
       });

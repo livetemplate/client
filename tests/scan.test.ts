@@ -74,36 +74,32 @@ function handler(attribute = "lvt-x:copy") {
   return { added: () => take(added), seen: () => take(seen) };
 }
 
+/** The HTML that the client read, to find names of attributes in it. The client keeps the first getter that it sees. */
+const htmlRead: string[] = [];
+const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML")!;
+Object.defineProperty(Element.prototype, "outerHTML", {
+  ...outerHTML,
+  get() {
+    const html = outerHTML.get!.call(this);
+    htmlRead.push(html);
+    return html;
+  },
+});
+
 it("reads only the changed row, and not the other 999", async () => {
-  const { client, update } = await connected();
+  const { update } = await connected();
   const badge = (html: string) => ({ s: [html] });
   const item = [`<li data-key="`, `"><form ${HOVER}><b lvt-on:click="x">`, "</b></form>", "</li>"];
   const rows = Array.from({ length: 1000 }, (_, i) => ({ 0: `r${i}`, 1: "a", 2: "" }));
   update(list(item, ...rows));
 
-  const read = new Set<Element>();
-  const attributes = Object.getOwnPropertyDescriptor(Element.prototype, "attributes")!;
-  const afterChange = client.afterChange.bind(client);
-  client.afterChange = (element: Element) => {
-    Object.defineProperty(Element.prototype, "attributes", {
-      ...attributes,
-      get() {
-        read.add(this);
-        return attributes.get!.call(this);
-      },
-    });
-    try {
-      afterChange(element);
-    } finally {
-      Object.defineProperty(Element.prototype, "attributes", attributes);
-    }
-  };
+  htmlRead.length = 0;
   update({ 0: [["u", "r500", { 2: badge("<em><u>new</u></em>") }]] });
-  expect(Array.from(read, (el) => el.tagName).sort()).toEqual(["EM", "U"]);
+  expect(htmlRead).toEqual(["<em><u>new</u></em>"]);
 
-  read.clear();
+  htmlRead.length = 0;
   update({ 0: [["u", "r500", { 1: "b" }]] });
-  expect(read.size).toBe(0);
+  expect(htmlRead).toEqual([]);
 });
 
 it("wires a row that the page made first, in the update that confirms it", async () => {
@@ -384,10 +380,10 @@ it("looks one time in a list, and not one time in each of its 1,000 new rows", a
   update(list(ROW, { 0: "a", 1: "a" }));
   added();
   const queries = jest.spyOn(Element.prototype, "querySelectorAll");
-  const xpath = jest.spyOn(XPathExpression.prototype, "evaluate");
+  htmlRead.length = 0;
   const matches = jest.spyOn(Element.prototype, "matches");
   update({ 0: [["a", Array.from({ length: 1000 }, (_, i) => ({ 0: `r${i}`, 1: "b" }))]] });
-  const calls = [queries, xpath, matches].map((spy) => spy.mock.calls.length);
+  const calls = [queries, matches].map((spy) => spy.mock.calls.length).concat(htmlRead.length);
   jest.restoreAllMocks();
   expect(Math.max(...calls)).toBeLessThan(30);
   expect(added().split(" ").length).toBe(1000);

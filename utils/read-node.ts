@@ -56,6 +56,7 @@ export const attributesOf = reader<NamedNodeMap, Element>(element, "attributes")
 export const namespaceOf = reader<string | null, Element>(element, "namespaceURI");
 export const shadowOf = reader<ShadowRoot | null, Element>(element, "shadowRoot");
 export const htmlOf = reader<string, Element>(element, "innerHTML");
+export const outerHTMLOf = reader<string, Element>(element, "outerHTML");
 export const getAttribute = method<[string], string | null, Element>(element, "getAttribute");
 export const hasAttribute = method<[string], boolean, Element>(element, "hasAttribute");
 const hasAttributes = method<[], boolean, Element>(element, "hasAttributes");
