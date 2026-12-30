@@ -20,7 +20,7 @@ it.each([
 ])("knows %s", (_, html, want) => expect(at(html)).toBe(want));
 
 it("finds them in the document, and in a form with fields named as the properties", () => {
-  document.body.innerHTML = '<form id="f" lvt-el:reset:on:success><input name="outerHTML"><input name="matches"><input name="querySelectorAll"></form>';
+  document.body.innerHTML = '<form id="f" lvt-el:reset:on:success><input name="getAttributeNames"><input name="matches"><input name="querySelectorAll"></form>';
   const form = document.querySelector("form")!;
   expect(lvtElElements(document)).toEqual([form]);
   expect(lvtElElements(form)).toEqual([form]);

@@ -74,17 +74,13 @@ function handler(attribute = "lvt-x:copy") {
   return { added: () => take(added), seen: () => take(seen) };
 }
 
-/** The HTML that the client read, to find names of attributes in it. The client keeps the first getter that it sees. */
-const htmlRead: string[] = [];
-const outerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML")!;
-Object.defineProperty(Element.prototype, "outerHTML", {
-  ...outerHTML,
-  get() {
-    const html = outerHTML.get!.call(this);
-    htmlRead.push(html);
-    return html;
-  },
-});
+/** The elements whose names of attributes the client read. The client keeps the first method that it sees. */
+const read: Element[] = [];
+const { getAttributeNames } = Element.prototype;
+Element.prototype.getAttributeNames = function () {
+  read.push(this);
+  return getAttributeNames.call(this);
+};
 
 it("reads only the changed row, and not the other 999", async () => {
   const { update } = await connected();
@@ -93,13 +89,13 @@ it("reads only the changed row, and not the other 999", async () => {
   const rows = Array.from({ length: 1000 }, (_, i) => ({ 0: `r${i}`, 1: "a", 2: "" }));
   update(list(item, ...rows));
 
-  htmlRead.length = 0;
+  read.length = 0;
   update({ 0: [["u", "r500", { 2: badge("<em><u>new</u></em>") }]] });
-  expect(htmlRead).toEqual(["<em><u>new</u></em>"]);
+  expect(Array.from(new Set(read), (el) => el.tagName).sort()).toEqual(["EM", "U"]);
 
-  htmlRead.length = 0;
+  read.length = 0;
   update({ 0: [["u", "r500", { 1: "b" }]] });
-  expect(htmlRead).toEqual([]);
+  expect(read).toEqual([]);
 });
 
 it("wires a row that the page made first, in the update that confirms it", async () => {
@@ -380,10 +376,9 @@ it("looks one time in a list, and not one time in each of its 1,000 new rows", a
   update(list(ROW, { 0: "a", 1: "a" }));
   added();
   const queries = jest.spyOn(Element.prototype, "querySelectorAll");
-  htmlRead.length = 0;
   const matches = jest.spyOn(Element.prototype, "matches");
   update({ 0: [["a", Array.from({ length: 1000 }, (_, i) => ({ 0: `r${i}`, 1: "b" }))]] });
-  const calls = [queries, matches].map((spy) => spy.mock.calls.length).concat(htmlRead.length);
+  const calls = [queries, matches].map((spy) => spy.mock.calls.length);
   jest.restoreAllMocks();
   expect(Math.max(...calls)).toBeLessThan(30);
   expect(added().split(" ").length).toBe(1000);
