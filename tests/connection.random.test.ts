@@ -70,6 +70,7 @@ class World {
   isLoading: boolean;
   readonly isEmbed: boolean;
   readonly urls: string[];
+  readonly pingEvery: number;
   /** The app ends the connection and starts it again in this hook, one time. */
   trap: string | undefined;
   sprung = false;
@@ -91,7 +92,7 @@ class World {
     this.isEmbed = r.chance(0.3);
     this.urls = ["ws://app/?lvt-page=a.b", "ws://app/"].slice(0, r.pick([0, 1, 1, 2]));
     const storage = new Map<string, string>();
-    const pingEvery = r.pick([0, 20_000]);
+    this.pingEvery = r.pick([0, 20_000]);
     this.connection = new Connection({
       clock: this.clock,
       socketURLs: () => this.urls,
@@ -115,7 +116,7 @@ class World {
           removeItem: (key: string) => storage.delete(key),
         }) as unknown as Storage,
       isHidden: () => this.isHidden,
-      pingEvery: () => pingEvery,
+      pingEvery: () => this.pingEvery,
       opened: () => {
         this.spring("opened");
         for (const n of this.queue.splice(0)) this.act(n);
@@ -251,6 +252,7 @@ class World {
     if (sockets + pages > 1) throw new Error(`${sockets} sockets and ${pages} requests for the page are open`);
     if (state === "off" && (sockets || pages || clock.open)) throw new Error(`off, but ${sockets} sockets, ${pages} requests, ${clock.open} timers`);
     if (state === "live" && !this.isOpen) throw new Error("live without a WebSocket");
+    if (state === "live" && this.pingEvery && !clock.open) throw new Error("live, and no timer starts the next ping");
     const isIdle = !this.isHidden && !sockets && !this.post;
     if (isIdle && !clock.open && (state === "waiting" || (state === "http" && (this.urls.length || this.isLoading)))) {
       throw new Error(`${state}, and no timer starts the next try`);

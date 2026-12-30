@@ -552,13 +552,13 @@ export async function askForPage([url, ...others]: string[], signal: AbortSignal
 /**
  * What the server says about the page that the client asked for. fails: for a page with
  * "Loading", the number of requests before that brought no data. An error that stays must
- * show, so the browser then loads the page. 502 to 504 get two more tries, about half a
- * minute in all, because a proxy or a server that starts again answers so.
+ * show, so the browser then loads the page. 502 to 504 get three more tries, for half a
+ * minute or more, because a proxy or a server that starts again answers so.
  */
 export function readPageAnswer(response: Response, asked: string, fails?: number): PageAnswer {
   const { status, headers, redirected, url } = response;
   if (fails !== undefined && !response.ok) {
-    const stays = status < 500 || fails >= (status >= 502 && status <= 504 ? 5 : 3);
+    const stays = status < 500 || fails >= (status >= 502 && status <= 504 ? 6 : 3);
     return stays ? "refused" : "later";
   }
   if (status >= 500) return "none";

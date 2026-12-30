@@ -1161,6 +1161,24 @@ describe("a hidden tab", () => {
     expect(connection.state).toBe("waiting");
   });
 
+  it("pings each 20 seconds again after the return of the user", async () => {
+    const { page, clock, connection, into } = setup();
+    page.pingEvery = 20_000;
+    await into("live");
+    page.isHidden = true;
+    connection.hide();
+    await clock.pass(60_000);
+    page.isHidden = false;
+    connection.wake("the user is back");
+    page.socket.brings('{"pong":true}');
+    const { pings } = page.socket;
+    for (let i = 1; i <= 3; i++) {
+      await clock.pass(20_000);
+      expect(page.socket.pings).toBe(pings + i);
+      page.socket.brings('{"pong":true}');
+    }
+  });
+
   it("ends the limit of a ping that waits", async () => {
     const { page, clock, connection, into } = setup();
     await into("live");
@@ -1317,13 +1335,13 @@ describe("the answer to the request for the page", () => {
     }
   });
 
-  it("for a page with Loading, an error shows if it stays: a 4xx at once, 500 after the third try, 502 to 504 after the fifth", () => {
-    const answers = (status: number) => [0, 1, 2, 3, 4, 5].map((fails) => read(status, { fails }));
+  it("for a page with Loading, an error shows if it stays: a 4xx at once, 500 after 3 more tries, 502 to 504 after 6", () => {
+    const answers = (status: number) => [0, 1, 2, 3, 4, 5, 6].map((fails) => read(status, { fails }));
     const [later, refused] = ["later", "refused"];
-    expect(answers(404)).toEqual(Array(6).fill(refused));
-    expect(answers(500)).toEqual([later, later, later, refused, refused, refused]);
-    for (const status of [502, 503, 504]) expect(answers(status)).toEqual([later, later, later, later, later, refused]);
-    expect(answers(200)).toEqual(Array(6).fill("page"));
+    expect(answers(404)).toEqual(Array(7).fill(refused));
+    expect(answers(500)).toEqual([later, later, later, refused, refused, refused, refused]);
+    for (const status of [502, 503, 504]) expect(answers(status)).toEqual([later, later, later, later, later, later, refused]);
+    expect(answers(200)).toEqual(Array(7).fill("page"));
   });
 
   it("the second address goes if the first one gets a 4xx, and not after a different error", async () => {
