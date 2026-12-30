@@ -95,10 +95,9 @@ export interface LiveTemplateClientOptions {
   debug?: boolean;
   logger?: Logger;
   /**
-   * Whether the client may change document.title and the attributes of <html> and
-   * <body>: from an update, and after a link navigation. Default true. Set it
-   * to false for a client that renders an app embedded in a page it does not own,
-   * so the host page keeps its own.
+   * The app shows inside a page that is not its own. The client then changes nothing outside its
+   * element: not the title, <html> and <body>, and not the address. It does nothing at Back and
+   * at the part of the address behind #. The browser opens a link to a different page.
    */
-  updateDocumentTitle?: boolean;
+  embedded?: boolean;
 }

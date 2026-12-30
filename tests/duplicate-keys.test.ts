@@ -1,3 +1,4 @@
+import * as read from "../utils/read-node";
 import { LiveTemplateClient } from "../livetemplate-client";
 
 describe("duplicate key warning", () => {
@@ -58,11 +59,11 @@ describe("duplicate key warning", () => {
   });
 
   it("does not scan when debug mode is off", () => {
-    const query = jest.spyOn(Element.prototype, "querySelectorAll");
+    const query = jest.spyOn(read, "findAll");
     const scans = (client: LiveTemplateClient): number => {
       query.mockClear();
       renderThenPatch(client, `<p data-key="a"></p><p data-key="a"></p>`);
-      return query.mock.calls.filter(([selector]) => selector === "[data-key]").length;
+      return query.mock.calls.filter(([, selector]) => selector === "[data-key]").length;
     };
 
     const quiet = scans(new LiveTemplateClient());

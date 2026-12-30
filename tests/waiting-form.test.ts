@@ -6,6 +6,7 @@
 
 import { LiveTemplateClient } from "../livetemplate-client";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
+import { press, type } from "./helpers/user";
 
 const PAGE =
   `<button type="button" name="other">Other</button>` +
@@ -245,7 +246,11 @@ describe("a form that waits for its reply", () => {
       const answers: ((response: unknown) => void)[] = [];
       fetchMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
       await submit();
-      await submit();
+      // M5e decision 7: a locked form goes a second time only without its locked button, and after typing.
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+      form().dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchMock.mock.calls.filter(([, o]) => o?.method === "POST")).toHaveLength(2);
       answers[0]({ ok: false, status: 500 });
       await jest.advanceTimersByTimeAsync(1);
       expectWaiting();
@@ -291,5 +296,39 @@ describe("a form that waits for its reply", () => {
       expect(input().value).toBe("");
       expect(bar()).toBeNull();
     });
+  });
+
+  // A lock of the events code that stays would block the next submit of this form (M5e decision 7).
+  it.each<[string, () => void | Promise<unknown>]>([
+    ["an accepted answer", () => receive({ tree: {}, meta: { success: true, errors: {}, action: "save" }, answers: 1 })],
+    ["a refused answer", () => receive({ tree: {}, meta: { success: false, errors: {}, action: "save" }, answers: 1 })],
+    ["an answer from an older core, without a number", () => receive({ tree: {}, meta: { success: true, errors: {}, action: "save" } })],
+    ["no answer before the answer to a later action", () => {
+      wrapper.querySelector<HTMLButtonElement>("button[name=other]")!.click();
+      receive({ tree: {}, meta: { success: true, errors: {}, action: "other" }, answers: 2 });
+    }],
+    ["a socket that closes", () => mockSockets[0].close()],
+  ])("goes again with the same text after %s", async (_, end) => {
+    const sent = jest.spyOn(client, "send");
+    const saves = () => sent.mock.calls.filter(([m]: any) => m.action === "save").length;
+    await submit();
+    await submit();
+    expect(saves()).toBe(1);
+    await end();
+    await jest.advanceTimersByTimeAsync(1);
+    await submit();
+    expect(saves()).toBe(2);
+  });
+
+  // With a return value of its own, a replaced send must not give the act back to the browser.
+  it.each([[undefined], [false], [true]])("a send of the page that returns %s: the act takes the save that waits", async (answer) => {
+    receive({ tree: { s: [`<input name="q" lvt-on:keydown="search" lvt-key="Enter">`] }, meta: { success: true, errors: {}, capabilities: ["change"] } });
+    const seen: string[] = [];
+    client.send = ((message: any) => (seen.push(message.action), answer)) as any;
+    const field = wrapper.querySelector<HTMLInputElement>("[name=q]")!;
+    type(field, "x");
+    press(field, "Enter");
+    await jest.advanceTimersByTimeAsync(400);
+    expect(seen).toEqual(["search"]);
   });
 });

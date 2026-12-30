@@ -1,9 +1,12 @@
 import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
 import { isHashLinkTarget, activateHashTarget } from "./hash-link";
+import { getAttribute, hasAttribute } from "../utils/read-node";
 
 export interface LinkInterceptorContext {
   getWrapperElement(): Element | null;
+  /** False for an app inside a page that is not its own: the address stays, and Back is for that page. */
+  ownsPage?(): boolean;
   handleNavigationResponse(html: string, destinationHref: string): void;
   // Send an in-band navigate message over the existing WebSocket.
   // Returns true if the message was sent, false if it was dropped
@@ -12,6 +15,8 @@ export interface LinkInterceptorContext {
   // actually receive the navigate eliminates the TOCTOU window where
   // the WS could close between canSendNavigate() and the actual send.
   sendNavigate(href: string): boolean;
+  /** Before the client fetches a different page: the saves that wait go out. */
+  leaving?(): Promise<void> | undefined;
   // Returns true when an in-band navigate message can be sent (i.e.
   // WebSocket mode is active and the socket is OPEN). In HTTP mode or
   // when the WS is not yet open, this is false and the same-pathname
@@ -73,6 +78,13 @@ export class LinkInterceptor {
     delete (document as any)[listenerKey];
   }
 
+  /** The client ended: a link and Back are for the browser. */
+  teardown(wrapperId: string | null): void {
+    this.teardownForWrapper(wrapperId);
+    if (this.popstateListener) window.removeEventListener("popstate", this.popstateListener);
+    this.popstateListener = null;
+  }
+
   setup(wrapper: Element): void {
     // Refresh currentHref so the popstate handler compares against the URL
     // that is actually showing when this setup runs, not a stale value from
@@ -80,7 +92,7 @@ export class LinkInterceptor {
     // first history.replaceState in tests and cross-handler nav re-setups).
     this.currentHref = window.location.href;
 
-    const wrapperId = wrapper.getAttribute("data-lvt-id");
+    const wrapperId = getAttribute(wrapper, "data-lvt-id");
     const listenerKey = `__lvt_link_intercept_${wrapperId}`;
     (document as any)[listenerKey]?.();
 
@@ -88,14 +100,34 @@ export class LinkInterceptor {
       const currentWrapper = this.context.getWrapperElement();
       if (!currentWrapper) return;
 
-      const target = elementPath(e, currentWrapper).find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
-      if (!target) return;
+      const path = elementPath(e, currentWrapper);
+      const target = path.find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
+      // A link in an app inside this one is of that app.
+      if (!target || path.find((el) => hasAttribute(el, "data-lvt-id")) !== currentWrapper) return;
 
       if (isCancelled(e)) return;
 
       if (this.shouldSkip(target, e as MouseEvent)) return;
+      if (target.origin !== window.location.origin) {
+        // The browser opens it. A mailto: link leaves the page here, and a different link can still wait.
+        if (/^https?:$/.test(target.protocol)) this.start();
+        return;
+      }
 
-      if (target.pathname === window.location.pathname && target.search === window.location.search && target.hash) {
+      const isHere = target.pathname === window.location.pathname && target.search === window.location.search;
+      if (target.hasAttribute("lvt-nav:no-intercept")) return isHere ? undefined : this.leave(e, target.href);
+
+      if (!this.ownsPage) {
+        const isOwn = target.pathname === window.location.pathname && target.search !== new URL(this.currentHref).search;
+        if (isOwn && this.context.canSendNavigate() && this.context.sendNavigate(target.href)) {
+          e.preventDefault();
+          this.start();
+          this.currentHref = target.href;
+        } else if (!isHere) this.leave(e, target.href);
+        return;
+      }
+
+      if (isHere && target.hash) {
         const hashId = target.hash.slice(1);
         if (hashId && isHashLinkTarget(hashId)) {
           e.preventDefault();
@@ -111,7 +143,7 @@ export class LinkInterceptor {
     (document as any)[listenerKey] = listenLast("click", listener);
 
     // Handle back/forward navigation
-    if (!this.popstateListener) {
+    if (!this.popstateListener && this.ownsPage) {
       this.popstateListener = () => {
         // Capture the URL we were at *before* the browser moved to the new
         // history entry. This lets navigate() compare pathname+search against
@@ -125,16 +157,36 @@ export class LinkInterceptor {
     }
   }
 
+  /**
+   * The browser opens the page of a link. A save goes over a different connection than the request
+   * for the page, so the browser waits for its answer. Else the page can have the old text.
+   */
+  private leave(e: Event, href: string): void {
+    const signal = this.start();
+    const saved = this.context.leaving?.();
+    if (!saved) return;
+    e.preventDefault();
+    void saved.then(() => signal.aborted || window.location.assign(href));
+  }
+
+  /** The last link wins, so one that waits or loads ends. */
+  private start(): AbortSignal {
+    this.abortController?.abort();
+    this.abortController = new AbortController();
+    return this.abortController.signal;
+  }
+
+  private get ownsPage(): boolean {
+    return this.context.ownsPage?.() ?? true;
+  }
+
   private shouldSkip(link: HTMLAnchorElement, click: MouseEvent): boolean {
     // A new tab, a new window or a download
     if (click.button || click.ctrlKey || click.metaKey || click.shiftKey || click.altKey) return true;
-    // External links
-    if (link.origin !== window.location.origin) return true;
     // target="_blank" or other targets
     if (link.target && link.target !== "_self") return true;
     // Download links
     if (link.hasAttribute("download")) return true;
-    if (link.hasAttribute("lvt-nav:no-intercept")) return true;
     // mailto/tel/javascript
     const protocol = link.protocol;
     if (protocol !== "http:" && protocol !== "https:") return true;
@@ -220,14 +272,16 @@ export class LinkInterceptor {
     }
 
     // Cancel any in-flight navigation fetch
-    this.abortController?.abort();
-    this.abortController = new AbortController();
+    const signal = this.start();
+    const saved = this.context.leaving?.();
+    if (saved) await saved;
+    if (signal.aborted) return;
 
     try {
       const response = await fetch(href, {
         credentials: "include",
         headers: { Accept: "text/html", ...this.context.pageHeaders?.(href) },
-        signal: this.abortController.signal,
+        signal,
       });
 
       if (!response.ok) {

@@ -1,5 +1,5 @@
 import type { ScriptMoves } from "../dom/script-moves";
-import { contains, countOf, findFrom, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
+import { contains, countOf, findFrom, get, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
 
 /** With so many notes, those go that are of elements outside the page. */
 const FEW = 100;
@@ -89,7 +89,7 @@ export class Changes {
 
   private editor(): HTMLElement | null {
     const active = document.activeElement as HTMLElement | null;
-    return active?.isContentEditable ? active : null;
+    return active && get(active, "isContentEditable") ? active : null;
   }
 
   /**
@@ -167,7 +167,7 @@ export class Changes {
 
   /** On a page without updates, a script can make new elements for hours. */
   private forgetGone(): void {
-    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.edited, this.roots, this.back];
+    const all = [this.parents ?? new Map<Node, number>(), this.changed, this.edited, this.roots, this.back, this.touched];
     if (all.every(({ size }) => size < this.enough)) return;
     for (const nodes of all) for (const n of nodes.keys()) if (!contains(this.element, n)) nodes.delete(n as Element);
     this.enough = Math.max(FEW, ...all.map(({ size }) => 2 * size));
@@ -193,6 +193,7 @@ export class Changes {
         isHere = contains(this.element, target);
         if (isHere) (editor && contains(editor, target) ? this.edited : this.changed).add(target);
       }
+      if (type === "attributes" && isHere && !this.isPatch && record.attributeName!.startsWith("lvt-")) this.touched.add(target as Element);
       if (type !== "childList") continue;
       if (isHere) this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
       if (this.isPatch) continue;

@@ -1,3 +1,5 @@
+import { getAttribute } from "./read-node";
+
 let parser: HTMLTemplateElement | undefined;
 
 /** The characters that html/template escapes in an attribute. */
@@ -26,5 +28,5 @@ export function decodeKey(key: string): string {
   }
   parser ??= document.createElement("template");
   parser.innerHTML = `<i data-key="${key.replace(/"/g, "&#34;")}"></i>`;
-  return parser.content.firstElementChild!.getAttribute("data-key")!;
+  return getAttribute(parser.content.firstElementChild!, "data-key")!;
 }

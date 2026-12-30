@@ -1,3 +1,5 @@
+import { call, dispatch, get, isInPage, namesOf, parentElementOf, removeAttribute } from "../utils/read-node";
+
 /**
  * What the user must know. Only one note shows: the first of this list that is on.
  * "unknown" comes before "unsent": after a break, one action has no answer and those behind it did
@@ -41,8 +43,11 @@ function dress(root: ShadowRoot): void {
   }
 }
 
-function make(tag: string, attributes: Record<string, string>, ...children: (Node | string)[]): HTMLElement {
-  const el = document.createElement(tag);
+/** An element that `make` made. It is no form, so no field hides its properties. */
+type Own = HTMLElement & { readonly isOwn: true };
+
+function make(tag: string, attributes: Record<string, string>, ...children: (Node | string)[]): Own {
+  const el = document.createElement(tag) as Own;
   for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
   el.append(...children);
   return el;
@@ -60,7 +65,7 @@ function copyOf(el: HTMLElement): DocumentFragment {
   const copy = range.cloneContents();
   copy.querySelectorAll("*").forEach((el) => {
     if (el instanceof HTMLScriptElement) el.remove();
-    for (const name of el.getAttributeNames()) if (/^(id|name|autofocus|(data-)?lvt-.*)$/.test(name)) el.removeAttribute(name);
+    for (const name of namesOf(el)) if (/^(id|name|autofocus|(data-)?lvt-.*)$/.test(name)) removeAttribute(el, name);
   });
   return copy;
 }
@@ -75,7 +80,7 @@ export class LostNote {
   /** The states that are on, each with the address of the new page. */
   private readonly on = new Map<LostState, string | undefined>();
   private shown: LostState | undefined;
-  private host: HTMLElement | undefined;
+  private host: Own | undefined;
   /** Where the focus was before the user went into the note. */
   private back: EventTarget | null = null;
   private readonly observer = new MutationObserver((records) => {
@@ -89,7 +94,7 @@ export class LostNote {
     if (!isClick(state) && this.on.has(state) && this.on.get(state) === href) return;
     this.on.set(state, href);
     const event: LostEvent = new CustomEvent("lvt:lost", { bubbles: true, detail: { state, action, href } });
-    EventTarget.prototype.dispatchEvent.call(from?.isConnected ? from : document, event);
+    dispatch(from && isInPage(from) ? from : document, event);
     this.draw(state);
   }
 
@@ -124,9 +129,9 @@ export class LostNote {
       { "data-lvt-note": state, role: isStatus ? "status" : "alert", popover: "manual" },
       content ?? TEXTS[state]
     ));
-    const { className, lang, dir } = app ?? { className: "", lang: "en", dir: "ltr" };
+    const [className, lang, dir] = app ? [get(app, "className"), get(app, "lang"), get(app, "dir")] : ["", "en", "ltr"];
     Object.assign(host, { className, lang, dir });
-    if (app) host.style.cssText = app.style.cssText;
+    if (app) host.style.cssText = get(app, "style").cssText;
 
     const text = make("div", { class: "text" }, make("slot", {}));
     const row = make("div", { class: "row" }, text);
@@ -157,12 +162,12 @@ export class LostNote {
    * Puts the note where a click finds it. With a modal dialog, this is only in the dialog that
    * opened last, and a screen reader finds nothing else too.
    */
-  private place(host: HTMLElement): void {
-    const homes = [host.parentElement!, document.body, ...Array.from(document.querySelectorAll("dialog[open]"))];
+  private place(host: Own): void {
+    const homes: (Element | null)[] = [parentElementOf(host), document.body, ...Array.from(document.querySelectorAll("dialog[open]"))];
     for (const home of homes) {
-      if (!home?.isConnected) continue;
+      if (!home || !isInPage(home)) continue;
       if (host.parentNode !== home) {
-        home.append(host);
+        call(home, "append", host);
         host.showPopover?.();
       }
       const { left, top, width, height } = host.getBoundingClientRect();
@@ -177,6 +182,6 @@ export class LostNote {
     host?.remove();
     this.host = undefined;
     this.back = null;
-    if (hadFocus && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+    if (hadFocus && back instanceof HTMLElement && isInPage(back)) call(back, "focus", { preventScroll: true });
   }
 }

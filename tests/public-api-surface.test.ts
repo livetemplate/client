@@ -37,16 +37,17 @@ import * as path from "path";
 
 const ROOT = path.join(__dirname, "..");
 const ENTRY = path.join(ROOT, "livetemplate-client.ts");
+const BROWSER = path.join(ROOT, "browser.ts");
 
 /** The flags this test mirrors from package.json's `build:browser`. */
-const REQUIRED_BUILD_FLAGS = ["--bundle", "--format=iife", "--global-name=LiveTemplateClient"];
+const REQUIRED_BUILD_FLAGS = ["esbuild browser.ts", "--bundle", "--format=iife", "--global-name=LiveTemplateClient"];
 
 describe("browser bundle public surface", () => {
   let bundle: string;
 
   beforeAll(() => {
     const result = esbuild.buildSync({
-      entryPoints: [ENTRY],
+      entryPoints: [BROWSER],
       bundle: true,
       format: "iife",
       globalName: "LiveTemplateClient",

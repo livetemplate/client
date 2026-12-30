@@ -3,6 +3,7 @@ import { redactActionData } from "../dom/redact";
 import { draggedKeys } from "./drag";
 import { fieldOf, type Named } from "./find";
 import { attr, has, isBox, isField } from "./forms";
+import { call, findAll, get } from "../utils/read-node";
 
 type Data = Record<string, unknown>;
 
@@ -48,7 +49,7 @@ export function collect(e: Event, named: Named, submitter: HTMLButtonElement | n
     addAttributes(data, element);
     const values = formValues(element, submitter);
     Object.assign(data, values);
-    fields.set(data, JSON.stringify(values));
+    if (e.type === "submit") fields.set(data, JSON.stringify(values));
   } else if (!isPressed(e, named)) {
     addValues(data, e, named);
   }
@@ -70,7 +71,7 @@ function addValues(data: Data, e: Event, named: Named): void {
   if (isButton) return addButton(data, element as HTMLButtonElement);
   const field = fieldOf(e, named);
   if (field && isField(field)) data[nameOf(field)] = valueOf(field, element);
-  if (e.type === "click" && element instanceof HTMLButtonElement && element.value) data.value = element.value;
+  if (e.type === "click" && element instanceof HTMLButtonElement) addButtonValue(data, element);
   addAttributes(data, element);
 }
 
@@ -78,15 +79,19 @@ function addValues(data: Data, e: Event, named: Named): void {
 export const nameOf = (field: Element): string => attr(field, "name") || attr(field, "data-lvt-redact") || "value";
 
 export function addAttributes(data: Data, element: Element): void {
-  // A form can have a control named "attributes".
-  for (const name of Element.prototype.getAttributeNames.call(element)) {
+  for (const name of call(element, "getAttributeNames")) {
     if (name.startsWith("data-") && !OF_CLIENT.has(name)) data[name.slice(5)] = attr(element, name);
   }
 }
 
 function addButton(data: Data, button: HTMLButtonElement): void {
-  if (button.value) data.value = button.value;
+  addButtonValue(data, button);
   addAttributes(data, button);
+}
+
+/** A custom button without a value makes a hidden button that has "undefined" as its value. */
+function addButtonValue(data: Data, { value }: HTMLButtonElement): void {
+  if (value && value !== "undefined") data.value = value;
 }
 
 function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null): Data {
@@ -96,11 +101,14 @@ function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null):
   const hidden = new Map<string, number>();
   const selects = new Set<string>();
   for (const el of Array.from(formElements(form))) {
+    // The type comes first, because most fields are texts, and a form can have hundreds.
+    const type = get(el as HTMLInputElement, "type");
+    if (type !== "checkbox" && type !== "hidden" && type !== "select-multiple") continue;
     if (!isField(el) || !el.name) continue;
-    if (isCheckbox(el)) addTo(boxes, el.name, el);
+    if (type === "checkbox") addTo(boxes, el.name, el as HTMLInputElement);
     else if (matches(el, ":disabled")) continue;
-    else if (el.type === "hidden") hidden.set(el.name, (hidden.get(el.name) ?? 0) + 1);
-    else if (el instanceof HTMLSelectElement && el.multiple) selects.add(el.name);
+    else if (type === "hidden") hidden.set(el.name, (hidden.get(el.name) ?? 0) + 1);
+    else selects.add(el.name);
   }
   const texts = new Map<string, string[]>();
   selects.forEach((name) => texts.set(name, []));
@@ -132,13 +140,18 @@ export const isListed = (el: Element): el is HTMLInputElement => isCheckbox(el) 
 
 /** What the user made in the field, to see if it is still there. A list has more in its value, and the value of a box is not from the user. */
 export function shownBy(field: Element): string {
-  const { checked, value } = field as HTMLInputElement;
+  const checked = get(field as HTMLInputElement, "checked");
+  const value = get(field as HTMLInputElement, "value");
+  if (field instanceof HTMLSelectElement) return JSON.stringify(chosenIn(field).map((option) => option.value));
   // The value of a custom element can be an object that JSON does not take.
-  return JSON.stringify([checked, field instanceof HTMLSelectElement ? chosenIn(field).map((option) => option.value) : !isBox(field) && `${value}`]);
+  return isBox(field) ? `${checked}` : `${checked} ${value}`;
 }
 
-/** The options that the user chose. An update can give them other values, for example the id of a new entry. */
-export const chosenIn = (field: Element): HTMLOptionElement[] => (field instanceof HTMLSelectElement ? Array.from(field.selectedOptions) : []);
+/**
+ * The options that the user chose. An update can give them other values, for example the id of a new
+ * entry. Not `selectedOptions`: jsdom does not clear it at the reset of a form.
+ */
+export const chosenIn = (field: Element): HTMLOptionElement[] => (field instanceof HTMLSelectElement ? Array.from(field.options).filter((option) => option.selected) : []);
 
 /** Checkboxes with one name are a list. One checkbox is its value or false, and without a value true or false. */
 function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
@@ -147,23 +160,24 @@ function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
   return box.checked && has(box, "value") ? box.value : box.checked;
 }
 
-/** `element` names the action, or it is the root for Change(). */
-export function valueOf(field: Element, element: Element): unknown {
-  if (field instanceof HTMLSelectElement && field.multiple) return Array.from(field.selectedOptions, (option) => option.value);
+/** `element` names the action, or it is the root for Change(). `isOurs`: whether a checkbox can be in a list with this field. */
+export function valueOf(field: Element, element: Element, isOurs = (_box: Element): boolean => true): unknown {
+  if (field instanceof HTMLSelectElement && field.multiple) return chosenIn(field).map((option) => option.value);
   if (!isCheckbox(field)) {
-    const { checked, value } = field as HTMLInputElement;
+    const checked = get(field as HTMLInputElement, "checked");
+    const value = get(field as HTMLInputElement, "value");
     // A custom checkbox or switch
     return !isField(field) && typeof checked === "boolean" ? checked && (value ?? true) : value;
   }
   // With an action of its own, its value says which entry the user clicked, also without its tick.
   if (field === element && has(field, "value")) return field.value;
-  return choiceOf(groupOf(field, element));
+  return choiceOf(groupOf(field, element).filter((box) => box === field || isOurs(box)));
 }
 
 /** The checkboxes that are one list with this one. One without a value stands for itself, for example in a row. */
 function groupOf(box: HTMLInputElement, element: Element): HTMLInputElement[] {
   if (!isListed(box)) return [box];
-  const others = box.form ? formElements(box.form) : element.querySelectorAll("input");
+  const others = box.form ? formElements(box.form) : findAll(element, "input");
   const group = Array.from(others).filter((el): el is HTMLInputElement => isListed(el) && el.name === box.name);
   return group.length ? group : [box]; // a script can have moved it out of the root
 }

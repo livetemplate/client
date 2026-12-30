@@ -24,6 +24,7 @@ import type {
   UploadStartResponse,
   Uploader,
 } from "./types";
+import { findAll, get, getAttribute, hasAttribute, setAttribute } from "../utils/read-node";
 
 /** Chunk size for WebSocket uploads when neither the server nor the caller sets one. */
 export const DEFAULT_CHUNK_SIZE = 256 * 1024;
@@ -217,9 +218,7 @@ export class UploadHandler {
    * Initialize upload detection on file inputs with lvt-upload attribute
    */
   initializeFileInputs(container: Element) {
-    const inputs = container.querySelectorAll<HTMLInputElement>(
-      'input[type="file"][lvt-upload]'
-    );
+    const inputs = findAll<HTMLInputElement>(container, 'input[type="file"][lvt-upload]');
 
     inputs.forEach((input) => {
       const uploadName = input.getAttribute("lvt-upload");
@@ -583,8 +582,8 @@ export class UploadHandler {
     // selects) stay the browser's job rather than ours.
     const optedIn = new Set<string>();
     for (const el of Array.from(formElements(form))) {
-      const name = (el as HTMLInputElement).name;
-      if (name && el.hasAttribute("lvt-upload-with")) optedIn.add(name);
+      const name = get(el as HTMLInputElement, "name");
+      if (name && hasAttribute(el, "lvt-upload-with")) optedIn.add(name);
     }
     if (optedIn.size === 0) return;
     for (const [name, value] of new FormData(form).entries()) {
@@ -638,8 +637,8 @@ export class UploadHandler {
     els.forEach((el) => {
       if (el instanceof HTMLImageElement) {
         if (el.src !== url) el.src = url;
-      } else if (el.getAttribute("src") !== url) {
-        el.setAttribute("src", url);
+      } else if (getAttribute(el, "src") !== url) {
+        setAttribute(el, "src", url);
       }
     });
   }
@@ -651,20 +650,19 @@ export class UploadHandler {
    */
   hydratePreviews(root: Element): void {
     const apply = (el: Element) => {
-      const name = el.getAttribute("data-lvt-upload-preview");
+      const name = getAttribute(el, "data-lvt-upload-preview");
       if (!name) return;
       const url = this.previewUrls.get(name);
       if (!url) return;
       if (el instanceof HTMLImageElement) {
         if (el.src !== url) el.src = url;
-      } else if (el.getAttribute("src") !== url) {
-        el.setAttribute("src", url);
+      } else if (getAttribute(el, "src") !== url) {
+        setAttribute(el, "src", url);
       }
     };
     // querySelectorAll skips the root itself, so match it explicitly.
     if (matches(root, "[data-lvt-upload-preview]")) apply(root);
-    root
-      .querySelectorAll<HTMLElement>("[data-lvt-upload-preview]")
+    findAll<HTMLElement>(root, "[data-lvt-upload-preview]")
       .forEach(apply);
   }
 
@@ -715,8 +713,8 @@ export class UploadHandler {
     const form = entry.sourceInput?.form;
     if (!form) return;
     const marked = Array.from(formElements(form))
-      .filter((el) => el.hasAttribute("lvt-upload-with"))
-      .map((el) => (el as HTMLInputElement).name)
+      .filter((el) => hasAttribute(el, "lvt-upload-with"))
+      .map((el) => get(el as HTMLInputElement, "name"))
       .filter(Boolean);
     if (marked.length === 0) return;
     const remedy =

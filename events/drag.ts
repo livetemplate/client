@@ -1,7 +1,4 @@
-import { closest } from "../dom/form-methods";
-
-/** The key of the row that the element is in. */
-const keyAround = (el: Element): string | null => closest(el, "[data-key]")?.getAttribute("data-key") ?? null;
+import { contains, keyAround } from "../utils/read-node";
 
 /** Only for a drop in the same app. As text/plain, the key would also reach other apps. */
 const KEY_TYPE = "application/x-lvt-key";
@@ -26,7 +23,7 @@ export function prepareDrag(e: DragEvent, element: Element): void {
 /** Does the pointer only move between two parts of the element? */
 export function staysInside(e: DragEvent, element: Element): boolean {
   if (e.type !== "dragenter" && e.type !== "dragleave") return false;
-  return e.relatedTarget instanceof Node && Node.prototype.contains.call(element, e.relatedTarget);
+  return e.relatedTarget instanceof Node && contains(element, e.relatedTarget);
 }
 
 /** The row that the user dragged and the one under it. */

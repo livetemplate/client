@@ -1,5 +1,6 @@
 import { buttonAction } from "../dom/cancelled";
 import { formElements, matches, parentElementOf } from "../dom/form-methods";
+import { contains as holds, elementsFrom, namesOf } from "../utils/read-node";
 import { actionNamesMatch } from "../utils/action-name";
 import { attr, isBox, isField, sentForm, submitName } from "./forms";
 import { isClickOfEnter, type Gesture } from "./gesture";
@@ -27,7 +28,7 @@ export interface Found {
  * Asks each element from the target up to the root, and the first one with an answer has it. An empty `lvt-on:` ends the search.
  * `asked` are the elements that a click on the label already asked.
  */
-export function find(e: Event, path: Element[], gesture: Gesture, asked: Element[]): Found {
+export function find(e: Event, path: readonly Element[], gesture: Gesture, asked: readonly Element[]): Found {
   if (e.type === "click") return findForClick(e, path, gesture, asked);
   if (e.type === "keydown" || e.type === "keyup") return findForKey(e as KeyboardEvent, path);
   for (const element of path) {
@@ -42,11 +43,11 @@ export function find(e: Event, path: Element[], gesture: Gesture, asked: Element
 
 const submitAction = (form: HTMLFormElement, submitter: Element | null): string => submitName(form, submitter) ?? "submit";
 
-function findForClick(e: Event, path: Element[], gesture: Gesture, asked: Element[]): Found {
+function findForClick(e: Event, path: readonly Element[], gesture: Gesture, asked: readonly Element[]): Found {
   for (const [i, element] of path.entries()) {
     const form = sentForm(element);
     // Enter in a field clicks the first submit button. It is no click of the user.
-    if (form && isClickOfEnter(element, gesture)) return { rule: "e1" };
+    if (form && isClickOfEnter(element, gesture) && !isOnlyAction(element, form, gesture)) return { rule: "e1" };
     const own = asked.includes(element) ? null : attr(element, "lvt-on:click");
     if (own) {
       const waits = waitsForMore(element, path.slice(0, i));
@@ -61,6 +62,19 @@ function findForClick(e: Event, path: Element[], gesture: Gesture, asked: Elemen
   }
   return { rule: "e8" };
 }
+
+/**
+ * If no name and no other button says what the submit does, Enter runs the action of the button. An action for the `keyup`
+ * of the Enter still wins.
+ */
+function isOnlyAction(button: Element, form: HTMLFormElement, { key }: Gesture): boolean {
+  const action = attr(button, "lvt-on:click");
+  return !!action && submitName(form, button) === null && !hasPlainSubmit(form) && !hasKeyup(key!.target, form, action);
+}
+
+/** Has the form a button that only submits it? It can be outside the form, with the attribute `form`. */
+const hasPlainSubmit = (form: HTMLFormElement): boolean =>
+  Array.from(formElements(form)).some((el) => sentForm(el) === form && !matches(el, ":disabled") && !attr(el, "lvt-on:click"));
 
 /** Can the browser make a nearer action from this click? `below` are the elements from the target up to this one. */
 function waitsForMore(element: Element, below: Element[]): "nearer" | "never" | undefined {
@@ -81,8 +95,6 @@ function waitsForMore(element: Element, below: Element[]): "nearer" | "never" | 
   return isBox(field) && !field.disabled && names("change", "input") ? "nearer" : undefined;
 }
 
-const holds = (el: Element, other: Element): boolean => Node.prototype.contains.call(el, other);
-
 /** In a label, a click on these does not go to its field. */
 const INTERACTIVE = "a[href], button, input, select, textarea, details, audio[controls], video[controls]";
 
@@ -91,7 +103,7 @@ function clicksField({ control }: HTMLLabelElement, below: Element[]): boolean {
 }
 
 /** An element without `lvt-key` listens to all keys, and it ends the search too. */
-function findForKey(e: KeyboardEvent, path: Element[]): Found {
+function findForKey(e: KeyboardEvent, path: readonly Element[]): Found {
   for (const element of path) {
     const action = attr(element, `lvt-on:${e.type}`);
     const filter = attr(element, "lvt-key");
@@ -139,13 +151,16 @@ export function fieldOf(e: Event, { element }: Named): Element | undefined {
   return isKey(e) && e.key === "Enter" && element === e.target && isField(element) && attr(element, "lvt-key") ? element : undefined;
 }
 
-let names: XPathExpression | undefined;
-
-/** The events that `lvt-on:` names at an element or in it. XPath can look for the start of a name, and gives no form to the script. */
-export function eventNames(el: Element): Set<string> {
-  names ??= document.createExpression('descendant-or-self::*/@*[starts-with(name(), "lvt-on:")]');
-  const found = names.evaluate(el, XPathResult.UNORDERED_NODE_SNAPSHOT_TYPE);
-  return new Set(Array.from({ length: found.snapshotLength }, (_, i) => (found.snapshotItem(i) as Attr).name.slice("lvt-on:".length)));
+/** The events that `lvt-on:` names at an element or in it. CSS cannot look for the start of a name, and XPath makes an object for each attribute, which Chrome keeps. */
+export function eventNames(el: Element, isAlone = false): Set<string> {
+  const found = new Set<string>();
+  for (const one of isAlone ? [el] : elementsFrom(el)) {
+    for (const name of namesOf(one)) if (name.startsWith("lvt-on:")) found.add(name.slice("lvt-on:".length));
+  }
+  return found;
 }
+
+/** The elements that name an action for this event. The name can have each mark that HTML permits, such as a dot. */
+export const eventSelector = (name: string): string => `[lvt-on\\:${name.replace(/[^\w-]/g, "\\$&")}]`;
 
 export const isKey = (e: Event): e is KeyboardEvent => e.type === "keydown" || e.type === "keyup";

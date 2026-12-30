@@ -1,4 +1,5 @@
 import { holdAttr, releaseAttr } from "./client-owned-state";
+import { closest, findAll, removeAttribute } from "../utils/read-node";
 
 // `:scope` keeps the match to forms INSIDE the wrapper; a bare `form input` would also match
 // when the wrapper itself sits inside a form.
@@ -28,15 +29,15 @@ export class FormDisabler {
    */
   enable(wrapper: Element | null): void {
     this.eachControl(wrapper, (control) => {
-      if (!this.locked.has(control) && control.closest('form[aria-busy="true"]')) return;
+      if (!this.locked.has(control) && closest(control, 'form[aria-busy="true"]')) return;
       if (!releaseAttr(control, "disabled")) {
-        control.removeAttribute("disabled");
+        removeAttribute(control, "disabled");
       }
     });
     this.locked.clear();
   }
 
   private eachControl(wrapper: Element | null, fn: (control: Element) => void): void {
-    wrapper?.querySelectorAll(CONTROLS).forEach(fn);
+    if (wrapper) findAll(wrapper, CONTROLS).forEach(fn);
   }
 }

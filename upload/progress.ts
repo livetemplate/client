@@ -1,5 +1,5 @@
 import { setOwnedAttr } from "../dom/client-owned-state";
-import { findAll, getAttribute, isInPage, parentElementOf } from "../utils/read-node";
+import { findAll, get, getAttribute, isInPage, parentElementOf } from "../utils/read-node";
 
 const BAR = "data-lvt-upload-progress";
 /** For an element that is no <progress>, for example "40%". */
@@ -54,7 +54,7 @@ export class UploadProgress {
     for (const [bar, { server }] of this.shown) {
       if (values.has(bar)) continue;
       if (isInPage(bar) && this.isOwn(bar)) {
-        (bar as HTMLElement).style.removeProperty(VARIABLE);
+        get(bar as HTMLElement, "style").removeProperty(VARIABLE);
         setOwnedAttr(bar, nameIn(bar), server);
       }
       this.shown.delete(bar);
@@ -96,7 +96,7 @@ export class UploadProgress {
     } else {
       setOwnedAttr(bar, name, [server?.replace(/[;\s]+$/, ""), `${VARIABLE}: ${percent}%`].filter(Boolean).join("; "));
       // A Content-Security-Policy can stop the attribute, but not this. The browser then writes the attribute in its own way.
-      (bar as HTMLElement).style.setProperty(VARIABLE, `${percent}%`);
+      get(bar as HTMLElement, "style").setProperty(VARIABLE, `${percent}%`);
       setOwnedAttr(bar, name, getAttribute(bar, name));
     }
     this.shown.set(bar, { value: getAttribute(bar, name), server });

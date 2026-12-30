@@ -1,5 +1,5 @@
 import type { NodeKeys } from "./node-key";
-import { elementsIn, findAll, getAttribute, isElement, parentElementOf, parentOf } from "./read-node";
+import { call, elementsIn, findAll, getAttribute, isElement, parentElementOf, parentOf } from "./read-node";
 
 /**
  * The file inputs in which the user chose a file, for each element that updates
@@ -14,8 +14,8 @@ function chosenInputs(root: Element): Set<HTMLInputElement> {
     const add = (el: EventTarget | null) => {
       if (el instanceof HTMLInputElement && el.files?.length) inputs.add(el);
     };
-    root.querySelectorAll('input[type="file"]').forEach(add);
-    root.addEventListener("change", (event) => add(event.target), true);
+    findAll(root, 'input[type="file"]').forEach(add);
+    call(root, "addEventListener", "change", (event) => add(event.target), true);
     chosenIn.set(root, inputs);
   }
   chosen.forEach((input) => {

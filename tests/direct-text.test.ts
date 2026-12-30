@@ -124,7 +124,7 @@ describe("a text of which the client knows the place", () => {
   it("the handlers of the attributes and lvt:updated run", () => {
     const updated = jest.fn();
     wrapper.addEventListener("lvt:updated", updated);
-    const wires = jest.spyOn(client.changeAutoWirer, "wireElements");
+    const wires = jest.spyOn(client, "afterChange"); // the handlers of the attributes run in it
     expect(compares({ 0: "5" })).toBe(false);
     expect(wires).toHaveBeenCalledTimes(1);
   });

@@ -1,4 +1,5 @@
 import type { Drag } from "../state/patch";
+import { call } from "../utils/read-node";
 
 /** A press of the pointer or of a key, and what a script moved of the elements at its place. */
 interface Press {
@@ -68,7 +69,7 @@ export class ScriptMoves {
       ["dragstart", (e) => {
         this.native = e;
         // An update can take the row out of the page, and then the window does not hear of the end.
-        e.target?.addEventListener("dragend", release, { once: true });
+        if (e.target) call(e.target, "addEventListener", "dragend", release, { once: true });
       }],
       ["dragend", release],
       ["drop", release],

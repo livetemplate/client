@@ -1,13 +1,14 @@
+import { isGivingFocus } from "../dom/focus";
 import { elementPath, isCancelled, isCancelledByPage, listenLast } from "../dom/cancelled";
 import { matches, parentElementOf } from "../dom/form-methods";
 import { FormLifecycleManager } from "../state/form-lifecycle-manager";
-import { lvtSelector } from "../utils/lvt-selector";
+import { call, dispatch, findAll, get } from "../utils/read-node";
 import type { Act, Page } from "./act";
 import { ChangeFields } from "./change";
 import { addAttributes, collect, fieldsIn, nameOf, ownValues, valueOf } from "./collect";
 import { prepareDrag, staysInside } from "./drag";
-import { eventNames, fieldOf, find, hasKeyup, isKey, type Named } from "./find";
-import { attr, has, isForBrowser, isPrivate, isSubmit, methodOf, msOf, sentForm, startsAt, submitName, warnPrivate } from "./forms";
+import { eventNames, eventSelector, fieldOf, find, hasKeyup, isKey, type Named } from "./find";
+import { attr, has, isChoice, isForBrowser, isPrivate, isSubmit, methodOf, msOf, sentForm, startsAt, submitName, warnPrivate } from "./forms";
 import { Gesture, Gestures, isOfKeyboard, pressedButton } from "./gesture";
 import { isCombo, isTyping, keyFits } from "./keys";
 import { Line, type Held } from "./line";
@@ -19,13 +20,17 @@ export type { End, Forms } from "./mark";
 
 export interface Events {
   /** Finds the events that `lvt-on:` names, and the fields that save themselves with Change(), in an element, for example after an update. */
-  scan(el: Element): void;
+  scan(el: Element, isAlone?: boolean): void;
   /** Sends the saves that wait. Call it before the page goes away, and when the connection ends. */
   flush(): void;
   /** The client shows something of the server in `run`. */
   update(run: () => void): void;
   /** Drops the save of a field that shows the value of the server now. */
   forget(field: Element): void;
+  /** The session is over, so nothing that waits goes out. */
+  forgetAll(): void;
+  /** Change() saves the field one more time, for a save that got no answer. */
+  repeat(field: Element): void;
   /** The answer to an act for which `send` returned true. */
   end(id: number, result: End): void;
 }
@@ -39,6 +44,8 @@ const BUBBLES = [
   "dragstart", "dragover", "drop", "dragend", "dragenter", "dragleave",
 ];
 const WINDOW = "window:";
+/** These of the window listen from the start too. */
+const OF_WINDOW = ["keydown", "keyup", "scroll", "resize", "focus", "blur"];
 
 interface Shared {
   /** All roots of the page, each with the function that ends it. */
@@ -58,7 +65,7 @@ const sharedByPage = (page: Document & { [SHARED]?: Shared } = document): Shared
  * gives its own `forms`, because it opens a form also when the connection ends. A second call for
  * the same root takes the place of the first one.
  */
-export function attachEvents(root: Element, page: Page, forms: Forms = new FormLifecycleManager()): Events {
+export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly()): Events {
   const end = new AbortController();
   const { signal } = end;
   const shared = sharedByPage();
@@ -79,14 +86,22 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   function onChange(e: Event): void {
     const field = elementPath(e)[0];
     if (!field || !page.hasChange?.()) return;
+    const say = () => ["e8", "g7"].forEach((rule) => page.decided?.(rule, e, field));
+    if (e.type === "input" && line.again(field)) return say();
     const near = nearestRoot(ancestorsOf(field));
     if (near && near !== root) return;
     const wait = fields.pauseOf(e, field, !!near);
     if (wait === null) return;
-    ["e8", "g7"].forEach((rule) => page.decided?.(rule, e, field));
-    const act = { action: "change", event: e.type, element: field, field, automatic: true };
-    const read = () => ({ [attr(field, "name")!]: valueOf(field, root) });
-    line.add({ act, type: "Change()", own: {}, read, fields: () => typed.of(field, field) }, wait);
+    say();
+    line.add(saveOf(field, e.type), wait);
+  }
+
+  /** What Change() sends for a field. */
+  function saveOf(field: Element, at: string): Held {
+    const event = at === "input" ? "input" : "change"; // the client knows the value of these two
+    const act = { action: "change", event, element: field, field, automatic: true };
+    const read = () => ({ [attr(field, "name")!]: hasNoValue(field) ? undefined : valueOf(field, root, (box) => !fields.isOfScript(box)) });
+    return { act, type: "Change()", own: {}, read, fields: () => typed.of(field, field) };
   }
 
   function onEvent(e: Event): void {
@@ -104,7 +119,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   function decide(e: Event): void {
     const all = elementPath(e, root);
     if (nearestRoot(all) !== root) return;
-    if (marks.isFocusing) return;
+    if (isGivingFocus) return;
     const path = e.bubbles ? all : all.slice(0, 1);
     const gesture = gestures.of(e);
     const asked = e.type === "click" ? gestures.askedBy(e) : [];
@@ -121,7 +136,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   }
 
   /** The browser sends the form. An action of its button goes beside it, but a key with an action takes the submit away. */
-  function leave(e: SubmitEvent, path: Element[], gesture: Gesture): void {
+  function leave(e: SubmitEvent, path: readonly Element[], gesture: Gesture): void {
     const { submitter } = e;
     const form = path[0] as HTMLFormElement;
     const candidate = { type: e.type, element: pressedButton(e, gesture) ?? form, action: submitName(form, submitter) ?? "" };
@@ -144,9 +159,11 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   function onWindowEvent(e: Event): void {
     const gesture = isKey(e) ? gestures.of(e) : new Gesture();
     if (isKey(e) && taken.has(e) && !(e.type === "keyup" && gesture.isOfWindow)) return;
-    if (isPress(e) && e.defaultPrevented && !taken.has(e)) return;
+    if (isPress(e) && isCancelledByPage(e)) return;
     const name = `lvt-on:window:${e.type}`;
-    for (const element of Array.from(root.querySelectorAll(lvtSelector(name)))) {
+    for (const element of Array.from(findAll(root, eventSelector(WINDOW + e.type)))) {
+      // A page can have hundreds of shortcuts, and most of them are for another key.
+      if (isKey(e) && !keyFits(e, attr(element, "lvt-key"))) continue;
       const action = attr(element, name);
       if (!action || nearestRoot(ancestorsOf(element)) !== root) continue;
       if (isKey(e) && (!takesKey(e, element) || (has(element, "lvt-mod:skip-when-typing") && isTyping()) || isRepeated(e, element, gesture))) continue;
@@ -159,7 +176,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   }
 
   /** An app can show inside a different app. */
-  const nearestRoot = (path: Element[]): Element | undefined => path.find((el) => roots.has(el));
+  const nearestRoot = (path: readonly Element[]): Element | undefined => path.find((el) => roots.has(el));
 
   function take(e: Event, named: Named, gesture: Gesture): void {
     const { element, action, waits } = named;
@@ -226,12 +243,9 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
       held.data = held.read();
       held.isLate = true;
       gesture.submit = { ...candidate!, data: held.data, run };
-      taken.add(e);
       return void drop();
     }
-    if (!run()) return;
-    if (form) taken.add(e);
-    drop();
+    if (run()) drop();
   }
 
   function hold(e: Event, named: Named): Held {
@@ -278,14 +292,14 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
     const { act, dialog } = held;
     const data = held.data ?? held.read();
     // A custom element can have a name and no value.
-    if (held.type === "Change()" && (fields.isPrivate(act.element) || Object.values(data)[0] === undefined)) return true;
+    if (held.type === "Change()" && (!fields.canSend(act.element) || Object.values(data)[0] === undefined)) return true;
     const covered = held.flushes ? line.flush({ ...held, data }) : [];
     if (signal.aborted) return true;
     const id = ++shared.lastId;
     const { element, submitter } = act;
     /** A listener of the page can change it. */
     const message = { action: act.action, data, ...(submitter?.name && { submitter: submitter.name }) };
-    if (isSubmit(act)) EventTarget.prototype.dispatchEvent.call(element, new CustomEvent("lvt:pending", { detail: message }));
+    if (isSubmit(act)) dispatch(element, new CustomEvent("lvt:pending", { detail: message }));
     const sent = { id, ...act, action: message.action, data: message.data };
     open.add(id);
     let answer: boolean | void = undefined;
@@ -308,13 +322,14 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
     }
     if (!held.data) typed.sent(held.fields());
     held.went?.();
-    if (dialog) (dialog as HTMLDialogElement).close();
+    if (dialog) call(dialog as HTMLDialogElement, "close");
     return true;
   }
 
-  function scan(el: Element): void {
-    fields.scan(el);
-    eventNames(el).forEach(listen);
+  /** `isAlone`: only the attributes of this element are new. */
+  function scan(el: Element, isAlone = false): void {
+    fields.scan(el, isAlone);
+    eventNames(el, isAlone).forEach(listen);
   }
 
   function listen(name: string): void {
@@ -343,6 +358,12 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
     flush: () => void line.flush(),
     update: (run) => line.update(run),
     forget: (field) => line.forget(field),
+    forgetAll: () => line.clear(),
+    repeat(field) {
+      const save = saveOf(field, isChoice(field) ? "change" : "input");
+      line.replace(save); // it has the newer value of the field
+      go(save);
+    },
     end(id, result) {
       open.delete(id);
       if (marks.has(id)) line.update(() => marks.end(id, result), true);
@@ -356,8 +377,10 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   gestures.watch(signal);
   for (const type of ["input", "change"]) {
     window.addEventListener(type, (e) => {
-      typed.add(e);
-      if (type === "input") marks.typed(e.target as Element);
+      const field = elementPath(e)[0];
+      if (!field) return; // a script can send an event to the document
+      typed.add(type, field);
+      if (type === "input") marks.typed(field);
     }, { signal, capture: true });
   }
   for (const type of ["pointerdown", "focusin"]) window.addEventListener(type, () => marks.leave(), { signal, capture: true });
@@ -374,8 +397,24 @@ export function attachEvents(root: Element, page: Page, forms: Forms = new FormL
   }, { signal, capture: true });
   for (const type of ["input", "change"]) document.addEventListener(type, onChange, { signal, capture: true });
   BUBBLES.forEach(listen);
+  OF_WINDOW.forEach((name) => listen(WINDOW + name));
   scan(root);
   return events;
+}
+
+/** A date or a number that is typed only in part has no value yet, and a different radio button has the choice. */
+function hasNoValue(field: Element): boolean {
+  return !!get(field as HTMLInputElement, "validity")?.badInput || (get(field as HTMLInputElement, "type") === "radio" && !get(field as HTMLInputElement, "checked"));
+}
+
+/** For a page without a client: the forms have no numbers of actions. */
+function lockOnly(): Forms {
+  const forms = new FormLifecycleManager();
+  return {
+    setActiveSubmission: (form, button, label) => forms.setActiveSubmission(form, button, label),
+    handleResponse: (meta, submission) => forms.handleResponse(meta, submission),
+    release: (submission) => forms.release(submission),
+  };
 }
 
 /** These come very often and open nothing, so the saves that wait keep their pause. */
@@ -446,7 +485,7 @@ function leaveToBrowser({ act, read, isLate }: Held, data: Act["data"]): boolean
     // It sends nothing if a field is not valid now.
     window.addEventListener("submit", hide, true);
     try {
-      HTMLFormElement.prototype.requestSubmit.call(form, button);
+      call(form, "requestSubmit", button);
     } finally {
       window.removeEventListener("submit", hide, true);
     }

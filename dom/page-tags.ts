@@ -1,3 +1,5 @@
+import { call, classesOf, getAttribute, removeAttribute, setAttributeNode } from "../utils/read-node";
+
 const TAGS = ["html", "body"] as const;
 
 type Tag = (typeof TAGS)[number];
@@ -19,7 +21,7 @@ export class PageTags {
    * update can change a tag, the wrapper has what the server gave to it.
    */
   constructor(wrapper: Element) {
-    const given: { [tag in Tag]?: Attributes } = JSON.parse(wrapper.getAttribute("data-lvt-tags") ?? "{}");
+    const given: { [tag in Tag]?: Attributes } = JSON.parse(getAttribute(wrapper, "data-lvt-tags") ?? "{}");
     this.server = {
       html: given.html ?? attributesOf(document, "html"),
       body: given.body ?? attributesOf(document, "body"),
@@ -65,19 +67,19 @@ function change(el: Element, name: string, old = "", next?: string): void {
   if (name === "class") {
     const had = classes(old);
     const has = classes(next ?? "");
-    el.classList.remove(...had.filter((c) => !has.includes(c)));
-    el.classList.add(...has.filter((c) => !had.includes(c)));
-    if (el.classList.length === 0 && next === undefined) el.removeAttribute("class");
+    classesOf(el).remove(...had.filter((c) => !has.includes(c)));
+    classesOf(el).add(...has.filter((c) => !had.includes(c)));
+    if (classesOf(el).length === 0 && next === undefined) removeAttribute(el, "class");
   } else if (next === undefined) {
-    el.removeAttribute(name);
+    removeAttribute(el, name);
   } else {
     // setAttribute refuses a name that the parser accepts, such as @click.
     const parsed = document.createElement("div");
     parsed.innerHTML = `<i ${name}=""></i>`;
-    const holder = parsed.firstElementChild!;
+    const holder = parsed.firstElementChild as HTMLDivElement;
     const attribute = holder.removeAttributeNode(holder.attributes[0]);
     attribute.value = next;
-    el.setAttributeNode(attribute);
+    setAttributeNode(el, attribute);
   }
 }
 

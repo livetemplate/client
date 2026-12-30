@@ -47,8 +47,6 @@ describe.each(["a message as JSON", "a multipart message"])("in %s", (kind) => {
   const choose = (selector: string, ...values: string[]) => {
     for (const option of Array.from(find<HTMLSelectElement>(selector).options)) option.selected = values.includes(option.value);
   };
-  const JSON_HAS_THE_LAST = kind === "a message as JSON" ? ["y"] : ["x", "y"];
-
   it.each<[string, string, Value, () => void, Value?]>([
     ["a text", "[name=note]", "a", () => (find<HTMLInputElement>("[name=note]").value = "a")],
     ["an empty text", "[name=area]", "", () => {}],
@@ -63,18 +61,18 @@ describe.each(["a message as JSON", "a multipart message"])("in %s", (kind) => {
     ["a select without a choice", "[name=one]", null, () => (find<HTMLSelectElement>("[name=one]").selectedIndex = -1)],
     ["a select with multiple and one choice", "[name=many]", ["x"], () => choose("[name=many]", "x")],
     ["a select with multiple and no choice", "[name=many]", [], () => {}],
-    // A message as JSON has only the last choice, so this edit does not count as sent.
-    ["a select with multiple and two choices", "[name=many]", ["x", "y"], () => choose("[name=many]", "x", "y"), JSON_HAS_THE_LAST],
+    // M5e decision 15: each message has all choices, and fields with one name send a list.
+    ["a select with multiple and two choices", "[name=many]", ["x", "y"], () => choose("[name=many]", "x", "y")],
     ["the last of two fields with one name", "#t2", "b", () => (find<HTMLInputElement>("#t2").value = "b")],
   ])("%s", (_, selector, shown, change, sent = shown) => {
     change();
     expect(sentValue(find<HTMLInputElement>(selector), data(), shown, true)).toEqual(sent);
   });
 
-  it("the first of two fields with one name counts as sent only if the message has its text", () => {
+  it("the first of two fields with one name counts as sent, because the message has its text", () => {
     find<HTMLInputElement>("#t1").value = "a";
     find<HTMLInputElement>("#t2").value = "b";
-    expect(sentValue(find<HTMLInputElement>("#t1"), data(), "a", true)).toBe(kind === "a message as JSON" ? "b" : "a");
+    expect(sentValue(find<HTMLInputElement>("#t1"), data(), "a", true)).toBe("a");
   });
 });
 

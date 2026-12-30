@@ -13,6 +13,7 @@
 import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
 import { isOpenPopover } from "./open-state";
+import { call, get, hasAttribute, idOf, set } from "../utils/read-node";
 
 interface HashLinkHandler {
   matches(el: Element): boolean;
@@ -24,31 +25,31 @@ interface HashLinkHandler {
 const handlers: HashLinkHandler[] = [
   {
     matches: (el) => el instanceof HTMLDialogElement,
-    isOpen: (el) => (el as HTMLDialogElement).open,
-    open: (el) => (el as HTMLDialogElement).showModal(),
-    close: (el) => (el as HTMLDialogElement).close(),
+    isOpen: (el) => get(el as HTMLDialogElement, "open"),
+    open: (el) => call(el as HTMLDialogElement, "showModal"),
+    close: (el) => call(el as HTMLDialogElement, "close"),
   },
   {
     matches: (el) =>
-      el instanceof HTMLElement && el.hasAttribute("popover"),
+      el instanceof HTMLElement && hasAttribute(el, "popover"),
     isOpen: (el) => isOpenPopover(el),
     open: (el) => {
-      if (typeof (el as any).showPopover === "function")
-        (el as HTMLElement).showPopover();
+      if (typeof get(el as HTMLElement, "showPopover") === "function")
+        call(el as HTMLElement, "showPopover");
     },
     close: (el) => {
-      if (typeof (el as any).hidePopover === "function")
-        (el as HTMLElement).hidePopover();
+      if (typeof get(el as HTMLElement, "hidePopover") === "function")
+        call(el as HTMLElement, "hidePopover");
     },
   },
   {
     matches: (el) => el instanceof HTMLDetailsElement,
-    isOpen: (el) => (el as HTMLDetailsElement).open,
+    isOpen: (el) => get(el as HTMLDetailsElement, "open"),
     open: (el) => {
-      (el as HTMLDetailsElement).open = true;
+      set(el as HTMLDetailsElement, "open", true);
     },
     close: (el) => {
-      (el as HTMLDetailsElement).open = false;
+      set(el as HTMLDetailsElement, "open", false);
     },
   },
 ];
@@ -89,9 +90,9 @@ function handleClick(e: Event): void {
 function handleClose(e: Event): void {
   const el = e.target;
   if (!(el instanceof Element)) return;
-  if (!el.id) return;
+  if (!idOf(el)) return;
   if (!findHandler(el)) return;
-  if (location.hash !== "#" + el.id) return;
+  if (location.hash !== "#" + idOf(el)) return;
 
   history.replaceState(null, "", location.pathname + location.search);
 }
@@ -99,16 +100,16 @@ function handleClose(e: Event): void {
 function handleToggle(e: Event): void {
   const el = e.target;
   if (!(el instanceof Element)) return;
-  if (!el.id) return;
+  if (!idOf(el)) return;
 
   const handler = findHandler(el);
   if (!handler) return;
 
   if (handler.isOpen(el)) {
-    if (location.hash === "#" + el.id) return;
-    history.pushState(null, "", "#" + el.id);
+    if (location.hash === "#" + idOf(el)) return;
+    history.pushState(null, "", "#" + idOf(el));
   } else {
-    if (location.hash !== "#" + el.id) return;
+    if (location.hash !== "#" + idOf(el)) return;
     history.replaceState(null, "", location.pathname + location.search);
   }
 }
@@ -120,7 +121,7 @@ function handlePopstate(): void {
   // (multiple can be open at once) and should not be swept closed.
   document.querySelectorAll("dialog, [popover]").forEach((el) => {
     const handler = findHandler(el);
-    if (handler && handler.isOpen(el) && el.id !== id) handler.close(el);
+    if (handler && handler.isOpen(el) && idOf(el) !== id) handler.close(el);
   });
 
   if (id) {

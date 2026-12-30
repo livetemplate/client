@@ -37,6 +37,7 @@
 import type { Changes } from "./state/changes";
 import { lvtSelector } from "./utils/lvt-selector";
 import { createLogger } from "./utils/logger";
+import { contains, findAll, getAttribute, isInPage, nameOf } from "./utils/read-node";
 
 const logger = createLogger({ scope: "AttributeRegistry" });
 
@@ -120,20 +121,6 @@ interface BaseHandler {
    * makes it unrelocatable and the registry a half-interface.
    */
   dispose?(): void;
-
-  /**
-   * Extra DOM event types the core event delegator should listen for, so that
-   * `lvt-on:<type>="Action"` reaches the server for an event the built-in set
-   * does not cover — typically a custom element's own event.
-   *
-   * Only widens the delegator's listener set; routing is unchanged, because a
-   * second delegator would fork the action protocol. Must be lowercase: HTML
-   * parsers lowercase attribute names, so `lvt-on:myEvent` can only ever be
-   * found as `lvt-on:myevent`, and an uppercase type here could never match.
-   * The event must bubble (and be `composed` if dispatched inside a shadow
-   * root) — the listener is on `document`.
-   */
-  delegatedEvents?: string[];
 
   // Reserved: per-element questions of an update (state/page-hooks.ts).
   // Deferred, not designed. Every extension point on this interface is an
@@ -257,8 +244,6 @@ export interface RegistryRoot {
   /** The client's wrapper, read at call time — it is replaced on navigation. */
   root(): Element | null;
   send: SendFn;
-  /** Called when a registration widens the delegated event set. */
-  delegatedEventsChanged?(): void;
   /** Handlers owned by this client rather than the module registry. */
   handlers?(): readonly AttributeHandler[];
 }
@@ -564,25 +549,9 @@ export function registerAttribute(handler: AttributeHandler): void {
     );
   }
 
-  const extraEvents = handler.delegatedEvents ?? [];
-  for (const type of extraEvents) {
-    if (!isListenableEventType(type)) {
-      logger.warn(
-        `registerAttribute("${handlerName(handler)}"): delegatedEvents entry ${JSON.stringify(type)} ` +
-          `can never match — lvt-on: attribute names are lowercased by the HTML parser, so the ` +
-          `event type must be a non-empty lowercase string. Ignored.`
-      );
-    }
-  }
-
   resolved.set(handler, { category: deriveCategory(handler), selector });
 
-  const eventCountBefore = extraEvents.length > 0 ? registeredDelegatedEvents().length : 0;
   registry.push(handler);
-
-  if (extraEvents.length > 0 && registeredDelegatedEvents().length > eventCountBefore) {
-    for (const liveRoot of liveRoots) liveRoot.delegatedEventsChanged?.();
-  }
 
   // Late-registration catch-up.
   //
@@ -698,22 +667,6 @@ export function runConnectPass(
   for (const handler of handlers) {
     if (isDeclarative(handler) || handler.runOnConnect) runHandler(handler, roots, send);
   }
-}
-
-/** The extra event types registered handlers asked the delegator to listen for. */
-export function registeredDelegatedEvents(): string[] {
-  const types = new Set<string>();
-  for (const handler of registry) {
-    for (const type of handler.delegatedEvents ?? []) {
-      if (isListenableEventType(type)) types.add(type);
-    }
-  }
-  return Array.from(types);
-}
-
-/** Whether an lvt-on: attribute could ever name this event type (see `delegatedEvents`). */
-function isListenableEventType(type: unknown): type is string {
-  return typeof type === "string" && type !== "" && type === type.toLowerCase();
 }
 
 /**
@@ -888,7 +841,7 @@ export function teardownHandler(handler: AttributeHandler, root: Element): void 
   const map = trackedMap(handler);
   if (!handler.onElementRemoved && map.size === 0) return;
   for (const el of Array.from(map.keys())) {
-    if (root.contains(el) || !el.isConnected) {
+    if (contains(root, el) || !isInPage(el)) {
       untrack(handler, map, el);
     }
   }
@@ -944,7 +897,7 @@ function dispatchDeclarative(
   // The client notes only new attributes whose name starts with lvt-.
   const { selector } = resolved.get(handler)!;
   const changes = attribute.toLowerCase().startsWith("lvt-") ? roots.changes : undefined;
-  const matches = changes?.find(selector) ?? roots.scanRoot.querySelectorAll(selector);
+  const matches = changes?.find(selector) ?? findAll(roots.scanRoot, selector);
   for (const el of matches) {
     let entry = seen.get(el);
 
@@ -955,12 +908,12 @@ function dispatchDeclarative(
       entry.wrapperRoot = roots.wrapperRoot;
     } else {
       // Every handler needed this check, so it stopped being the author's job.
-      if (!el.getAttribute(attribute)) {
+      if (!getAttribute(el, attribute)) {
         const warned = warnedEmptySet(handler);
         if (!warned.has(el)) {
           warned.add(el);
           logger.warn(
-            `${attribute} on <${el.tagName.toLowerCase()}> has an empty value; skipping. ` +
+            `${attribute} on <${nameOf(el).toLowerCase()}> has an empty value; skipping. ` +
               `An attribute handler's value is its configuration — an empty one is a template bug.`
           );
         }
@@ -987,7 +940,7 @@ function dispatchDeclarative(
   if (!wantsEvery) return;
   for (const [el, { ctx }] of Array.from(seen)) {
     // Another client on the page can have elements of this handler too.
-    if (!roots.scanRoot.contains(el)) continue;
+    if (!contains(roots.scanRoot, el)) continue;
     try {
       handler.onElement!(el, ctx);
     } catch (error) {
@@ -1010,7 +963,7 @@ function makeElementContext(
 ): ElementContext {
   return {
     get value(): string {
-      return el.getAttribute(handler.attribute) || "";
+      return getAttribute(el, handler.attribute) || "";
     },
     get send(): SendFn | undefined {
       return entry.send;
@@ -1050,7 +1003,7 @@ function sweep(handler: DeclarativeHandler, seen: Map<Element, ElementEntry>): v
     // the two halves disagree — the scan refuses to arm an empty element while
     // the sweep insists an emptied one is still live — and a handler wired for
     // `{{.ShareURL}}` keeps its listeners after the URL goes away.
-    if (el.isConnected && el.getAttribute(handler.attribute)) continue;
+    if (isInPage(el) && getAttribute(el, handler.attribute)) continue;
     untrack(handler, seen, el);
   }
 }

@@ -235,10 +235,7 @@ describe("handleNavigationResponse", () => {
         .spyOn(client, "connect")
         .mockReturnValue(new Promise(() => {}));
       // Spy on the real internal setup methods
-      const eventSetupSpy = jest.spyOn(
-        (client as any).eventDelegator,
-        "setupEventDelegation"
-      );
+      const eventSetupSpy = jest.spyOn(client as any, "attachActions");
       const linkSetupSpy = jest.spyOn(
         (client as any).linkInterceptor,
         "setup"
@@ -346,8 +343,8 @@ describe("handleNavigationResponse", () => {
       expect(document.title).toBe("Initial Title");
     });
 
-    it("keeps the title when updateDocumentTitle is false", () => {
-      const embedded = new LiveTemplateClient({ updateDocumentTitle: false });
+    it("keeps the title of a page with an embedded app", () => {
+      const embedded = new LiveTemplateClient({ embedded: true });
       (embedded as any).wrapperElement = wrapper;
       jest.spyOn(embedded, "connect").mockResolvedValue(undefined);
       const html = [
@@ -412,27 +409,26 @@ describe("handleNavigationResponse", () => {
         (client as any).linkInterceptor,
         "teardownForWrapper"
       );
-      const eventTeardownSpy = jest.spyOn(
-        (client as any).eventDelegator,
-        "teardownForWrapper"
-      );
+      const send = jest.spyOn(client as any, "send").mockImplementation(() => {});
+      (client as any).attachActions((client as any).wrapperElement);
 
       const html = [
         "<html><body>",
-        "<div><p>Plain HTML page</p></div>",
+        '<div><button name="go">Plain HTML page</button></div>',
         "</body></html>",
       ].join("");
 
       callHandleNavigationResponse(html);
 
-      // Both teardown methods must be called with the old wrapper ID
-      // before the fallback path re-registers listeners.
+      // The link listeners of the old wrapper ID go before the fallback adds
+      // listeners again. The events code has one set for each root element.
       expect(linkTeardownSpy).toHaveBeenCalledWith("lvt-handler-a");
-      expect(eventTeardownSpy).toHaveBeenCalledWith("lvt-handler-a");
+      document.querySelector<HTMLButtonElement>('button[name="go"]')!.click();
+      expect(send).toHaveBeenCalledTimes(1);
 
+      (client as any).detachActions();
       disconnectSpy.mockRestore();
       linkTeardownSpy.mockRestore();
-      eventTeardownSpy.mockRestore();
     });
   });
 

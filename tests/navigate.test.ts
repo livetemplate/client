@@ -89,6 +89,105 @@ describe("LinkInterceptor same-pathname navigate bypass", () => {
     expect(window.location.search).toBe("?s=new-session");
   });
 
+  describe("with a save that waits for its answer", () => {
+    let saved: () => void;
+    let isWaiting: boolean;
+    const tick = () => new Promise((done) => setTimeout(done));
+    const link = (html: string) => {
+      wrapper.insertAdjacentHTML("beforeend", html);
+      return wrapper.lastElementChild as HTMLAnchorElement;
+    };
+    const isLeft = (el: HTMLElement) => {
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      const stay = (e: Event) => setTimeout(() => e.preventDefault());
+      el.addEventListener("click", stay);
+      return el.dispatchEvent(click);
+    };
+    beforeEach(() => {
+      isWaiting = true;
+      (interceptor as any).context.leaving = () => (isWaiting ? new Promise<void>((done) => (saved = done)) : undefined);
+      jest.spyOn(console, "error").mockImplementation(() => {}); // jsdom cannot load a page
+    });
+
+    it("the client asks for the next page after the answer", async () => {
+      link(`<a href="/other">o</a>`).click();
+      await tick();
+      expect(fetchMock).not.toHaveBeenCalled();
+      saved();
+      await tick();
+      expect(fetchMock.mock.calls.map(([href]: [string]) => new URL(href).pathname)).toEqual(["/other"]);
+    });
+
+    it("a second link in this time takes the place of the first one", async () => {
+      link(`<a href="/one">1</a>`).click();
+      const first = saved;
+      link(`<a href="/two">2</a>`).click();
+      [first, saved].forEach((end) => end());
+      await tick();
+      expect(fetchMock.mock.calls.map(([href]: [string]) => new URL(href).pathname)).toEqual(["/two"]);
+    });
+
+    describe("the last link wins, also one that the browser opens", () => {
+      const app = (path: string) => `<a href="${path}">a</a>`;
+      const browser = (path: string) => `<a href="${path}" lvt-nav:no-intercept>b</a>`;
+      let opened: string[];
+      let ends: (() => void)[];
+      beforeEach(() => {
+        [opened, ends] = [[], []];
+        const all = ends;
+        fetchMock.mockResolvedValue({ ok: true, text: async () => "" });
+        (interceptor as any).context.leaving = () => new Promise<void>((done) => all.push(done));
+        // jsdom has no way to watch location.assign, but it says which page it cannot open.
+        jest.spyOn(console, "error").mockImplementation((error: any) => void opened.push(String(error?.message ?? error)));
+      });
+      const go = async (...html: string[]) => {
+        html.map(link).forEach((el) => el.click());
+        ends.forEach((end) => end());
+        await tick();
+        await tick();
+        return [fetchMock.mock.calls.map(([href]: [string]) => new URL(href).pathname), opened.filter((text) => /navigation/.test(text)).length];
+      };
+
+      it("both of the browser", async () => expect(await go(browser("/one"), browser("/two"))).toEqual([[], 1]));
+      it("first the browser", async () => expect(await go(browser("/one"), app("/two"))).toEqual([["/two"], 0]));
+      it("first the client", async () => expect(await go(app("/one"), browser("/two"))).toEqual([[], 1]));
+      it("the second one is of a different site", async () => {
+        const out = link(`<a href="https://example.com/x">x</a>`);
+        out.addEventListener("click", (e) => setTimeout(() => e.preventDefault()));
+        link(browser("/one")).click();
+        out.click();
+        await tick();
+        const before = opened.length; // jsdom also tries to open this one
+        ends.forEach((end) => end());
+        await tick();
+        expect(opened.length).toBe(before);
+      });
+      it.each(["mailto:a@example.com", "tel:123"])("%s does not end the first one", async (href) => {
+        link(browser("/one")).click();
+        const other = link(`<a href="${href}">m</a>`);
+        other.addEventListener("click", (e) => setTimeout(() => e.preventDefault()));
+        other.click();
+        await tick();
+        const before = opened.length;
+        ends.forEach((end) => end());
+        await tick();
+        expect(opened.length).toBe(before + 1);
+      });
+      it("a new tab does not end the first one", async () => {
+        expect(await go(browser("/one"), `<a href="/two" target="_blank">t</a>`)).toEqual([[], 1]);
+      });
+    });
+
+    it("the browser also waits with a link that it opens itself", async () => {
+      const el = link(`<a href="/other" lvt-nav:no-intercept>o</a>`);
+      expect(isLeft(el)).toBe(false);
+      expect(isLeft(link(`<a href="${window.location.pathname}${window.location.search}#part" lvt-nav:no-intercept>part</a>`))).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+      isWaiting = false;
+      expect(isLeft(el)).toBe(true);
+    });
+  });
+
   it("different-pathname link click goes through fetch, not navigate", async () => {
     const link = document.createElement("a");
     link.href = "/other-page";

@@ -192,7 +192,7 @@ describe("The end of a session (close code 4001)", () => {
   });
 
   it("only connects again if a different page has the app inside", async () => {
-    await connect({ updateDocumentTitle: false });
+    await connect({ embedded: true });
     mockSockets[0].simulateClose(4001);
     await wait(900);
     expect(mockSockets).toHaveLength(1);
@@ -205,7 +205,7 @@ describe("The end of a session (close code 4001)", () => {
   });
 
   it("takes all of the user out of a page that cannot load again", async () => {
-    await connect({ updateDocumentTitle: false });
+    await connect({ embedded: true });
     type("pass", "SECRET");
     client.send({ action: "save", data: { pass: "SECRET" } });
     type("title", "SECRET"); // the save of it waits
@@ -290,7 +290,7 @@ describe("The end of a session (close code 4001)", () => {
   });
 
   it("drops an event that waits, also without an update between", async () => {
-    await connect({ updateDocumentTitle: false });
+    await connect({ embedded: true });
     const input = document.createElement("input");
     input.setAttribute("lvt-on:input", "search");
     input.setAttribute("lvt-mod:debounce", "3000");

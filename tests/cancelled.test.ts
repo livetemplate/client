@@ -1,4 +1,4 @@
-import { EventDelegator } from "../dom/event-delegation";
+import { Delegation as EventDelegator, type DelegationContext as EventDelegationContext } from "./helpers/delegation";
 import { setupHashLink, teardownHashLink } from "../dom/hash-link";
 import { setupInvokerPolyfill, teardownInvokerPolyfill } from "../dom/invoker-polyfill";
 import { LinkInterceptor } from "../dom/link-interceptor";
@@ -49,11 +49,8 @@ function click(selector: string) {
 let leftToBrowser = false;
 
 function context(root: () => Element, sender = send): any {
-  const handlers = new WeakMap();
   return {
     getWrapperElement: root,
-    getRateLimitedHandlers: () => handlers,
-    parseValue: (value: string) => value,
     send: sender,
     sendHTTPMultipart,
     setActiveSubmission,
@@ -289,6 +286,7 @@ describe("a listener of the page on the document that changes the page first", (
     wrapper.outerHTML = `<dialog open><div data-lvt-id="cancelled"></div></dialog>`;
     wrapper = $("[data-lvt-id]");
     page(`<form name="post" method="dialog"><input name="title" value="a"><button>x</button></form>`);
+    delegator.setupEventDelegation(); // as the client does for a new wrapper
     const close = (($("dialog") as any).close = jest.fn());
     change("submit", "form");
     click("button");
@@ -476,13 +474,13 @@ describe("data-confirm", () => {
     page(`<form name="post"><button lvt-on:click="count" data-confirm="Sure?">x</button></form>`);
     click("button");
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(actions()).toEqual(["count", "post"]);
+    expect(actions()).toEqual(["count"]); // M5e decision 4: the action of the button, and the form stays
 
     await nextTask();
     answer(false);
     $<HTMLFormElement>("form").requestSubmit($("button"));
     expect(confirm).toHaveBeenCalledTimes(2);
-    expect(actions()).toEqual(["count", "post"]);
+    expect(actions()).toEqual(["count"]);
   });
 
   it("asks one time for a click on a label, which the browser repeats on the field", () => {
@@ -640,11 +638,12 @@ describe("data-confirm", () => {
     page(`<button lvt-on:click="save" lvt-mod:throttle="500" data-confirm="Save?">x</button>`);
     click("button");
     await nextTask();
-    // The question stops all timers of the page until the user answers.
-    confirm.mockImplementation(() => {
-      now += 600;
-      return true;
-    });
+    // M5e decision 5: no question for a click that the throttle drops.
+    click("button");
+    await nextTask();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    // A question stops all timers of the page. The throttle counts the time of the clock.
+    now += 600;
     click("button");
     expect(actions()).toEqual(["save", "save"]);
   });
@@ -655,7 +654,7 @@ describe("data-confirm", () => {
       <button id="b" lvt-on:click="two" data-id="2" data-confirm="?">x</button>
       <form name="three"><button id="c" data-id="3" data-confirm="?">x</button></form>
       <p lvt-on:window:resize="four" data-id="4" data-confirm="?"></p>`);
-    delegator.setupWindowEventDelegation();
+    delegator.setupEventDelegation();
     ["#a", "#b", "#c"].forEach((id) => click(id));
     window.dispatchEvent(new Event("resize"));
     expect(send.mock.calls.map(([message]) => message.data)).toEqual([{ id: "1" }, { id: "2" }, { id: "3" }, { id: "4" }]);
@@ -671,7 +670,7 @@ describe("data-confirm", () => {
     click("button");
     other.teardownForWrapper("inner");
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled(); // M5e decision 1: the nearest root takes the event
     expect(sendInner).toHaveBeenCalledTimes(1);
   });
 });

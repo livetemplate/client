@@ -5,7 +5,6 @@
  * position in Chrome, because jsdom has no layout.
  */
 import { LiveTemplateClient } from "../livetemplate-client";
-import { trapForms } from "./helpers/trap-forms";
 
 const ROW = 20;
 const keys = Array.from({ length: 10 }, (_, i) => `k${i}`);
@@ -111,7 +110,6 @@ describe("the hold of the scroll position", () => {
 
   it("works in a form, and reads no property of it", () => {
     show(`<form id="box"><input name="animate"><div>`, "</div></form>");
-    trapForms(host);
     client.updateDOM(host, reversed);
     expect(holding()).toEqual(["box"]);
   });

@@ -1,5 +1,5 @@
 import type { Values } from "./helpers/edit-world";
-import { ClientPage } from "./helpers/edit-page";
+import { ClientPage, waitingSaves } from "./helpers/edit-page";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { mockSockets } from "./helpers/mock-connect";
 
@@ -222,8 +222,6 @@ it("a field does not keep the value of a failed update", () => {
 
 describe("a save that waits for a pause in the typing", () => {
   const wait = (name: string, value: string) => {
-    page.client.changeAutoWirer.boundFields.set(name, "value");
-    page.client.changeAutoWirer.wireElements();
     user(name, value);
   };
 
@@ -239,7 +237,7 @@ describe("a save that waits for a pause in the typing", () => {
     expect(sent().map(([action]) => action)).toEqual(["save"]);
     reply(n, { note: "" });
     expect(shows("note")).toBe("mine"); // the server never had a different value
-    expect(page.client.changeAutoWirer.waiting.size).toBe(0);
+    expect(waitingSaves()).toEqual([]);
   });
 
   it("goes out before a submit of a different form", () => {
@@ -573,9 +571,6 @@ describe("a checkbox, a radio group and a select", () => {
   });
 
   it("a button of the group that does not have the choice any more sends no save", () => {
-    const { changeAutoWirer } = page.client;
-    changeAutoWirer.boundFields.set("color", "attribute");
-    changeAutoWirer.wireElements();
     for (const color of ["red", "blue", "red"]) page.type("color", color);
     page.act("click", []);
     expect(sent()).toEqual([["change", { color: "red" }], ["other", expect.anything()]]);
@@ -594,7 +589,6 @@ describe("lvt-on:click of a checkbox or a radio button", () => {
 
   beforeEach(() => {
     page.client.updateDOM(page.wrapper, box());
-    page.client.eventDelegator.setupEventDelegation();
   });
 
   it("goes back if the server refuses it", () => {
@@ -621,6 +615,7 @@ describe("lvt-on:click of a checkbox or a radio button", () => {
 
   it("does not go back with the answer to the first of two clicks", () => {
     const first = click(el("c"));
+    page.act("automatic", ["c"]); // Change() saves a tick at once (M5e decision 14)
     const second = click(el("c"));
     answer(first, { 0: " checked" });
     expect(el("c").checked).toBe(false);
@@ -633,7 +628,6 @@ it("a save of lvt-on:input is automatic, and one of lvt-on:change is not", () =>
   const field = el("note");
   field.setAttribute("lvt-on:input", "typed");
   field.setAttribute("lvt-on:change", "chose");
-  page.client.eventDelegator.setupEventDelegation();
   user("note", "x");
   field.dispatchEvent(new Event("change", { bubbles: true }));
   const { actions } = page.client;

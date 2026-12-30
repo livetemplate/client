@@ -43,7 +43,7 @@ describe("FormLifecycleManager", () => {
     form.addEventListener("lvt:done", doneListener);
     form.addEventListener("lvt:success", successListener);
 
-    manager.setActiveSubmission(form, button, "Submit");
+    manager.setActiveSubmission(form, button, "Wait");
 
     const metadata: ResponseMetadata = { success: true, errors: {} };
     manager.handleResponse(metadata);
@@ -65,7 +65,7 @@ describe("FormLifecycleManager", () => {
     form.appendChild(input);
 
     const manager = new FormLifecycleManager();
-    manager.setActiveSubmission(form, button, "Submit");
+    manager.setActiveSubmission(form, button, "Wait");
 
     const metadata: ResponseMetadata = { success: true, errors: {} };
     manager.handleResponse(metadata);
@@ -82,7 +82,7 @@ describe("FormLifecycleManager", () => {
     form.addEventListener("lvt:done", doneListener);
     form.addEventListener("lvt:error", errorListener);
 
-    manager.setActiveSubmission(form, button, "Submit");
+    manager.setActiveSubmission(form, button, "Wait");
 
     const metadata: ResponseMetadata = {
       success: false,
@@ -101,7 +101,7 @@ describe("FormLifecycleManager", () => {
     const { form, button, dialog } = createForm();
     const manager = new FormLifecycleManager();
 
-    manager.setActiveSubmission(form, button, "Submit");
+    manager.setActiveSubmission(form, button, "Wait");
     manager.reset();
 
     const metadata: ResponseMetadata = { success: true, errors: {} };

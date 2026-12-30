@@ -3,6 +3,7 @@
  * records updates, the message with the page, its changes and the places that
  * the page keeps.
  */
+import { notesOf } from "../utils/read-node";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
@@ -312,7 +313,7 @@ describe("with a number, the client sends back what it did", () => {
     receive({ tree: { s: ["<p>", "</p>"], 0: "a" }, number: after + 1 });
     const p = wrapper.querySelector("p") as any;
     p.style.backgroundColor = "red";
-    p.__lvtHighlighting = true;
+    notesOf(p).highlighting = true;
     executeAction(p, "setAttr", "ariaExpanded:true");
     expect(receive({ tree: { 0: "a" }, number: after + 2 }).kept).toEqual([
       { path: "p", attr: "ariaexpanded", because: "page" },

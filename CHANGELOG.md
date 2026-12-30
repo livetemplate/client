@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A tab that slept or had no network at the sign-out does the same when it wakes. Core refuses it, with the code 4001 or with the status 410 and the header `X-Lvt-Ended`. The client then empties the page at once. It drops the saves that wait, the chosen files and the events with `lvt-mod:debounce`.
   - The page that signs out itself stays. The client drops the typed text and the chosen files there.
   - It never sends a form again, and it does not stop a page load that already runs.
-  - An app inside a page that it does not own, with `updateDocumentTitle: false`, empties itself and connects again. It does not load that page.
+  - An app inside a page that it does not own, with `embedded: true`, empties itself and connects again. It does not load that page.
   - Older clients connect again after up to 20 seconds, or at the next click. Then a field with the cursor can keep its text.
   - `lvt:disconnected` and `onDisconnect` come as after each other close. All other close codes work as before, also 4000 of `LiveHandler.Close`.
 
@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Direct upload arrives also if the connection breaks during it.** The storage had the file, but the server did not hear about it if the WebSocket closed and opened again. Now the client ends such an upload over HTTP. It needs a core of the same release.
   - The client sends back an encrypted text that core gave it at the start, in place of the address, the type and the size. So with a new core and an older client, a Direct upload without a WebSocket gives "upload the file again".
+- **A button with `lvt-form:disable-with` keeps the text that the server wrote while it waited.** After the answer, the client put the old text back. So a button "Pay (2)" showed "Pay (1)". It keeps this text also if it is the same as the one of `lvt-form:disable-with`.
+- **A button with an icon and `lvt-form:disable-with` has its icon again after the wait.** The client gave only the text back.
+- **The title of the tab changes also if a form on the page has the name `title`.**
+- A script can set an `lvt-` attribute on an element with `lvt-ignore` that is in the page already. The client finds it at the next update. Before, it found such an attribute only at the first update.
+- **A client that ends leaves nothing in the page.** After `disconnect()`, a click on a link or Back still ran its code.
+- **`lvt-el:toggleClass:on:success` runs one time.** After a link to another page of the app, or with two apps on one page, it ran two times and so changed nothing. This applies to each `lvt-el:` with a state of an action.
+- **In an `lvt-focus-trap` inside another one, Tab stays in the inner one.** It left the inner one, because the outer one won.
 - **`lvt-el:reset` on `success`, `done` or `error` keeps what the user typed after the send.** It also keeps it in a second form that the attribute resets. This is the rule of a successful form. A reset on a click or on a different DOM event removes all text, as before.
 - **A form with a file uses the data of its open page.** The client sends such a form over HTTP, also if the page has a WebSocket. It now also sends the name of the page and the number of the action. So core runs the action on this page, and its answer has only what changed. Before, the action ran on a new page, and the next click could write old values over its change. It needs the core release that knows `X-Lvt-Page`. With an older core, all works as before.
   - The client sends `lvt-page` in the address of the WebSocket and of the JSON request for the first page. A `POST` has the header `X-Lvt-Page`, and with a WebSocket also `X-Lvt-N`. A request to a different origin does not have them.
@@ -66,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A success empties a file input, also when the update makes its form again.** The input kept its file if it had the same `name` in the new form.
 - **After a refused or failed upload, the user can choose the same file again.** The input still showed the file that did not arrive. A browser then reports no change when the user chooses that file again, so nothing started. Now the client takes this file out of the input. Other files of the input stay. If the user chose too many files, all of them go, because none was uploaded. One case remains: with `MaxEntries: 1`, the server still counts a file whose transfer failed, and refuses the next one.
 - **A text field can become a file input with the same name.** The client copied the typed text into the file input. The browser does not allow this, so the page did not update.
-- **A form can have a field with the name `parentElement`, `parentNode` or `matches`.** Such a field hides the member of the form with the same name. With `parentElement`, a click in the form could stop the page for good. With `matches`, the page did not update.
+- **A form can have a field with any name, for example `id`, `title` or `parentElement`.** Such a field hides the member of the form with the same name. So an update could lose the cursor, or a form could stay locked. With `parentElement`, a click in the form could stop the page for good. With `matches`, the page did not update.
 - **A submit sends the files of all inputs of its form.** An input outside the form with `form="..."` was left out. An input inside the form that belongs to a different form was counted. This applies to usual file inputs and to `lvt-upload`.
 - **A submit sends only the files that its form shows.** With `AutoUpload: false`, a file that the user had replaced went too. So did the file of a different form with the same `lvt-upload` value, and a file that an update had taken out of the input.
 - **Each answer of the server goes to its own files.** If the user chose a file in two inputs with one `lvt-upload` value, or chose again before the server answered, the first file did not upload. The same happened to the first of two files with one name. The end of an upload now takes only its own file out of its input. Before, it emptied each input with this value.
@@ -167,11 +174,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One act of the user sends one action.** The element nearest to the click or the key wins. Before, a click could send two actions. **If your page needs both, do the work of both in one method.** Examples:
+  - A click on Delete in a row with `lvt-on:click` sends only `delete`. A click on a label sends its action one time.
+  - A submit button with its own `lvt-on:click` sends this action, and the form does not go out. Enter in a field still sends the form, if one of these is true: the form or this button has a name for its action, or the form has another submit button without `lvt-on:click`. If not, Enter runs the action of the button, as a click on it does.
+  - A field with `lvt-on:input` or `lvt-on:change` does not also call `Change()`. **If your `Change()` reads such a field, call the same code from both methods.**
+  - A held Enter sends a form one time. Enter while the user composes a character sends nothing.
+  - An app inside another app gets its own clicks, and the outer one does not.
+- **`Change()` gets each named field that has no `lvt-on:input` or `lvt-on:change` of its own.** It never gets a password, a file or a private field, and nothing from a form with `lvt-form:no-intercept`. `lvt-mod:debounce` sets its pause.
+  - It also gets nothing from an element with `lvt-ignore`, because this part belongs to your script. Before, it got a select there, and a field whose value the template wrote. Such a field still goes with its form, and a script can send its value with an `lvt-on:input` on the field.
+- **A save that waits for a pause goes out before the click that comes after it.** So the text goes into its own record, also if the click opens another one. Before, it went last, or got lost. A link to another page waits for the answer to the save, for at most one second. So the next page shows the text. If the user clicks another link in this time, only the last link opens. If the user presses Back in this time, the browser can go one page further back than before.
+- **`lvt-on:window:click` and `lvt-on:window:submit` also get a click or a submit that the client takes itself,** for example a link to a page of the app, or a button with an action. Before, `lvt-on:window:click` never ran, also for a click on a plain text. An event that a script of the page stops still gives nothing.
+  - **Put the listener inside the `{{if}}` that shows the menu.** If it is always in the page, the click that opens the menu also closes it:
+
+    ```html
+    <button name="open">Menu</button>
+    {{if .IsOpen}}<ul lvt-on:window:click="close"><li>...</li></ul>{{end}}
+    ```
+- **A page script that replaces `liveTemplateClient.send` and drops a message must not use `lvt-form:disable-with` for this message.** No answer comes, so the button stays locked, and a form with a `<fieldset>` stays locked too. This now also applies to a button outside a form.
+- **`lvt-on:` works with each event name,** for example `dblclick`, `paste`, `focus` or an event of your own script. A name that was not in a list did nothing. `delegatedEvents` of `registerAttribute` has no effect any more.
+- **A `<select multiple>` and several fields with one name arrive as a list.** A checkbox with `lvt-on:change` sends its value, and `false` without the tick. An element with `lvt-on:change` around a field sends the name and the value of the field.
+- **A throttled field sends its last value too.** A slider with `lvt-mod:throttle` stopped at an old value.
+- **The browser sends a form that is not for the app,** for example a search with `method="get"` and an `action`, or a form to a different server.
+- **`embedded: true` replaces `updateDocumentTitle: false`.** The option is for an app inside a page that is not its own. Such an app now changes nothing outside its element, also not the address. It does nothing at Back and at the part of the address behind `#`. TypeScript shows an error for the old name, but JavaScript does not. A link of the app with a new query shows in the app, and the browser opens each other link.
+- **An import of the npm package connects nothing.** `new LiveTemplateClient()` and `connect()` start it. Before, the import also connected the first app of the page. The file for the script tag, `dist/livetemplate-client.browser.js`, still does this, and so does `import "@livetemplate/client/browser"`. The package also exports `attachEvents`, for a page with a connection of its own.
+- **`lvt-fx:highlight` flashes only if the update changed something in the element, or if the element is new.** Before, each update flashed all of them, and so did the start of the page.
 - **An update that changes only texts is quicker.** The client writes the text where it was the last time, if nothing else on the page changed. A page can have the same number in more places. On a small page, it takes 0.09 ms and not 0.18 ms in Chrome. The first change after a script moved a row in 1,000 rows takes 5 ms and not 7 ms.
 - **A text that the server did not accept stays in its field, also if the server then changes the value.** If your action refuses a text and wants it gone, call `ctx.ResetField("name")`. Before, a changed value replaced the text.
 - **A dialog that the user closed does not open again by itself.** If the server still renders `open`, call `ctx.ResetField` with the `id` of the dialog in the action that opens it.
 - **`data-confirm` is not data any more.** Its text came to the server as `confirm`. If your action reads `confirm`, use a different name, such as `data-confirmed`. If a script of your page already asks with `data-confirm`, remove it, because the user then gets two questions.
-- **The value of a form field goes to the server as text, as the user typed it.** `10` came as a number and `true` as a bool, so core had to guess the text again. Spaces at the ends stay too. A checkbox is still a bool, and several with the same name are a list. The value of a button and of a `data-*` attribute is still a number or a bool when its text looks like one. An app must use the core version that names this client: an older core reads 0 from ` 10 ` with `GetInt`.
+- **The value of a form field goes to the server as text, as the user typed it.** `10` came as a number and `true` as a bool, so core had to guess the text again. Spaces at the ends stay too. A checkbox is still a bool, and several with the same name are a list. The value of a button and of a `data-*` attribute is text too, so `data-zip="01234"` keeps its zero. `GetInt` and `Bind` of core give the types. An app must use the core version that names this client: an older core reads 0 from ` 10 ` with `GetInt`.
 - **Each action over the WebSocket has a number, `n`.** Core repeats it as `answers` in the reply, and in the later results of the action. So the client knows which of its actions still wait for their answer.
 - **The object that you give to `updateDOM` belongs to the client.** The client keeps parts of it, so do not change it after the call. Make a new object for each update.
 - **`updateDOM` says if the update failed.** Its result has `ok`, and after an error also `failed` with the `stage` and the reason. It throws no error. An app that gives it the messages of its own connection must then send it the full tree.
@@ -194,6 +225,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 No app that we know uses one of these.
 
+- **`lvt-debounce` and `lvt-form:action`.** Use `lvt-mod:debounce`, and the `name` of the button or of the form.
 - **`data-lvt-force-update`.** The server's value wins by the usual rules, for example when it renders another `checked` than last time. `ctx.ResetField` shows it at once.
 - **`lvt-mounted`, `lvt-updated` and `lvt-destroyed`.** Register an attribute with `registerAttribute` instead. The client no longer runs JavaScript from an attribute of the page.
 - **`lvt-fx:{effect}:on:{trigger}`.** The effects run after every update. For a DOM event or a state of an action, use a class with `lvt-el:addClass:on:{trigger}`.

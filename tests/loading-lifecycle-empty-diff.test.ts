@@ -46,7 +46,7 @@ describe("loading lifecycle on an empty-diff response", () => {
     (client as any).formLifecycleManager.setActiveSubmission(
       form,
       button,
-      button.textContent
+      "Wait"
     );
 
     let doneFired = false;

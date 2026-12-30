@@ -1,8 +1,7 @@
 import { closest, formElements } from "../dom/form-methods";
+import { get, getAttribute as attr, hasAttribute as has, localNameOf } from "../utils/read-node";
 
-/** These two also work for a form with a control named "getAttribute" or "hasAttribute". */
-export const attr = (el: Element, name: string): string | null => Element.prototype.getAttribute.call(el, name);
-export const has = (el: Element, name: string): boolean => Element.prototype.hasAttribute.call(el, name);
+export { attr, has };
 
 export type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
@@ -17,7 +16,7 @@ export const isBox = (el: Element): el is HTMLInputElement =>
 export const isChoice = (el: Element): boolean => el instanceof HTMLSelectElement || isBox(el);
 
 /** For example <sl-input>. Its value can come later, when its script runs. */
-export const isCustom = (el: Element): boolean => !(el instanceof HTMLFormElement) && el.localName.includes("-");
+export const isCustom = (el: Element): boolean => !(el instanceof HTMLFormElement) && localNameOf(el).includes("-");
 
 /** The form that this button sends, or null. */
 export function sentForm(el: Element): HTMLFormElement | null {
@@ -117,7 +116,7 @@ export const warnPrivate = (form: Element): void =>
 
 /** A custom element can have no `form`, or only the id of one. Then it is the form around it. */
 export function formOf(field: Element): HTMLFormElement | null {
-  const form: unknown = (field as HTMLInputElement).form;
+  const form: unknown = get(field as HTMLInputElement, "form");
   if (form === null || form instanceof HTMLFormElement) return form;
   const named = typeof form === "string" && form ? document.getElementById(form) : null;
   return named instanceof HTMLFormElement ? named : closest(field, "form") as HTMLFormElement | null;

@@ -22,7 +22,7 @@ describe("LiveTemplateClient live title", () => {
     jest.restoreAllMocks();
   });
 
-  async function connected(options: { updateDocumentTitle?: boolean } = {}): Promise<void> {
+  async function connected(options: { embedded?: boolean } = {}): Promise<void> {
     const wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "test-live-title");
     wrapper.innerHTML = "<p>3 unread</p>";
@@ -47,6 +47,19 @@ describe("LiveTemplateClient live title", () => {
     await connected();
     receive({ title: "(3) Inbox" });
     expect(document.title).toBe("(3) Inbox");
+  });
+
+  it("sets it also if a form has the name title, which hides document.title", async () => {
+    await connected();
+    const title = () => Object.getOwnPropertyDescriptor(Document.prototype, "title")!.get!.call(document);
+    // The browser does this, and jsdom does not.
+    Object.defineProperty(document, "title", { value: document.createElement("form"), configurable: true });
+    try {
+      receive({ title: "(3) Inbox" });
+    } finally {
+      delete (document as any).title;
+    }
+    expect(title()).toBe("(3) Inbox");
   });
 
   it("leaves the title alone when an update carries none", async () => {
@@ -97,30 +110,30 @@ describe("LiveTemplateClient live title", () => {
     expect(document.title).toBe("Inbox · read");
   });
 
-  describe("with updateDocumentTitle: false", () => {
+  describe("with embedded: true", () => {
     // An app embedded in a page that it does not own, as a docs page that
     // embeds a widget: the host page keeps its own title.
 
     it("leaves document.title alone on a WebSocket update", async () => {
-      await connected({ updateDocumentTitle: false });
+      await connected({ embedded: true });
       receive({ title: "(3) Inbox" });
       expect(document.title).toBe("Inbox");
     });
 
     it("leaves the attributes of <html> alone", async () => {
-      await connected({ updateDocumentTitle: false });
+      await connected({ embedded: true });
       receive({ tags: { html: { lang: "de" } } });
       expect(document.documentElement.attributes).toHaveLength(0);
     });
 
     it("still applies the tree of that update", async () => {
-      await connected({ updateDocumentTitle: false });
+      await connected({ embedded: true });
       receive({ title: "(3) Inbox" });
       expect(document.body.textContent).toContain("x");
     });
 
     it("leaves document.title alone on an action's HTTP response", async () => {
-      await connected({ updateDocumentTitle: false });
+      await connected({ embedded: true });
       (globalThis.fetch as jest.Mock).mockImplementation(() =>
         Promise.resolve({
           ok: true,

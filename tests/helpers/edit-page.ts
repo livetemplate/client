@@ -1,6 +1,7 @@
 import { LiveTemplateClient } from "../../livetemplate-client";
 import { HELD_WHILE_PART_TYPED, type Value } from "../../state/user-edits";
 import { setOrigin } from "../../state/origins";
+import { Line } from "../../events/line";
 import type { Answer, EditPage, Values } from "./edit-world";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./mock-connect";
 
@@ -14,8 +15,16 @@ const S = [
   `>${COLORS[0]}<input type="radio" name="color" value="${COLORS[0]}" `, `><input type="radio" name="color" value="${COLORS[1]}" `,
   `><select multiple name="tags"><option `, `>${TAGS[0]}</option><option `, `>${TAGS[1]}</option><option `, `>${TAGS[2]}</option></select>`,
   `</form><button name="other">Other</button>`,
-  // The saves only go out when a test says so.
-].map((html) => html.replace(/<(input|textarea|select) /g, `<$1 lvt-debounce="3600000" `));
+];
+
+/** The saves only go out when a test says so: each one waits for a pause that does not come. */
+let line: any;
+const add = Line.prototype.add;
+Line.prototype.add = function (this: Line, held, wait) {
+  line = this;
+  return add.call(this, held, held.act.automatic ? 3600000 : wait);
+};
+export const waitingSaves = (): { held: { act: { field?: Element } } }[] => line?.line ?? [];
 const slots = (v: Values, min: string, text: string): string[] => {
   const when = (is: boolean, mark: string) => (is ? mark : "");
   return [
@@ -142,15 +151,14 @@ export class ClientPage implements EditPage {
 
   act(by: "automatic" | "click" | "submit", names: string[], box?: string): number {
     const { client } = this;
-    const { waiting } = client.changeAutoWirer;
     if (by !== "automatic") this.send(document.body, "pointerdown");
     if (by === "automatic") {
-      for (const [el, { send, timer }] of waiting) {
-        if (el.name !== names[0]) continue;
-        clearTimeout(timer);
-        waiting.delete(el);
-        if (el.type === "radio" && !el.checked) continue;
-        send();
+      const save = waitingSaves().find(({ held }) => {
+        const field = held.act.field as HTMLInputElement | undefined;
+        return field?.name === names[0] && !(field.type === "radio" && !field.checked); // that one sends nothing
+      });
+      if (save) {
+        line.isDue(save);
         return client.actions.newest;
       }
       const { value } = this.shows(names[0]);
@@ -161,10 +169,7 @@ export class ClientPage implements EditPage {
     } else if (by === "submit") {
       // The client sends a save that waits before the submit, if the form leaves out the field, as a
       // select without a choice. The world knows one action for each submit.
-      for (const [el, { timer }] of waiting) {
-        clearTimeout(timer);
-        waiting.delete(el);
-      }
+      line?.remove(() => true);
       this.field("save").dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
     } else if (!box) {
       this.field("other").click();
@@ -173,10 +178,13 @@ export class ClientPage implements EditPage {
   }
 
   timeIsOver(name: string): void {
-    this.client.changeAutoWirer.forget(this.field(name));
+    this.client.events.forget(this.field(name));
   }
 
   close(): void {
+    // The world has no model of the flush at a break (M5e decision 10): here the saves still wait, as
+    // the world says. events.test.ts and client-duties.test.ts have the flush.
+    line?.remove(() => true);
     mockSockets[mockSockets.length - 1].close();
   }
 

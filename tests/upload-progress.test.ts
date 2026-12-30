@@ -1,4 +1,5 @@
 /** The progress of the files of a field, which the client shows itself. */
+import * as read from "../utils/read-node";
 import { PageHooks } from "../state/page-hooks";
 import { UploadProgress } from "../upload/progress";
 import { PatchPage } from "./helpers/patch-page";
@@ -119,7 +120,7 @@ it("an input that goes takes its progress with it", () => {
   progress.sent(inputs()[0], [file], 1, 2);
   update({ s: [`<form>`, `${bar}</form>`], 0: "" });
   expect(bars()).toEqual(["0"]);
-  const search = jest.spyOn(Element.prototype, "querySelectorAll");
+  const search = jest.spyOn(read, "findAll");
   progress.show();
   expect(search.mock.calls.length).toBe(0);
   search.mockRestore();

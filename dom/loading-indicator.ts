@@ -1,3 +1,5 @@
+import { call, firstOf, removeNode } from "../utils/read-node";
+
 /**
  * Handles showing and hiding the global LiveTemplate loading indicator.
  *
@@ -52,19 +54,17 @@ export class LoadingIndicator {
           100% { background-position: -200% 0; }
         }
       `;
-      document.head.appendChild(style);
+      call(document.head, "appendChild", style);
     }
 
-    document.body.insertBefore(bar, document.body.firstChild);
+    call(document.body, "insertBefore", bar, firstOf(document.body));
     this.bar = bar;
   }
 
   hide(): void {
     if (!this.bar) return;
 
-    if (this.bar.parentNode) {
-      this.bar.parentNode.removeChild(this.bar);
-    }
+    removeNode(this.bar);
     this.bar = null;
   }
 

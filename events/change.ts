@@ -1,4 +1,5 @@
-import { formElements, queryAll } from "../dom/form-methods";
+import { closest, formElements, queryAll } from "../dom/form-methods";
+import { contains, documentOf, get } from "../utils/read-node";
 import { redactedKeys } from "../dom/redact";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import { attr, formOf, has, isChoice, isCustom, isField, isOfBrowser, msOf } from "./forms";
@@ -23,38 +24,47 @@ export class ChangeFields {
 
   constructor(private readonly root: Element) {}
 
-  scan(el: Element): void {
-    const all = [el, ...queryAll(el, "[name]")];
+  scan(el: Element, isAlone = false): void {
+    const all = [el, ...(isAlone ? [] : queryAll(el, "[name]:not(button)"))];
     all.forEach((field) => this.note(field));
     for (const field of all) {
-      if (!canSave(field) || NO_TEXT.includes((field as HTMLInputElement).type)) continue;
-      if (!this.known.has(field) && !(field as HTMLInputElement).value && !(this.lastOf(field) && this.like(field).some((other) => this.passwords.has(other)))) this.empty.set(field, ++this.count);
+      if (this.known.has(field) || !canSave(field) || NO_TEXT.includes(get(field as HTMLInputElement, "type"))) continue;
+      if (!get(field as HTMLInputElement, "value") && !(this.lastOf(field) && this.like(field).some((other) => this.passwords.has(other)))) this.empty.set(field, ++this.count);
       this.known.add(field);
     }
   }
 
   /** The pause of the save, or null if the field does not save itself at this event. */
   pauseOf(e: Event, field: Element, isInRoot: boolean): number | null {
-    const { type } = field as HTMLInputElement;
+    const type = get(field as HTMLInputElement, "type");
     const isOurs = this.known.has(field) || (isInRoot && canSave(field) && !NO_TEXT.includes(type));
     if (!isOurs || type === "file" || e.type !== (isChoice(field) ? "change" : "input")) return null;
-    if (this.isPrivate(field)) return null;
-    if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change")) return null;
-    const form = formOf(field);
-    if (form && isOfBrowser(form)) return null;
+    if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change") || !this.canSend(field)) return null;
     if (isChoice(field)) return 0;
     return msOf(field, "lvt-mod:debounce") ?? DEFAULT_CHANGE_DEBOUNCE_MS;
   }
 
-  /** The value stays in the browser. A script or an update can make a field private while its save waits. */
-  isPrivate(field: Element): boolean {
+  /** Asked at the start of the typing and when the save goes: a script or an update can change the field or its form while the save waits. */
+  canSend(field: Element): boolean {
+    const form = formOf(field);
+    return !this.isPrivate(field) && !this.isOfScript(field) && !(form && isOfBrowser(form));
+  }
+
+  /** The app gave this part to its script. The app itself can be in such a part of a page. */
+  isOfScript(field: Element): boolean {
+    const part = closest(field, "[lvt-ignore]");
+    return !!part && part !== this.root && contains(this.root, part);
+  }
+
+  /** The value stays in the browser. */
+  private isPrivate(field: Element): boolean {
     this.note(field);
     // The redactor would send a sentinel for a key that a private field shares.
-    return this.isPassword(field) || completes(field, /^(cc-.*|one-time-code|current-password)$/) || has(field, "data-lvt-redact") || redactedKeys(field.ownerDocument).has(attr(field, "name")!);
+    return this.isPassword(field) || completes(field, /^(cc-.*|one-time-code|current-password)$/) || has(field, "data-lvt-redact") || redactedKeys(documentOf(field)).has(attr(field, "name")!);
   }
 
   private note(field: Element): void {
-    if ((field as HTMLInputElement).type !== "password" || this.passwords.has(field)) return;
+    if (get(field as HTMLInputElement, "type") !== "password" || this.passwords.has(field)) return;
     this.passwords.add(field);
     const scope = this.scopeOf(field);
     this.names.set(scope, (this.names.get(scope) ?? new Map()).set(attr(field, "name") ?? "", ++this.count));

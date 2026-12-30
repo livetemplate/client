@@ -148,7 +148,7 @@ export interface WebSocketManagerConfig {
   options: LiveTemplateClientOptions;
   pageToken?: PageToken;
   onConnected: () => void;
-  onDisconnected: () => void;
+  onDisconnected: (isSessionOver: boolean) => void;
   /** After onDisconnected. The transport does not connect again itself. */
   onSessionEnded?: () => void;
   onMessage: (text: string) => void;
@@ -264,8 +264,9 @@ export class WebSocketManager {
         //     with a descriptive Error. onDisconnected is NOT fired
         //     because we were never "connected" from the client's POV.
         if (hasConnected) {
-          this.config.onDisconnected();
-          if (event.code === SESSION_ENDED) this.config.onSessionEnded?.();
+          const isSessionOver = event.code === SESSION_ENDED;
+          this.config.onDisconnected(isSessionOver);
+          if (isSessionOver) this.config.onSessionEnded?.();
         } else {
           settleOpen(new Error("WebSocket closed before it opened"));
         }

@@ -56,7 +56,7 @@ describe("the number of an action", () => {
     client.sendNavigate("/test?page=2");
     client.send({ action: "upload_complete", upload_name: "doc", entry_ids: ["e"] });
     expect(sent().map(({ action, n }) => [action, n])).toEqual([["more", 1], ["save", 2], ["__navigate__", 3], ["upload_complete", 4]]);
-    expect(sent()[0]).toEqual({ action: "more", data: { value: 10, ok: true }, n: 1 });
+    expect(sent()[0]).toEqual({ action: "more", data: { value: "10", ok: "true" }, n: 1 });
     expect(pending.mock.calls[0][0]).not.toHaveProperty("n");
   });
 
@@ -155,7 +155,7 @@ describe("the number of an action", () => {
       find("#more").click();
       client.sendHTTPMultipart(find("form"), "save", new FormData());
       const { body } = (globalThis.fetch as jest.Mock).mock.calls[0][1];
-      expect(JSON.parse(body)).toEqual({ action: "more", data: { value: 10, ok: true } });
+      expect(JSON.parse(body)).toEqual({ action: "more", data: { value: "10", ok: "true" } });
       expect(open(1, 2)).toEqual([true, true]);
       await answers[1]({ tree: {}, meta: ok("save") });
       expect(open(1, 2)).toEqual([true, false]);
@@ -178,7 +178,7 @@ describe("the number of an action", () => {
       find("#more").click();
       await answers[0](answer);
       expect(end.mock.calls).toEqual([
-        [{ n: 1, result: "lost", action: "more", over: "request", data: { value: 10, ok: true } }],
+        [{ n: 1, result: "lost", action: "more", over: "request", data: { value: "10", ok: "true" } }],
       ]);
     });
 
@@ -200,7 +200,7 @@ describe("the number of an action", () => {
     });
   });
 
-  it("sends the values of a form as text, and those of buttons and data attributes as before", async () => {
+  it("sends each text as a text, also from buttons and data attributes", async () => {
     await connect();
     const type = (value: string, event: string) => {
       find<HTMLInputElement>("#live").value = value;
@@ -212,12 +212,12 @@ describe("the number of an action", () => {
         new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: find("button[name=save]") })
       );
       expect(sent().pop().data).toEqual({
-        note: text, big: "12345678901234567890", yes: "true", size: "1.50", on: true, value: 7, id: 42,
+        note: text, big: "12345678901234567890", yes: "true", size: "1.50", on: true, value: "7", id: "42", // M5e decision 15
       });
       client.formLifecycleManager.reset(); // an open form, whose fields count
       for (const event of ["input", "change"]) {
         type(text, event);
-        expect(sent().pop()).toMatchObject({ action: "live", data: { live: text, row: 3 } });
+        expect(sent().pop()).toMatchObject({ action: "live", data: { live: text, row: "3" } }); // M5e decision 15
       }
     }
   });

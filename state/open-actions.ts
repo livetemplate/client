@@ -71,6 +71,9 @@ export class OpenActions {
   /** The numbers of the automatic actions that ended, because a later result has only the number. */
   private readonly automatic = new Set<number>();
 
+  /** Called when no save waits any more. */
+  private onSaved: (() => void)[] = [];
+
   /** onEnd gets each end, the oldest action first. The action is then not open any more. */
   constructor(private readonly onEnd: (end: ActionEnd) => void) {}
 
@@ -119,6 +122,24 @@ export class OpenActions {
     return this.numbered;
   }
 
+  /** Ends when no automatic action waits for its answer, and after `ms` at the latest. Undefined if none waits. */
+  saved(ms: number): Promise<void> | undefined {
+    if (!this.isSaving()) return undefined;
+    return new Promise((done) => {
+      const timer = setTimeout(done, ms);
+      this.onSaved.push(() => (clearTimeout(timer), done()));
+    });
+  }
+
+  private isSaving(): boolean {
+    for (const { action, answered } of this.open.values()) if (action.automatic && !action.upload && !answered) return true;
+    return false;
+  }
+
+  private tellSaved(): void {
+    if (this.onSaved.length && !this.isSaving()) this.onSaved.splice(0).forEach((tell) => tell());
+  }
+
   /**
    * Finds the action of a reply that arrives now. An older core gives no number, and
    * then the name decides. The action stays open until `end`.
@@ -137,6 +158,7 @@ export class OpenActions {
     if (!entry) return undefined;
     if (n !== undefined && entry.action.over !== "request") this.numbered = true;
     entry.answered = true;
+    this.tellSaved();
     if (entry.action.over === "request" && !overSocket) {
       let isLater = false;
       for (const other of this.open.values()) {
@@ -195,6 +217,7 @@ export class OpenActions {
     this.open.clear();
     this.automatic.clear();
     this.numbered = false;
+    this.tellSaved();
   }
 
   private close(ends: ActionEnd[]): void {
@@ -202,6 +225,7 @@ export class OpenActions {
       this.open.delete(n);
       if (automatic) this.automatic.add(n);
     }
+    this.tellSaved();
     for (const end of ends) this.onEnd(end);
   }
 

@@ -1,8 +1,8 @@
 import type { ResponseMetadata } from "../types";
-import { holdAttr, releaseAttr } from "../dom/client-owned-state";
+import { holdAttr, holdContent, releaseAttr, releaseContent } from "../dom/client-owned-state";
 import type { ActionEvent } from "../dom/reactive-attributes";
 import { closest, formElements, resetControl, resetForm } from "../dom/form-methods";
-import { dispatch } from "../utils/read-node";
+import { contains, dispatch, documentOf, findOne, get, hasAttribute, isInPage, removeAttribute } from "../utils/read-node";
 
 /** A form or a button that is locked until the reply to its action arrives. */
 interface Submission {
@@ -12,13 +12,16 @@ interface Submission {
   controls: Element[];
   fieldset: HTMLFieldSetElement | null;
   button: HTMLButtonElement | null;
-  originalButtonText: string | null;
+  /** What the button shows while it waits. Null: the button stays as it is. */
+  label: string | null;
   /** The number of its action is this one or a higher one. */
   first: number;
   /** It waits for the answer to its own HTTP request, and takes no other reply. */
   overHTTP?: boolean;
   /** The name of its action, until the client sends its message. */
   action?: string;
+  /** Its form and its button are locked. */
+  isLocked?: boolean;
 }
 
 /** What the user does in the forms. */
@@ -43,7 +46,8 @@ export class FormLifecycleManager {
   private readonly submissions = new Map<number, Submission>();
   private last = 0;
 
-  constructor(private readonly user: User = NOBODY) {}
+  /** `released` hears of each submission that ends, for whatever reason. */
+  constructor(private readonly user: User = NOBODY, private readonly released: (submission: number) => void = () => {}) {}
 
   /**
    * The socket dropped, so the responses these submissions wait for will not arrive: unlock.
@@ -53,12 +57,12 @@ export class FormLifecycleManager {
    */
   private readonly onDisconnected = (event: Event): void => {
     const wrapper = event.target;
-    if (wrapper instanceof Node) this.connectionLost((form) => wrapper.contains(form));
+    if (wrapper instanceof Node) this.connectionLost((form) => contains(wrapper, form));
   };
 
   /** Unlocks the forms, but not one that waits for the answer to an HTTP request. */
-  connectionLost(isIn: (form: HTMLFormElement | null) => boolean = () => true): void {
-    this.releaseEach((s) => !s.overHTTP && isIn(s.form));
+  connectionLost(isIn: (locked: Element | null) => boolean = () => true): void {
+    this.releaseEach((s) => !s.overHTTP && isIn(s.form ?? s.button));
   }
 
   /** Opens the form of a lost action. It keeps its text. */
@@ -106,57 +110,85 @@ export class FormLifecycleManager {
     return this.find((s) => !s.overHTTP);
   }
 
-  /** Returns the number of this submission. */
-  setActiveSubmission(
+  /**
+   * A submission starts, and its message goes out now. `lock` follows. So the number of its
+   * first action is the next one.
+   */
+  open(form: HTMLFormElement | null): number {
+    this.submissions.set(++this.last, {
+      form,
+      controls: [],
+      fieldset: null,
+      button: null,
+      label: null,
+      first: this.user.newest() + 1,
+    });
+    return this.last;
+  }
+
+  /** Locks the form and the button of this submission, if it still waits. */
+  lock(
+    n: number,
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
-    originalButtonText: string | null
+    label: string | null
   ): number {
-    for (const [n, earlier] of this.submissions) {
-      if (!(form && form === earlier.form) && !(button && button === earlier.button)) continue;
+    const submission = this.submissions.get(n);
+    if (!submission) return n;
+    for (const [m, earlier] of this.submissions) {
+      if (m >= n || (!(form && form === earlier.form) && !(button && button === earlier.button))) continue;
       // The same lvt-form:disable-with button submitted again while its earlier submission is
-      // still tracked. The caller has already locked and relabelled it, so the restore below
-      // must leave it alone, and the text to restore later is the earlier original — what the
-      // caller read off the button this time is the disable-with label.
-      if (button === earlier.button && originalButtonText !== null && earlier.originalButtonText !== null) {
-        originalButtonText = earlier.originalButtonText;
-        earlier.button = null;
-      }
+      // still tracked. It stays locked, so the release of the earlier one leaves it alone.
+      if (button === earlier.button && label !== null && earlier.label !== null) earlier.button = null;
       // The later submission takes the place of the earlier one. Unlock that one first: its
       // holds would otherwise never be released, and a hold outlives every later render.
-      this.release(n);
+      this.release(m);
     }
 
-    const fieldset = form?.querySelector("fieldset") ?? null;
-    this.submissions.set(++this.last, {
+    const fieldset = form && findOne<HTMLFieldSetElement>(form, "fieldset");
+    Object.assign(submission, {
       form,
       controls: form ? Array.from(formElements(form)) : [],
       fieldset,
       button,
-      originalButtonText,
-      first: this.user.newest() + 1,
+      label,
+      isLocked: true,
     });
 
     // Auto aria-busy + fieldset disabled for loading states, held across renders.
     if (form) {
       holdAttr(form, "aria-busy", "true");
       if (fieldset) holdAttr(fieldset, "disabled", "");
-      form.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
     }
-    return this.last;
+    if (button && label !== null) {
+      holdAttr(button, "disabled", "");
+      holdContent(button, label);
+    }
+    const inPage = form ?? button;
+    if (inPage) documentOf(inPage).addEventListener("lvt:disconnected", this.onDisconnected, true);
+    return n;
+  }
+
+  /** Opens and locks in one step. Returns the number of this submission. */
+  setActiveSubmission(
+    form: HTMLFormElement | null,
+    button: HTMLButtonElement | null,
+    label: string | null
+  ): number {
+    return this.lock(this.open(form), form, button, label);
   }
 
   /** Opens the form of the submission, if no later one took its place. */
   handleResponse(meta: ResponseMetadata, submission = this.waiting): void {
     const s = this.submissions.get(submission);
     if (!s) return;
-    s.form?.dispatchEvent(this.event("lvt:done", meta, s));
+    if (s.form) dispatch(s.form, this.event("lvt:done", meta, s));
 
     // Unlock whatever happens: a throw here must not leave the form locked,
     // because a held lock outlives every later render.
     try {
       if (s.form && meta.success) this.handleSuccess(s.form, s, meta);
-      else s.form?.dispatchEvent(this.event("lvt:error", meta, s));
+      else if (s.form) dispatch(s.form, this.event("lvt:error", meta, s));
     } finally {
       this.release(submission);
     }
@@ -164,6 +196,7 @@ export class FormLifecycleManager {
 
   reset(): void {
     this.releaseEach(() => true);
+    document.removeEventListener("lvt:disconnected", this.onDisconnected, true);
   }
 
   private event(name: string, detail: ResponseMetadata, { first }: Submission): ActionEvent {
@@ -173,7 +206,7 @@ export class FormLifecycleManager {
 
   private handleSuccess(form: HTMLFormElement, submission: Submission, meta: ResponseMetadata): void {
     const { controls, first } = submission;
-    form.dispatchEvent(this.event("lvt:success", meta, submission));
+    dispatch(form, this.event("lvt:success", meta, submission));
 
     // Close parent <dialog> using native API instead of ModalManager
     const dialogParent = closest(form, "dialog") as HTMLDialogElement | null;
@@ -181,13 +214,13 @@ export class FormLifecycleManager {
       dialogParent.close();
     }
 
-    if (!form.hasAttribute("lvt-form:preserve")) {
+    if (!hasAttribute(form, "lvt-form:preserve")) {
       this.resetFields(form, first);
       // A control the render moved into a rebuilt form is no longer this
       // form's, so form.reset() above missed it. A removed one is gone, and
       // a control the server sent anew has its rendered value already.
       for (const control of controls) {
-        if (control.isConnected && (control as HTMLInputElement).form !== form && !this.user.isNewer(control, first)) {
+        if (isInPage(control) && get(control as HTMLInputElement, "form") !== form && !this.user.isNewer(control, first)) {
           this.user.reset(control);
         }
       }
@@ -212,34 +245,36 @@ export class FormLifecycleManager {
     for (const [n, s] of this.submissions) {
       if (!fits(s, n)) continue;
       this.submissions.delete(n);
-      this.unlock(s);
+      if (s.isLocked) this.unlock(s);
+      this.released(n);
     }
   }
 
-  private unlock({ form, fieldset: locked, button, originalButtonText }: Submission): void {
+  private unlock({ form, fieldset: locked, button, label }: Submission): void {
+    if (this.submissions.size === 0) {
+      const inPage = form ?? button;
+      if (inPage) documentOf(inPage).removeEventListener("lvt:disconnected", this.onDisconnected, true);
+    }
     // `aria-busy` on a submitting form belongs to the framework: always removed at the end.
     // `disabled` goes back to what the server last rendered; an element with no hold (a
     // fieldset the server swapped in mid-submit, say) is enabled directly.
     if (form) {
-      if (this.submissions.size === 0) {
-        form.ownerDocument.removeEventListener("lvt:disconnected", this.onDisconnected, true);
-      }
       releaseAttr(form, "aria-busy");
-      form.removeAttribute("aria-busy");
+      removeAttribute(form, "aria-busy");
       // The locked fieldset is not always in this form any more: a render that rebuilds
       // the form moves a keyed fieldset into the new one.
-      for (const fieldset of new Set([locked, form.querySelector("fieldset")])) {
+      for (const fieldset of new Set([locked, findOne<HTMLFieldSetElement>(form, "fieldset")])) {
         if (fieldset && !releaseAttr(fieldset, "disabled")) {
           fieldset.disabled = false;
         }
       }
     }
 
-    if (button && originalButtonText !== null) {
+    if (button && label !== null) {
       if (!releaseAttr(button, "disabled")) {
         button.disabled = false;
       }
-      button.textContent = originalButtonText;
+      releaseContent(button);
     }
     this.user.unlocked();
   }

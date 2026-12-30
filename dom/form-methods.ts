@@ -1,4 +1,4 @@
-import { findAll } from "../utils/read-node";
+import { call, findAll, get } from "../utils/read-node";
 
 // These also work for a form with a control named "matches", for example.
 export { closest, matches, parentElementOf, parentOf } from "../utils/read-node";
@@ -6,22 +6,11 @@ export { closest, matches, parentElementOf, parentOf } from "../utils/read-node"
 /** Like `el.querySelectorAll`, also for a form with a control named "querySelectorAll". */
 export const queryAll = (el: Element, selector: string): Element[] => Array.from(findAll(el, selector));
 
-/**
- * Resets a form's fields. A control named "reset" shadows `form.reset` in the
- * DOM (it becomes the control), so this calls the prototype's method.
- */
-export function resetForm(form: HTMLFormElement): void {
-  HTMLFormElement.prototype.reset.call(form);
-}
+/** Resets a form's fields, also of a form with a control named "reset". */
+export const resetForm = (form: HTMLFormElement): void => call(form, "reset");
 
-/**
- * A form's controls, read through the prototype so a control named "elements"
- * cannot shadow it. The lookup runs on call, so this module loads without a DOM.
- */
-export function formElements(form: HTMLFormElement): HTMLFormControlsCollection {
-  const getter = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements")!.get!;
-  return getter.call(form) as HTMLFormControlsCollection;
-}
+/** A form's controls. */
+export const formElements = (form: HTMLFormElement): HTMLFormControlsCollection => get(form, "elements");
 
 /** The file inputs of a form, also one outside it with form="...". */
 export function fileInputs(form: HTMLFormElement): HTMLInputElement[] {

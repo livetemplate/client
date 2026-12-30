@@ -11,6 +11,23 @@ import type { PageMessage } from "./decode";
 import type { MergeRules } from "./merge";
 import { ownedAttributes } from "../dom/client-owned-state";
 import { fullHTML } from "./render";
+import {
+  cloneOf,
+  closest,
+  elementsIn,
+  findAll,
+  getAttribute,
+  htmlOf,
+  idOf,
+  keyAround,
+  localNameOf,
+  nodesIn,
+  outerHTMLOf,
+  parentElementOf,
+  removeAttribute,
+  set,
+  textOf,
+} from "../utils/read-node";
 
 /** What core takes in one message. */
 const MAX_BYTES = 8 << 20;
@@ -112,7 +129,7 @@ export class UpdateRecord {
 
   /** Keeps which rule of list h decides for this field. */
   ruleOf(el: Element): (rule: string) => void {
-    return (rule) => void this.fields.push(decision(rule, `${el.localName}.${el.getAttribute("name") ?? el.id}`));
+    return (rule) => void this.fields.push(decision(rule, `${localNameOf(el)}.${getAttribute(el, "name") ?? idOf(el)}`));
   }
 
   /** Merge is over, with the new tree. */
@@ -137,7 +154,7 @@ export class UpdateRecord {
     const kept = keptIn(this.root);
     const rules = { o: [this.decoded.rule], u: few(u), v: few(v), w: few(w), y: few(y), z, h: few(this.patchRules(kept)) };
     const said = { number, page, failed, rules };
-    if (this.root.closest(REDACTED)) return pack({ ...said, none: "private" });
+    if (closest(this.root, REDACTED)) return pack({ ...said, none: "private" });
     const all: Record<string, unknown> = {
       ...said,
       changes: this.decoded.update.tree,
@@ -172,7 +189,7 @@ export class UpdateRecord {
    */
   private patchRules(kept: Kept[]): RuleDecision[] {
     const guarded = kept.filter(({ because }) => because === "guard").map(({ path }) => path.slice(path.lastIndexOf("/") + 1).replace(/\[.*/, ""));
-    const ignored = Array.from(this.root.querySelectorAll("[lvt-ignore]"), (el) => el.localName);
+    const ignored = Array.from(findAll(this.root, "[lvt-ignore]"), (el) => localNameOf(el));
     return [
       ...Array.from(new Set([...guarded, ...ignored]), (tag) => decision("h1", tag)),
       ...(this.patch.length ? writtenSlots(this.decoded.update.tree).map((at) => say("h2", at)) : []),
@@ -224,57 +241,57 @@ function renderRules(tree: any, short: ReadonlySet<string>, at = "", found: Rule
 const few = <T>(list: T[]): T[] => list.slice(0, MAX_CHANGES);
 
 function redactedIn(root: Element): Element[] {
-  const found = Array.from(root.querySelectorAll(REDACTED));
-  if (root.closest(REDACTED)) found.push(root);
+  const found = Array.from(findAll(root, REDACTED));
+  if (closest(root, REDACTED)) found.push(root);
   return found;
 }
 
 /** The HTML of the live part. Private text never leaves the browser. */
 function pageOf(root: Element): string {
-  return withoutSecrets(root).innerHTML;
+  return htmlOf(withoutSecrets(root));
 }
 
 /** The element, or a copy without private text. */
 function withoutSecrets(el: Element): Element {
   if (!anySecret && redactedIn(el).length === 0) return el;
-  const copy = el.cloneNode(true) as Element;
+  const copy = cloneOf(el, true) as Element;
   const [from, to] = [document.createTreeWalker(el), document.createTreeWalker(copy)];
   for (let n: Node | null = el, c: Node | null = copy; n && c; n = from.nextNode(), c = to.nextNode()) {
     if (secret.has(n)) hide(c);
   }
   for (const redacted of redactedIn(copy)) {
-    redacted.textContent = "";
+    set(redacted, "textContent", "");
     hide(redacted);
   }
   return copy;
 }
 
 function hide(n: Node): void {
-  if (n instanceof Element) n.removeAttribute("value");
-  else n.nodeValue = "";
+  if (n instanceof Element) removeAttribute(n, "value");
+  else set(n, "nodeValue", "");
 }
 
 function changeOf(m: MutationRecord): PatchChange {
-  const el = (m.target instanceof Element ? m.target : m.target.parentElement) as Element | null;
-  const isSecret = secret.has(m.target) || el?.closest(REDACTED) != null;
+  const el = (m.target instanceof Element ? m.target : parentElementOf(m.target)) as Element | null;
+  const isSecret = secret.has(m.target) || (el && closest(el, REDACTED)) != null;
   const html = (nodes: NodeList) =>
-    Array.from(nodes, (n) => (isSecret || (secret.has(n) && !(n instanceof Element)) ? "" : short(htmlOf(n))));
+    Array.from(nodes, (n) => (isSecret || (secret.has(n) && !(n instanceof Element)) ? "" : short(outerOf(n))));
   return {
     type: m.type,
-    target: el ? nameOf(el) : "#detached",
+    target: el ? nameIn(el) : "#detached",
     attr: m.attributeName ?? undefined,
     added: html(m.addedNodes),
     removed: html(m.removedNodes),
   };
 }
 
-function htmlOf(n: Node): string {
-  return n instanceof Element ? withoutSecrets(n).outerHTML : n.textContent ?? "";
+function outerOf(n: Node): string {
+  return n instanceof Element ? outerHTMLOf(withoutSecrets(n)) : textOf(n) ?? "";
 }
 
-function nameOf(el: Element): string {
-  const key = el.closest("[data-key]")?.getAttribute("data-key");
-  return el.localName + (key == null ? "" : `[data-key=${short(key)}]`);
+function nameIn(el: Element): string {
+  const key = keyAround(el);
+  return localNameOf(el) + (key == null ? "" : `[data-key=${short(key)}]`);
 }
 
 function short(text: string): string {
@@ -285,8 +302,8 @@ function short(text: string): string {
 function keptIn(root: Element): Kept[] {
   const kept: Kept[] = [];
   const hasSecret = (el: Element) =>
-    Array.from(el.childNodes).some((n) => secret.has(n) && !(n instanceof Element)) && !el.closest(REDACTED);
-  for (const el of Array.from(root.querySelectorAll("*"))) {
+    nodesIn(el).some((n) => secret.has(n) && !(n instanceof Element)) && !closest(el, REDACTED);
+  for (const el of Array.from(findAll(root, "*"))) {
     if (kept.length >= MAX_KEPT) break;
     const because = left.get(el) ?? (anySecret && hasSecret(el) ? "redact" : undefined);
     if (because) {
@@ -306,8 +323,8 @@ function keptIn(root: Element): Kept[] {
  * tag when there are several: form/input[2]. Core makes the same path.
  */
 function pathOf(el: Element, root: Element): string {
-  const parent = el.parentElement!;
-  const same = Array.from(parent.children).filter((c) => c.localName === el.localName);
-  const tag = same.length > 1 ? `${el.localName}[${same.indexOf(el) + 1}]` : el.localName;
+  const parent = parentElementOf(el)!;
+  const same = elementsIn(parent).filter((c) => localNameOf(c) === localNameOf(el));
+  const tag = same.length > 1 ? `${localNameOf(el)}[${same.indexOf(el) + 1}]` : localNameOf(el);
   return parent === root ? tag : `${pathOf(parent, root)}/${tag}`;
 }

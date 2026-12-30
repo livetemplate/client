@@ -1,5 +1,6 @@
 import { isListed, shownBy } from "./collect";
 import { attr, formOf } from "./forms";
+import { isInPage } from "../utils/read-node";
 
 /** The fields that the user changed. A field belongs to its form, or to the root if it has none. */
 export class Typed {
@@ -12,8 +13,7 @@ export class Typed {
   constructor(private readonly root: Element) {}
 
   /** The browser sends the `change` of a text when the user leaves the field, and the text can be out already. */
-  add({ type, target }: Event): void {
-    const field = target as Element;
+  add(type: string, field: Element): void {
     const shown = shownBy(field);
     if (type === "change" && this.shown.get(field) === shown) return;
     this.shown.set(field, shown);
@@ -38,7 +38,7 @@ export class Typed {
 
   private in(scope: Element): Element[] {
     const all = this.fields.get(scope) ?? new Set<Element>();
-    all.forEach((field) => field.isConnected || all.delete(field));
+    all.forEach((field) => isInPage(field) || all.delete(field));
     return [...all];
   }
 }

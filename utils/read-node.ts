@@ -6,7 +6,28 @@
  * reads any property of the form, also a method. Then it looks at each of these
  * lists at each change of the page, and a sort of 10,000 rows with a form takes 7 s
  * in place of 0.2 s. So code that can get a form uses these functions.
+ * `tests/read-gate.test.ts` finds each place that does not.
+ *
+ * `get`, `set` and `call` work for each property. The others are for code that runs often.
  */
+
+/** Only a form hides its properties. All others give their own, also one that a script put on the element. */
+const holderOf = (el: object): object => (el instanceof HTMLFormElement ? HTMLFormElement.prototype : el);
+
+/** Like `el[name]`. */
+export const get = <E extends object, K extends keyof E>(el: E, name: K): E[K] => Reflect.get(holderOf(el), name, el) as E[K];
+
+/** Like `el[name] = value`. */
+export function set<E extends object, K extends keyof E>(el: E, name: K, value: E[K]): void {
+  Reflect.set(holderOf(el), name, value, el);
+}
+
+type ArgsOf<F> = F extends { (...args: infer A): unknown; (...args: infer B): unknown } ? A | B : never;
+
+/** Like `el[name](...args)`. */
+export const call = <E extends object, K extends keyof E>(el: E, name: K, ...args: ArgsOf<E[K]>) =>
+  (get(el, name) as (...args: unknown[]) => unknown).apply(el, args) as E[K] extends (...args: never[]) => infer R ? R : never;
+
 function reader<T, N extends Node = Node>(owner: () => object, name: string): (n: N) => T {
   let read: ((this: Node) => T) | undefined;
   return (n) => {
@@ -27,6 +48,15 @@ function method<A extends unknown[], T, N extends Node = Node>(
   }) as unknown as (n: N, ...args: A) => T;
 }
 
+const notes = new WeakMap<object, Record<string, any>>();
+
+/** What the client keeps about an element. A property of its own on a form is as slow as any other. */
+export function notesOf(el: object): Record<string, any> {
+  let all = notes.get(el);
+  if (!all) notes.set(el, (all = {}));
+  return all;
+}
+
 const node = () => Node.prototype;
 const element = () => Element.prototype;
 
@@ -42,12 +72,16 @@ export const previousOf = reader<ChildNode | null>(node, "previousSibling");
 export const parentElementOf = reader<Element | null>(node, "parentElement");
 export const isInPage = reader<boolean>(node, "isConnected");
 export const textOf = reader<string | null>(node, "textContent");
+/** The text of a text node or a comment. An element has none. */
+export const dataOf = reader<string | null>(node, "nodeValue");
 export const documentOf = reader<Document>(node, "ownerDocument");
 export const contains = method<[Node | null], boolean>(node, "contains");
 export const isEqual = method<[Node | null], boolean>(node, "isEqualNode");
 export const insertBefore = method<[Node, Node | null], Node>(node, "insertBefore");
 const cloneNode = method<[boolean?], Node>(node, "cloneNode");
 
+export const idOf = reader<string, Element>(element, "id");
+export const localNameOf = reader<string, Element>(element, "localName");
 export const firstElementOf = reader<Element | null, Element>(element, "firstElementChild");
 export const nextElementOf = reader<Element | null, Element>(element, "nextElementSibling");
 export const countOf = reader<number, Element>(element, "childElementCount");
@@ -58,21 +92,23 @@ export const shadowOf = reader<ShadowRoot | null, Element>(element, "shadowRoot"
 export const scrollTopOf = reader<number, Element>(element, "scrollTop");
 export const rectOf = method<[], DOMRect, Element>(element, "getBoundingClientRect");
 export const htmlOf = reader<string, Element>(element, "innerHTML");
+export const outerHTMLOf = reader<string, Element>(element, "outerHTML");
 export const getAttribute = method<[string], string | null, Element>(element, "getAttribute");
 export const hasAttribute = method<[string], boolean, Element>(element, "hasAttribute");
 const hasAttributes = method<[], boolean, Element>(element, "hasAttributes");
 /** The names of the attributes. `attributes` makes an object for each, and Chrome keeps it as long as the element. */
 export const namesOf = method<[], string[], Element>(element, "getAttributeNames");
-export const closest = method<[string], Element | null, Element>(element, "closest");
+export const closest = method(element, "closest") as <E extends Element = Element>(el: Element, selector: string) => E | null;
 export const matches = method<[string], boolean, Element>(element, "matches");
-export const findAll = method<[string], NodeListOf<Element>, Element>(element, "querySelectorAll");
+export const findOne = method(element, "querySelector") as <E extends Element = Element>(el: Element, selector: string) => E | null;
+export const findAll = method(element, "querySelectorAll") as <E extends Element = Element>(el: Element, selector: string) => NodeListOf<E>;
 export const setAttribute = method<[string, string], void, Element>(element, "setAttribute");
 const removeAttribute = method<[string], void, Element>(element, "removeAttribute");
 const getAttributeNS = method<[string | null, string], string | null, Element>(element, "getAttributeNS");
 const hasAttributeNS = method<[string | null, string], boolean, Element>(element, "hasAttributeNS");
 const removeAttributeNS = method<[string | null, string], void, Element>(element, "removeAttributeNS");
 const setAttributeNode = method<[Attr], Attr | null, Element>(element, "setAttributeNode");
-export const dispatch = method<[Event], boolean, Element>(() => EventTarget.prototype, "dispatchEvent");
+export const dispatch = method<[Event], boolean>(node, "dispatchEvent");
 export { cloneNode as cloneOf, hasAttributeNS, removeAttribute, setAttributeNode };
 
 export const isElement = (n: Node): n is Element => typeOf(n) === 1;
@@ -82,6 +118,12 @@ export function findFrom(el: Element, selector: string): Element[] {
   const found = matches(el, selector) ? [el] : [];
   // Most elements are leaves, which need no query.
   return firstElementOf(el) ? found.concat(Array.from(findAll(el, selector))) : found;
+}
+
+/** The `data-key` of the row that the element is in. */
+export function keyAround(el: Element): string | null {
+  const row = closest(el, "[data-key]");
+  return row && getAttribute(row, "data-key");
 }
 
 /** The element itself and all in it. */
@@ -109,7 +151,7 @@ export function nodesIn(parent: Node): ChildNode[] {
  */
 export function fill(el: Element, html: string): void {
   const target = /<noscript[\s>]/i.test(html) ? (document.importNode(el, false) as Element) : el;
-  target.innerHTML = `<!---->${html}`;
+  set(target, "innerHTML", `<!---->${html}`);
   const first = firstOf(target);
   // A policy for Trusted Types can take the comment out.
   if (first && typeOf(first) === 8 && first.nodeValue === "") removeNode(first);

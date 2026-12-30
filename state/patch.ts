@@ -1,15 +1,18 @@
 import type { TreeNode } from "../types";
 import {
+  call,
   childAround,
   cloneOf,
   contains,
   copyAttributes,
   countOf,
+  dataOf,
   documentOf,
   elementsIn,
   findFrom,
   firstElementOf,
   firstOf,
+  get,
   hasAttribute,
   insertBefore,
   isElement,
@@ -26,6 +29,7 @@ import {
   removeNode,
   sameAttributes,
   scrollTopOf,
+  set,
   setAttribute,
   textOf,
   typeOf,
@@ -136,10 +140,8 @@ function holdScroll(sorted: Plan["sorted"]): void {
   if (sorted.length > 0 && sorted.every(({ live }) => hold && nearest(live, hold.els))) return;
   hold?.end();
   const els = scrolledAround(sorted);
-  // A field of a form can have the name `animate`.
-  const { animate } = Element.prototype;
-  if (els.size === 0 || !animate) return;
-  const holds = Array.from(els, (el) => animate.call(el, { overflowAnchor: ["none", "none"] }, { duration: 1e9 }));
+  if (els.size === 0 || !("animate" in Element.prototype)) return;
+  const holds = Array.from(els, (el) => call(el, "animate", { overflowAnchor: ["none", "none"] }, { duration: 1e9 }));
   const frame = requestAnimationFrame(() => hold?.end());
   hold = {
     els,
@@ -188,7 +190,7 @@ function rowsDownTo(list: Element, box: Element): Element[] {
   const rows = elementsIn(list);
   const isPage = box === documentOf(box).scrollingElement;
   const goesUp = getComputedStyle(list).flexDirection === "column-reverse";
-  const edge = goesUp ? (isPage ? box.clientHeight : rectOf(box).bottom) : isPage ? 0 : rectOf(box).top;
+  const edge = goesUp ? (isPage ? get(box, "clientHeight") : rectOf(box).bottom) : isPage ? 0 : rectOf(box).top;
   let [from, to] = [0, rows.length];
   while (from < to) {
     const middle = (from + to) >> 1;
@@ -419,7 +421,7 @@ class Change {
       if (isElement(n)) {
         if (this.placed.has(n)) break; // a script changed the order
       } else if (i < wanted.length && typeOf(n) === typeOf(wanted[i])) {
-        this.write(n, wanted[i].nodeValue);
+        this.write(n, dataOf(wanted[i]));
         i++;
       } else this.remove(n);
       n = after;
@@ -500,10 +502,10 @@ class Change {
   }
 
   private write(text: ChildNode, value: string | null): void {
-    const was = text.nodeValue;
+    const was = dataOf(text);
     if (was === value) return;
     this.texts.push([text, was, value]);
-    text.nodeValue = value;
+    set(text, "nodeValue", value);
   }
 
   private insert(parent: Node, node: Node, next: Node | null): void {

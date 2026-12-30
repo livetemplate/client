@@ -1,18 +1,20 @@
 import { isVoidTag, leadingTag } from "../utils/html-tags";
 import {
   contains,
+  dataOf,
   findAll,
+  firstOf,
   getAttribute,
+  insertBefore,
   isElement,
   nameOf,
   nextElementOf,
   nextOf,
-  firstOf,
-  insertBefore,
   parentOf,
   previousOf,
   removeAttribute,
   removeNode,
+  set,
   typeOf,
 } from "../utils/read-node";
 import type { Rendered } from "./render";
@@ -218,7 +220,7 @@ function removeMark(comment: ChildNode): void {
   const after = nextOf(comment);
   removeNode(comment);
   if (before && after && typeOf(before) === Node.TEXT_NODE && typeOf(after) === Node.TEXT_NODE) {
-    before.nodeValue = before.nodeValue! + after.nodeValue!;
+    set(before, "nodeValue", dataOf(before)! + dataOf(after)!);
     removeNode(after);
   }
 }

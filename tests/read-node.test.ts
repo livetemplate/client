@@ -25,6 +25,30 @@ describe("read-node", () => {
     expect(read.htmlOf(read.parentOf(f) as Element)).toContain('<form id="f">');
   });
 
+  it("reads, changes and calls a form, and not what lies on it", () => {
+    const f = document.createElement("form");
+    // What a field with this name does in a browser. jsdom does not do it for these.
+    for (const name of ["id", "title", "getAttribute"]) Object.defineProperty(f, name, { value: "a field", configurable: true });
+    read.set(f, "id", "f");
+    read.set(f, "title", "t");
+    expect([read.get(f, "id"), read.get(f, "title"), read.call(f, "getAttribute", "title")]).toEqual(["f", "t", "t"]);
+  });
+
+  it("uses the own property and method of an element that is no form", () => {
+    class Switch extends HTMLElement {
+      kept = "off";
+      get value() { return this.kept; }
+      set value(to: string) { this.kept = `set ${to}`; }
+      focus() { this.kept = "focus"; }
+    }
+    customElements.define("own-switch", Switch);
+    const el = document.createElement("own-switch") as Switch;
+    read.set(el, "value", "on");
+    expect(read.get(el, "value")).toBe("set on");
+    read.call(el, "focus");
+    expect(el.kept).toBe("focus");
+  });
+
   it("makes the attributes the same, and writes only what differs", () => {
     const live = parse('<i a="1" b="1" c="1"></i>').firstElementChild!;
     const to = parse('<i a="1" b="2" @click="x" [d]="y"></i>').firstElementChild!;

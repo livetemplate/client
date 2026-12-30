@@ -1,4 +1,4 @@
-import { getAttribute, hasAttribute, isInPage, matches, parentElementOf, removeAttribute, setAttribute } from "../utils/read-node";
+import { call, getAttribute, hasAttribute, isInPage, localNameOf, matches, parentElementOf, removeAttribute, setAttribute } from "../utils/read-node";
 
 /** An element that the user can open and close. The attribute `open` has its state, but not for a popover. */
 type Opens = HTMLDetailsElement | HTMLDialogElement;
@@ -58,7 +58,7 @@ export class OpenState {
   around(element: Element): HTMLDetailsElement[] {
     const found: HTMLDetailsElement[] = [];
     for (let el = parentElementOf(element), inside = element; el; inside = el, el = parentElementOf(el)) {
-      if (el instanceof HTMLDetailsElement && inside.localName !== "summary" && hasAttribute(el, "open")) found.push(el);
+      if (el instanceof HTMLDetailsElement && localNameOf(inside) !== "summary" && hasAttribute(el, "open")) found.push(el);
     }
     return found;
   }
@@ -82,7 +82,7 @@ export class OpenState {
       return true;
     }
     if (!hasAttribute(el, "popover")) return false;
-    if (isOpenPopover(el)) HTMLElement.prototype.hidePopover.call(el);
+    if (isOpenPopover(el)) call(el as HTMLElement, "hidePopover");
     return true;
   }
 

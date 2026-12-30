@@ -1,23 +1,25 @@
-import { holdAttr } from "../dom/client-owned-state";
+import { giveFocus, isGivingFocus } from "../dom/focus";
 import { formElements } from "../dom/form-methods";
-import { FormLifecycleManager } from "../state/form-lifecycle-manager";
+import type { FormLifecycleManager } from "../state/form-lifecycle-manager";
 import type { ResponseMetadata } from "../types";
 import type { Act } from "./act";
 import { attr, formOf, isSubmit, sentForm } from "./forms";
+import { contains, findOne, hasAttribute, removeAttribute, setAttribute } from "../utils/read-node";
 
 /** The answer to an act. A lost one has none. */
 export type End = ResponseMetadata | "lost";
 
 /** Locks a form, and opens it with the answer. */
-export type Forms = Pick<FormLifecycleManager, "setActiveSubmission" | "handleResponse" | "release">;
+export interface Forms extends Pick<FormLifecycleManager, "handleResponse" | "release"> {
+  /** The button shows `label` until the answer. `act` is the number of the act, which the client knows from `send`. Returns the number for the answer. */
+  setActiveSubmission(form: HTMLFormElement | null, button: HTMLButtonElement | null, label: string | null, act: number): number;
+}
 
 interface Lock {
   submission: number;
   form: HTMLFormElement | null;
   /** Only a button with `lvt-form:disable-with`. */
   button: HTMLButtonElement | null;
-  /** What a button outside a form showed before, if it is more than a text, for example an icon. */
-  content?: Node[];
   /** The client locked it, and not the server. */
   fieldset: Element | null;
   /** The values of the fields that went out. */
@@ -31,9 +33,6 @@ export class Marks {
   private readonly locks = new Map<number, Lock>();
   /** The last button outside a form that lost the focus because the client locked it. */
   private focused: HTMLButtonElement | null = null;
-  /** The button gets its focus back now. The user did not do it. */
-  isFocusing = false;
-
   constructor(private readonly forms: Forms) {}
 
   /**
@@ -57,12 +56,12 @@ export class Marks {
   /** Reads the values of a form also from the <fieldset> that the client locked. */
   withFields<T>(form: Element, read: () => T): T {
     const fieldset = this.lockOf(form)?.fieldset;
-    if (!fieldset?.hasAttribute("disabled")) return read();
-    fieldset.removeAttribute("disabled");
+    if (!(fieldset && hasAttribute(fieldset, "disabled"))) return read();
+    removeAttribute(fieldset, "disabled");
     try {
       return read();
     } finally {
-      fieldset.setAttribute("disabled", "");
+      setAttribute(fieldset, "disabled", "");
     }
   }
 
@@ -79,17 +78,11 @@ export class Marks {
     const label = clicked ? attr(clicked, "lvt-form:disable-with") : null;
     const button = clicked && label !== null ? clicked : null;
     if (!form && !button) return;
-    const text = button && button.textContent;
-    const content = button && !button.form && button.firstElementChild ? Array.from(button.childNodes) : undefined;
-    const fieldset = form && Element.prototype.querySelector.call(form, "fieldset");
-    const isOurs = !fieldset?.hasAttribute("disabled") || this.lockOf(form)?.fieldset === fieldset;
-    if (button) {
-      if (!button.form && document.activeElement === button) this.focused = button;
-      holdAttr(button, "disabled", "");
-      button.textContent = label;
-    }
-    const submission = this.forms.setActiveSubmission(form, button, text);
-    this.locks.set(id, { submission, form, button, content, fieldset: isOurs ? fieldset : null, sent });
+    const fieldset = form && findOne(form, "fieldset");
+    const isOurs = !(fieldset && hasAttribute(fieldset, "disabled")) || this.lockOf(form)?.fieldset === fieldset;
+    if (button && !button.form && document.activeElement === button) this.focused = button;
+    const submission = this.forms.setActiveSubmission(form, button, button && label, id);
+    this.locks.set(id, { submission, form, button, fieldset: isOurs ? fieldset : null, sent });
   }
 
   end(id: number, result: End): void {
@@ -98,13 +91,12 @@ export class Marks {
     this.locks.delete(id);
     if (result === "lost") this.forms.release(lock.submission);
     else this.forms.handleResponse(result, lock.submission);
-    showContent(lock);
     this.giveFocusBack(lock.button);
   }
 
   /** The user moved on, so the button does not get the focus back. */
   leave(): void {
-    if (!this.isFocusing) this.focused = null;
+    if (!isGivingFocus) this.focused = null;
   }
 
   private lockOf = (form: Element | null): Lock | undefined =>
@@ -116,18 +108,9 @@ export class Marks {
     this.focused = null;
     const now = document.activeElement;
     if (now && now !== document.body) return; // a click into an <iframe> tells this page nothing
-    this.isFocusing = true;
-    button.focus({ preventScroll: true });
-    this.isFocusing = false;
+    giveFocus(button, { preventScroll: true });
   }
 }
 
-/** The forms give only the text back, also when the connection ended before this. A script can hold a part of the button. */
-function showContent({ button, content }: Lock): void {
-  // The server can have written something else.
-  const isText = !button?.firstElementChild && button?.textContent === content?.map((node) => node.textContent).join("");
-  if (content && isText) button!.replaceChildren(...content);
-}
-
 const hasFields = (form: HTMLFormElement, fieldset: Element): boolean =>
-  Array.from(formElements(form)).some((el) => attr(el, "name") && !(el instanceof HTMLButtonElement) && Node.prototype.contains.call(fieldset, el));
+  Array.from(formElements(form)).some((el) => attr(el, "name") && !(el instanceof HTMLButtonElement) && contains(fieldset, el));

@@ -2,6 +2,7 @@
  * After an update, the client looks for lvt-* attributes only in the elements that
  * came since the last look, and in those that the update gave a new lvt-* attribute.
  */
+import * as read from "../utils/read-node";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { __resetRegistryForTesting, registerAttribute } from "../attribute-registry";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
@@ -74,14 +75,6 @@ function handler(attribute = "lvt-x:copy") {
   return { added: () => take(added), seen: () => take(seen) };
 }
 
-/** The elements whose names of attributes the client read. The client keeps the first method that it sees. */
-const read: Element[] = [];
-const { getAttributeNames } = Element.prototype;
-Element.prototype.getAttributeNames = function () {
-  read.push(this);
-  return getAttributeNames.call(this);
-};
-
 it("reads only the changed row, and not the other 999", async () => {
   const { update } = await connected();
   const badge = (html: string) => ({ s: [html] });
@@ -89,13 +82,13 @@ it("reads only the changed row, and not the other 999", async () => {
   const rows = Array.from({ length: 1000 }, (_, i) => ({ 0: `r${i}`, 1: "a", 2: "" }));
   update(list(item, ...rows));
 
-  read.length = 0;
+  const names = jest.spyOn(read, "namesOf");
   update({ 0: [["u", "r500", { 2: badge("<em><u>new</u></em>") }]] });
-  expect(Array.from(new Set(read), (el) => el.tagName).sort()).toEqual(["EM", "U"]);
+  expect(Array.from(new Set(names.mock.calls.map(([el]) => (el as Element).tagName))).sort()).toEqual(["EM", "U"]);
 
-  read.length = 0;
+  names.mockClear();
   update({ 0: [["u", "r500", { 1: "b" }]] });
-  expect(read).toEqual([]);
+  expect(names).not.toHaveBeenCalled();
 });
 
 it("wires a row that the page made first, in the update that confirms it", async () => {
@@ -202,9 +195,9 @@ it("looks at the full page after a failed update", async () => {
   expect(update({ 0: [["a", [{ 0: "b", 1: "b" }]]] }).ok).toBe(false);
   const b = wrapper.querySelector("[data-key=b]")!;
   expect(added()).toBe("");
-  const queries = jest.spyOn(wrapper, "querySelectorAll");
+  const queries = jest.spyOn(read, "findAll");
   expect(update(list(ROW, { 0: "a", 1: "a" }, { 0: "b", 1: "b" })).ok).toBe(true);
-  expect(queries.mock.calls.flat()).toContainEqual(expect.stringContaining("copy"));
+  expect(queries.mock.calls).toContainEqual([wrapper, expect.stringContaining("copy")]);
   expect(wrapper.querySelector("[data-key=b]")).toBe(b);
   expect(added()).toBe("b");
   expect(wired(b)).toBe(true);
@@ -256,10 +249,10 @@ it("wires an element that a page script added, in the next update", async () => 
   wrapper.querySelector("#g")!.innerHTML =
     `<b id="b" ${HOVER} ${COPY}><input type="file" lvt-upload="pic"></b>`;
   await new Promise((done) => setTimeout(done));
-  const queries = jest.spyOn(wrapper, "querySelectorAll");
+  const queries = jest.spyOn(read, "findAll");
   update({ 0: "2" });
   expect(added()).toBe("b");
-  expect(queries.mock.calls.flat()).not.toContainEqual(expect.stringContaining("copy"));
+  expect(queries.mock.calls).not.toContainEqual([wrapper, expect.stringContaining("copy")]);
   expect(wired(wrapper.querySelector("b"))).toBe(true);
   expect(client.uploadHandler.inputHandlers.has(wrapper.querySelector("input"))).toBe(true);
 });
@@ -363,20 +356,20 @@ it("does not look again at rows that only moved", async () => {
   const { wrapper, update } = await connected();
   const rows = ["a", "b", "c", "d"].map((k) => ({ 0: k, 1: k }));
   update(list(ROW, ...rows));
-  const queries = jest.spyOn(Element.prototype, "querySelectorAll");
+  const queries = jest.spyOn(read, "findAll");
   update({ 0: [["o", ["d", "c", "b", "a"]]] });
   expect(wrapper.querySelector("li")!.textContent).toBe("d");
-  expect(queries.mock.calls.flat()).not.toContainEqual(expect.stringContaining("copy"));
+  expect(queries.mock.calls).not.toContainEqual([expect.anything(), expect.stringContaining("copy")]);
 });
 
 it("looks one time in a list, and not one time in each of its 1,000 new rows", async () => {
   const { added } = handler();
   const { client, update } = await connected();
-  client.changeAutoWirer.setCapabilities(["change"]);
+  client.hasChange = true;
   update(list(ROW, { 0: "a", 1: "a" }));
   added();
-  const queries = jest.spyOn(Element.prototype, "querySelectorAll");
-  const matches = jest.spyOn(Element.prototype, "matches");
+  const queries = jest.spyOn(read, "findAll");
+  const matches = jest.spyOn(read, "matches");
   update({ 0: [["a", Array.from({ length: 1000 }, (_, i) => ({ 0: `r${i}`, 1: "b" }))]] });
   const calls = [queries, matches].map((spy) => spy.mock.calls.length);
   jest.restoreAllMocks();
@@ -488,6 +481,7 @@ describe("the automatic change action", () => {
     receive(client, { 1: "2" });
     home.append(field);
     receive(client, { 1: "3" });
+    home.removeAttribute("lvt-ignore"); // a field in it does not go to Change()
     expect(await typing(client, field)).toEqual(["title"]);
   });
 
@@ -495,8 +489,8 @@ describe("the automatic change action", () => {
     const { client, wrapper } = await connected();
     receive(client, list([`<li data-key="`, `"><input name="title" value="`, `"></li>`],
       { 0: "a", 1: "x" }, { 0: "b", 1: "x" }), change);
-    const queries = jest.spyOn(wrapper, "querySelectorAll");
+    const queries = jest.spyOn(read, "findAll");
     receive(client, { 0: [["u", "a", { 1: "y" }]] });
-    expect(queries.mock.calls.flat()).not.toContainEqual(expect.stringContaining("select[name]"));
+    expect(queries.mock.calls).not.toContainEqual([expect.anything(), expect.stringContaining("select[name]")]);
   });
 });

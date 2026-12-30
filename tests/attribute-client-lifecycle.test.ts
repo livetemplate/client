@@ -83,18 +83,17 @@ describe("LiveTemplateClient attribute lifecycle", () => {
     const fire = () =>
       document.getElementById("w")!.dispatchEvent(new CustomEvent("my-late-event", { bubbles: true }));
 
-    fire();
-    expect(actions()).toEqual([]);
+    fire(); // M5e decision 3: an event name of lvt-on: needs no registration
+    expect(actions()).toEqual(["Changed"]);
 
     registerAttribute({
       name: "late-widget",
       selectors: ["my-widget"],
-      delegatedEvents: ["my-late-event"],
       setup: () => {},
     });
     fire();
     document.getElementById("b")!.click();
-    expect(actions()).toEqual(["Changed", "Clicked"]);
+    expect(actions()).toEqual(["Changed", "Changed", "Clicked"]);
   });
 
   describe("before the transport is chosen", () => {

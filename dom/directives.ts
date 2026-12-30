@@ -1,3 +1,17 @@
+import {
+  call,
+  contains,
+  findAll,
+  get,
+  getAttribute,
+  isInPage,
+  notesOf,
+  parentElementOf,
+  removeAttribute,
+  set,
+  setAttribute,
+} from "../utils/read-node";
+
 // Tracks elements whose entry animation has already played. Kept as a
 // module-level WeakSet (rather than stashed on the DOM node) so it's
 // type-safe and automatically cleaned up when elements are GC'd.
@@ -28,38 +42,38 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
       // Skip if already mid-highlight to prevent stale originalBackground capture.
       // Intentionally rate-limits to one highlight per element — overlapping triggers
       // (rapid clicks, DOM updates during animation) are coalesced rather than stacked.
-      if ((htmlElement as any).__lvtHighlighting) break;
-      (htmlElement as any).__lvtHighlighting = true;
+      if (notesOf(htmlElement).highlighting) break;
+      notesOf(htmlElement).highlighting = true;
 
       const duration = parseInt(
         computed.getPropertyValue("--lvt-highlight-duration").trim() || "500", 10
       );
       const color = computed.getPropertyValue("--lvt-highlight-color").trim() || "#ffc107";
-      const originalBackground = htmlElement.style.backgroundColor;
-      const originalTransition = htmlElement.style.transition;
+      const originalBackground = get(htmlElement, "style").backgroundColor;
+      const originalTransition = get(htmlElement, "style").transition;
 
-      htmlElement.style.transition = `background-color ${duration}ms ease-out`;
-      htmlElement.style.backgroundColor = color;
+      get(htmlElement, "style").transition = `background-color ${duration}ms ease-out`;
+      get(htmlElement, "style").backgroundColor = color;
 
       setTimeout(() => {
-        if (!htmlElement.isConnected) {
-          htmlElement.style.backgroundColor = originalBackground;
-          htmlElement.style.transition = originalTransition;
-          if (htmlElement.style.length === 0) {
-            htmlElement.removeAttribute("style");
+        if (!isInPage(htmlElement)) {
+          get(htmlElement, "style").backgroundColor = originalBackground;
+          get(htmlElement, "style").transition = originalTransition;
+          if (get(htmlElement, "style").length === 0) {
+            removeAttribute(htmlElement, "style");
           }
-          (htmlElement as any).__lvtHighlighting = false;
+          notesOf(htmlElement).highlighting = false;
           return;
         }
-        htmlElement.style.backgroundColor = originalBackground;
+        get(htmlElement, "style").backgroundColor = originalBackground;
         setTimeout(() => {
-          if (htmlElement.isConnected) {
-            htmlElement.style.transition = originalTransition;
-            if (htmlElement.style.length === 0) {
-              htmlElement.removeAttribute("style");
+          if (isInPage(htmlElement)) {
+            get(htmlElement, "style").transition = originalTransition;
+            if (get(htmlElement, "style").length === 0) {
+              removeAttribute(htmlElement, "style");
             }
           }
-          (htmlElement as any).__lvtHighlighting = false;
+          notesOf(htmlElement).highlighting = false;
         }, duration);
       }, 50);
       break;
@@ -95,16 +109,16 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
       // Recorded only once something will play, so that an unknown mode
       // corrected on this same node still animates.
       animatedElements.add(htmlElement);
-      htmlElement.style.animation = animationValue;
-      htmlElement.addEventListener("animationend", () => {
+      get(htmlElement, "style").animation = animationValue;
+      call(htmlElement, "addEventListener", "animationend", () => {
         // Only remove the animation we set. Do NOT remove
         // --lvt-animate-duration: users may have set it inline themselves
         // (e.g. style="--lvt-animate-duration: 800") to override duration,
         // and removing would wipe their intent. Clean up the style
         // attribute entirely only if nothing is left on it.
-        htmlElement.style.removeProperty("animation");
-        if (htmlElement.style.length === 0) {
-          htmlElement.removeAttribute("style");
+        get(htmlElement, "style").removeProperty("animation");
+        if (get(htmlElement, "style").length === 0) {
+          removeAttribute(htmlElement, "style");
         }
       }, { once: true });
       break;
@@ -118,17 +132,17 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
 
       switch (mode) {
         case "bottom":
-          htmlElement.scrollTo({ top: htmlElement.scrollHeight, behavior });
+          call(htmlElement, "scrollTo", { top: get(htmlElement, "scrollHeight"), behavior });
           break;
         case "bottom-sticky": {
           // Whether to follow is decided by the reader's scrolling, not by
           // the position after a render: a render that adds many rows at
           // once leaves the old scrollTop far from the new bottom, though the
           // reader never moved.
-          if (htmlElement.dataset.lvtScrollSticky !== "1") {
-            htmlElement.dataset.lvtScrollSticky = "1";
+          if (get(htmlElement, "dataset").lvtScrollSticky !== "1") {
+            get(htmlElement, "dataset").lvtScrollSticky = "1";
             trackStickyFollow(htmlElement, threshold, true);
-            htmlElement.scrollTo({ top: htmlElement.scrollHeight, behavior: "instant" });
+            call(htmlElement, "scrollTo", { top: get(htmlElement, "scrollHeight"), behavior: "instant" });
             break;
           }
           const sticky = stickyFollow.get(htmlElement);
@@ -140,12 +154,12 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
             sticky.threshold = threshold; // the scroll handler uses the latest
           }
           if (stickyFollow.get(htmlElement)!.follow) {
-            htmlElement.scrollTo({ top: htmlElement.scrollHeight, behavior });
+            call(htmlElement, "scrollTo", { top: get(htmlElement, "scrollHeight"), behavior });
           }
           break;
         }
         case "top":
-          htmlElement.scrollTo({ top: 0, behavior });
+          call(htmlElement, "scrollTo", { top: 0, behavior });
           break;
         case "into-view": {
           // Scroll the element itself into view of its nearest scrollable
@@ -160,9 +174,9 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
           // element has already been scrolled into view; the directive only
           // fires again if the attribute is removed and re-added (new element
           // or new value, e.g. jumping to a different comment).
-          if (htmlElement.dataset.lvtIvDone !== "1") {
-            htmlElement.scrollIntoView({ block: "center", inline: "nearest", behavior });
-            htmlElement.dataset.lvtIvDone = "1";
+          if (get(htmlElement, "dataset").lvtIvDone !== "1") {
+            call(htmlElement, "scrollIntoView", { block: "center", inline: "nearest", behavior });
+            get(htmlElement, "dataset").lvtIvDone = "1";
           }
           break;
         }
@@ -180,7 +194,7 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
               console.warn(`lvt-fx:scroll="reset-on:" requires an attribute name`);
               break;
             }
-            const currentValue = htmlElement.getAttribute(attrName);
+            const currentValue = getAttribute(htmlElement, attrName);
             const seen = scrollResetPriors.has(htmlElement);
             if (!seen) {
               // First paint — establish the prior, don't reset. The
@@ -190,8 +204,8 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
               scrollResetPriors.set(htmlElement, currentValue);
             } else if (scrollResetPriors.get(htmlElement) !== currentValue) {
               scrollResetPriors.set(htmlElement, currentValue);
-              htmlElement.scrollLeft = 0;
-              htmlElement.scrollTop = 0;
+              set(htmlElement, "scrollLeft", 0);
+              set(htmlElement, "scrollTop", 0);
             }
             break;
           }
@@ -224,7 +238,7 @@ export function scrollBehaviorOf(style: CSSStyleDeclaration): ScrollBehavior {
 const stickyFollow = new WeakMap<HTMLElement, { follow: boolean; threshold: number }>();
 
 function isNearBottom(el: HTMLElement, threshold: number): boolean {
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+  return get(el, "scrollHeight") - get(el, "scrollTop") - get(el, "clientHeight") <= threshold;
 }
 
 // trackStickyFollow starts following el (or not) and updates that on each
@@ -234,10 +248,10 @@ function isNearBottom(el: HTMLElement, threshold: number): boolean {
 function trackStickyFollow(el: HTMLElement, threshold: number, follow: boolean): void {
   const sticky = { follow, threshold };
   stickyFollow.set(el, sticky);
-  let lastTop = el.scrollTop;
-  el.addEventListener("scroll", () => {
-    if (el.getAttribute("lvt-fx:scroll") !== "bottom-sticky") return; // mode changed
-    const top = el.scrollTop;
+  let lastTop = get(el, "scrollTop");
+  call(el, "addEventListener", "scroll", () => {
+    if (getAttribute(el, "lvt-fx:scroll") !== "bottom-sticky") return; // mode changed
+    const top = get(el, "scrollTop");
     if (isNearBottom(el, sticky.threshold)) {
       sticky.follow = true;
     } else if (top < lastTop) {
@@ -248,25 +262,48 @@ function trackStickyFollow(el: HTMLElement, threshold: number, follow: boolean):
 }
 
 export function handleScrollDirectives(rootElement: Element): void {
-  rootElement.querySelectorAll("[lvt-fx\\:scroll]").forEach((element) => {
-    const mode = element.getAttribute("lvt-fx:scroll");
+  findAll(rootElement, "[lvt-fx\\:scroll]").forEach((element) => {
+    const mode = getAttribute(element, "lvt-fx:scroll");
     if (!mode) return;
     applyFxEffect(element as HTMLElement, "scroll", mode);
   });
 }
 
+/** What an update changed under each root with a highlight. It reads this in the task of the update. */
+const highlights = new WeakMap<Element, { observer: MutationObserver; known: WeakSet<Element> }>();
+
 /**
- * Apply highlight directives to elements with lvt-fx:highlight attributes.
+ * Flashes the elements with lvt-fx:highlight that are new or in which the update changed something.
+ * The first call for a root flashes nothing.
  * Configuration read from CSS custom properties:
  *   --lvt-highlight-duration: <ms> (default: 500)
  *   --lvt-highlight-color: <color> (default: #ffc107)
  */
 export function handleHighlightDirectives(rootElement: Element): void {
-  rootElement.querySelectorAll("[lvt-fx\\:highlight]").forEach((element) => {
-    const mode = element.getAttribute("lvt-fx:highlight");
-    if (!mode) return;
-    applyFxEffect(element as HTMLElement, "highlight", mode);
+  const before = highlights.get(rootElement);
+  // A change of a script or of the user comes to the function, which forgets it.
+  const { observer, known } = before ?? { observer: new MutationObserver(() => {}), known: new WeakSet() };
+  if (!before) highlights.set(rootElement, { observer, known });
+
+  const changed = new Set<Node>();
+  for (const { target } of observer.takeRecords()) {
+    for (let n: Node | null = target; n && !changed.has(n); n = parentElementOf(n)) changed.add(n);
+  }
+  findAll(rootElement, "[lvt-fx\\:highlight]").forEach((element) => {
+    if (!known.has(element)) {
+      known.add(element);
+      observer.observe(element, { childList: true, subtree: true, attributes: true, characterData: true });
+      changed.add(element);
+    }
+    const mode = getAttribute(element, "lvt-fx:highlight");
+    if (mode && before && changed.has(element)) applyFxEffect(element as HTMLElement, "highlight", mode);
   });
+  observer.takeRecords(); // the flash itself
+}
+
+export function forgetHighlights(rootElement: Element): void {
+  highlights.get(rootElement)?.observer.disconnect();
+  highlights.delete(rootElement);
 }
 
 /**
@@ -275,8 +312,8 @@ export function handleHighlightDirectives(rootElement: Element): void {
  *   --lvt-animate-duration: <ms> (default: 500)
  */
 export function handleAnimateDirectives(rootElement: Element): void {
-  rootElement.querySelectorAll("[lvt-fx\\:animate]").forEach((element) => {
-    const animation = element.getAttribute("lvt-fx:animate");
+  findAll(rootElement, "[lvt-fx\\:animate]").forEach((element) => {
+    const animation = getAttribute(element, "lvt-fx:animate");
     if (!animation) return;
     applyFxEffect(element as HTMLElement, "animate", animation);
   });
@@ -302,7 +339,7 @@ function ensureAnimateKeyframes(): void {
         to { opacity: 1; transform: scale(1); }
       }
     `;
-    document.head.appendChild(style);
+    call(document.head, "appendChild", style);
   }
 }
 
@@ -320,21 +357,19 @@ interface ToastMessage {
 // Key used to store the last processed data-pending value on each trigger element.
 // Prevents showing the same batch of toasts twice if handleToastDirectives is
 // called multiple times within a single update cycle (e.g. from multiple patches).
-const PENDING_PROCESSED_KEY = "__lvtPendingProcessed";
 
 /**
  * Read data-pending toast messages from server trigger elements and create
  * client-managed toast DOM. Called after each LiveTemplate DOM update.
  */
 export function handleToastDirectives(rootElement: Element): void {
-  rootElement
-    .querySelectorAll<HTMLElement>("[data-toast-trigger]")
+  findAll<HTMLElement>(rootElement, "[data-toast-trigger]")
     .forEach((trigger) => {
-      const pending = trigger.getAttribute("data-pending");
+      const pending = getAttribute(trigger, "data-pending");
       if (!pending) return;
       // Skip if this exact batch was already processed (handles multi-patch calls)
-      if ((trigger as any)[PENDING_PROCESSED_KEY] === pending) return;
-      (trigger as any)[PENDING_PROCESSED_KEY] = pending;
+      if (notesOf(trigger).pending === pending) return;
+      notesOf(trigger).pending = pending;
 
       let messages: ToastMessage[];
       try {
@@ -344,13 +379,13 @@ export function handleToastDirectives(rootElement: Element): void {
       }
       if (!Array.isArray(messages) || !messages.length) return;
 
-      const position = trigger.getAttribute("data-position") || "top-right";
+      const position = getAttribute(trigger, "data-position") || "top-right";
       const stack = getOrCreateToastStack(position);
       messages.forEach((msg) => {
         const el = createToastElement(msg);
-        stack.appendChild(el);
+        call(stack, "appendChild", el);
         if (typeof msg.dismissMS === "number" && msg.dismissMS > 0) {
-          setTimeout(() => el.remove(), msg.dismissMS);
+          setTimeout(() => call(el, "remove"), msg.dismissMS);
         }
       });
     });
@@ -361,16 +396,13 @@ export function handleToastDirectives(rootElement: Element): void {
  * the user clicks outside the toast stack. Called once at connect time.
  */
 export function setupToastClickOutside(): void {
-  const key = "__lvt_toast_click_outside";
-  const existing = (document as any)[key];
-  if (existing) document.removeEventListener("click", existing);
-  const listener = (e: Event) => {
-    const stack = document.querySelector("[data-lvt-toast-stack]");
-    if (!stack || stack.contains(e.target as Node)) return;
-    stack.querySelectorAll("[data-lvt-toast-item]").forEach((el) => el.remove());
-  };
-  (document as any)[key] = listener;
-  document.addEventListener("click", listener);
+  document.addEventListener("click", dismissToasts);
+}
+
+function dismissToasts(e: Event): void {
+  const stack = document.querySelector("[data-lvt-toast-stack]");
+  if (!stack || contains(stack, e.target as Node)) return;
+  findAll(stack, "[data-lvt-toast-item]").forEach((el) => call(el, "remove"));
 }
 
 function getOrCreateToastStack(position: string): HTMLElement {
@@ -379,16 +411,16 @@ function getOrCreateToastStack(position: string): HTMLElement {
   ) as HTMLElement | null;
   if (!stack) {
     stack = document.createElement("div");
-    stack.setAttribute("data-lvt-toast-stack", "");
-    stack.setAttribute("aria-live", "polite");
+    setAttribute(stack, "data-lvt-toast-stack", "");
+    setAttribute(stack, "aria-live", "polite");
     applyPositionStyles(stack, position);
-    document.body.appendChild(stack);
+    call(document.body, "appendChild", stack);
   }
   return stack;
 }
 
 function applyPositionStyles(stack: HTMLElement, position: string): void {
-  const s = stack.style;
+  const s = get(stack, "style");
   switch (position) {
     case "top-left":
       s.top = "1rem"; s.left = "1rem"; break;
@@ -416,7 +448,7 @@ function createToastElement(msg: ToastMessage): HTMLElement {
 
   if (msg.title) {
     const t = document.createElement("strong");
-    t.textContent = msg.title;
+    set(t, "textContent", msg.title);
     inner.appendChild(t);
   }
   if (msg.body) {
