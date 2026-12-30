@@ -786,7 +786,7 @@ describe("fetchInitialState", () => {
     if (answer === "no answer") mockFetch.mockRejectedValue(new Error("Network error"));
     else mockFetch.mockResolvedValue({ ok: false, status: answer });
     const failed = jest.fn();
-    const pageToken = { addressesOf: () => ["/live?lvt-page=a", "/live"] } as unknown as PageToken;
+    const pageToken = { addressesOf: () => ["/live?lvt-page=a", "/live"], isRefused: () => false } as unknown as PageToken;
 
     expect(await fetchInitialState("/live", mockLogger, pageToken, undefined, failed)).toBeNull();
     expect(mockFetch).toHaveBeenCalledTimes(requests);

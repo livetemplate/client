@@ -4,16 +4,12 @@
  * and the page that html/template makes from the same state.
  *
  *   LIVETEMPLATE_FIXTURES_DIR=<core>/testdata/wire npx jest wire-fixtures
- *
- * Without the folder the tests skip. With LIVETEMPLATE_FIXTURES_REQUIRED=1
- * they fail.
  */
 import "./helpers/frozen-merge";
-import { existsSync, readdirSync, readFileSync } from "fs";
-import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
-import { WIRE } from "../state/decode";
+import { WIRE } from "../state/wire";
 import type { UpdateRules } from "../types";
+import { needSavedUpdates, savedUpdates } from "./helpers/core";
 
 interface Step {
   state: unknown;
@@ -28,16 +24,6 @@ interface Case {
   template: string;
   steps: Step[];
 }
-
-const dir = process.env.LIVETEMPLATE_FIXTURES_DIR;
-const required = process.env.LIVETEMPLATE_FIXTURES_REQUIRED === "1";
-const cases: Case[] =
-  dir && existsSync(dir)
-    ? readdirSync(dir)
-        .filter((f) => f.endsWith(".json"))
-        .sort()
-        .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")))
-    : [];
 
 /** The two ways into the client: a message of the server, and a bare tree. */
 const entries: Record<string, (client: any, wrapper: Element, message: any) => UpdateRules> = {
@@ -94,13 +80,8 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-if (cases.length === 0) {
-  (required ? it : it.skip)("has the saved updates of core", () => {
-    throw new Error(`no saved updates in LIVETEMPLATE_FIXTURES_DIR (${dir})`);
-  });
-}
-
-for (const { name, steps } of cases) {
+needSavedUpdates();
+for (const { name, steps } of savedUpdates.map(({ saved }): Case => saved)) {
   describe(`wire: ${name}`, () => {
     it.each(Object.entries(entries))("from %s", (entry, apply) => {
       const { client, wrapper } = open(steps[0]);

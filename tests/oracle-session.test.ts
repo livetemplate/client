@@ -1,5 +1,6 @@
 /** @jest-environment node */
 jest.mock("../dist/livetemplate-client", () => jest.requireActual("../livetemplate-client"), { virtual: true });
+jest.mock("../dist/dom/page-tags", () => jest.requireActual("../dom/page-tags"), { virtual: true });
 
 it("the core tests can open a page, change it and read it", () => {
   const { handle } = require("../oracle-session");

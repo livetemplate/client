@@ -3,20 +3,15 @@
  * testdata/wire.ts, and state/wire.ts is a copy.
  *
  *   LIVETEMPLATE_FIXTURES_DIR=<core>/testdata/wire npx jest wire-types
- *
- * Without the folder the tests of the saved files skip. With
- * LIVETEMPLATE_FIXTURES_REQUIRED=1 they fail.
  */
-import { existsSync, readdirSync, readFileSync } from "fs";
+import { readFileSync } from "fs";
 import { join } from "path";
 import * as ts from "typescript";
 import { WIRE } from "../state/wire";
 import type { BrowserMessage, ServerMessage } from "../state/wire";
-import * as decoder from "../state/decode";
-
-const dir = process.env.LIVETEMPLATE_FIXTURES_DIR;
-const required = process.env.LIVETEMPLATE_FIXTURES_REQUIRED === "1";
-const withCore = required || (dir && existsSync(join(dir, "..", "wire.ts"))) ? it : it.skip;
+import { decode } from "../state/decode";
+import { locationIn } from "../transport/page-token";
+import { itWithCore, readCore, savedUpdates } from "./helpers/core";
 
 /** The errors of the compiler for one file beside state/wire.ts. */
 function errorsIn(source: string): string[] {
@@ -36,31 +31,57 @@ const typed = (messages: string[]) =>
   errorsIn(`import type { ServerMessage } from "./wire";\n` +
     `export const messages: ServerMessage[] = [\n${messages.join(",\n")}\n];`);
 
-withCore("state/wire.ts is the file of core", () => {
-  expect(readFileSync(join(__dirname, "../state/wire.ts"), "utf8")).toBe(
-    readFileSync(join(dir!, "..", "wire.ts"), "utf8")
-  );
-  expect(decoder.WIRE).toBe(WIRE);
+itWithCore("state/wire.ts is the file of core", () => {
+  expect(readFileSync(join(__dirname, "../state/wire.ts"), "utf8")).toBe(readCore("testdata/wire.ts"));
 });
 
-withCore("the saved messages of core have the types", () => {
-  const saved = readdirSync(dir!)
-    .filter((f) => f.endsWith(".json"))
-    .flatMap((f) => JSON.parse(readFileSync(join(dir!, f), "utf8")).steps)
-    .map(({ message }) => message);
-  expect(saved.length).toBeGreaterThan(0);
-  expect(typed(saved)).toEqual([]);
+const otherMessages = () => JSON.parse(readCore("testdata/messages.json"));
+
+itWithCore("the saved messages of core have the types", () => {
+  const updates = savedUpdates.flatMap(({ saved }) => saved.steps);
+  const others = otherMessages();
+  expect(updates.length).toBeGreaterThan(0);
+  expect(others.length).toBeGreaterThan(0);
+  expect(typed([...updates, ...others].map(({ message }) => message))).toEqual([]);
 }, 60_000);
+
+/** What the client reads in a message. The redirect is no message of a page, so a different function reads it. */
+const readKind = (text: string) => (locationIn(text, "https://app.example/") ? "redirect" : decode(text).kind);
+
+itWithCore("the client reads the saved messages of core", () => {
+  const kinds = otherMessages().map(({ name, message }: Record<string, string>) => `${readKind(message)}: ${name}`);
+  expect(kinds).toEqual([
+    "error: a topic that the user cannot have",
+    "pong: a pong",
+    "pong: a pong for an action that did not arrive",
+    "page: an update over HTTP",
+    "result: the place of this update",
+    "pong: a pong for an action that arrived",
+    "result: the place of an update for which all must wait",
+    "redirect: a redirect over HTTP",
+    "upload: a refused upload",
+    "upload: the start of an upload to a storage",
+    "upload: the start of an upload",
+    "upload: the progress of an upload",
+    "upload: a cancelled upload",
+    "error: a later result that the template cannot show",
+    "page: an action whose result the template cannot show",
+  ]);
+});
 
 it("refuses a wrong field and a wrong operation", () => {
   const wrong = [`{"tree":{},"titel":"a"}`, `{"tree":{"0":[["x","a"]]}}`, `{"tree":{"0":[["u","a"]]}}`];
   expect(typed(wrong)).toHaveLength(wrong.length);
 }, 60_000);
 
-// No saved message has these. The compiler checks them.
+// The compiler checks these. So a new name in core fails here too, after state/wire.ts is new.
 const fromServer: ServerMessage[] = [
   { pong: true },
-  { type: "error", code: "topic_forbidden", topic: "room:1" },
+  { pong: true, n: 7, has: false },
+  { type: "error", code: "topic_forbidden", topic: "room/1" },
+  { type: "error", code: "render", message: "Please try again.", answers: 7 },
+  { answers: 7, meta: { success: true, errors: null, action: "save" }, changes: ["0.3"] },
+  { location: "/next", done: true },
   { tree: {}, meta: { success: false, errors: { name: "is required" }, action: "save" }, answers: 7, reset: ["name"] },
   { tree: {}, title: "Inbox (2)", tags: { html: { class: "dark", lang: null } }, number: 3 },
   {
@@ -104,6 +125,6 @@ export const fromBrowser: BrowserMessage[] = [
 ];
 
 it("the client reads each message of the server", () => {
-  const kinds = fromServer.map((message) => decoder.decode(JSON.stringify(message)).kind);
-  expect(kinds).toEqual(["pong", "error", "page", "page", "upload", "upload", "upload"]);
+  const kinds = fromServer.map((message) => readKind(JSON.stringify(message)));
+  expect(kinds).toEqual(["pong", "pong", "error", "error", "result", "redirect", "page", "page", "upload", "upload", "upload"]);
 });

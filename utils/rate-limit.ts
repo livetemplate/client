@@ -1,9 +1,11 @@
 /**
- * Debounce function: delays execution until after a pause in calls
+ * Debounce function: delays execution until after a pause in calls. `waiting` gets the timer
+ * while it runs.
  */
 export function debounce<T extends (...args: any[]) => any>(
   func: T,
-  wait: number
+  wait: number,
+  waiting?: Set<number>
 ): (...args: Parameters<T>) => void {
   let timeout: number | null = null;
 
@@ -12,11 +14,15 @@ export function debounce<T extends (...args: any[]) => any>(
 
     if (timeout !== null) {
       clearTimeout(timeout);
+      waiting?.delete(timeout);
     }
 
-    timeout = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      waiting?.delete(timer);
       func.apply(context, args);
     }, wait);
+    timeout = timer;
+    waiting?.add(timer);
   };
 }
 
