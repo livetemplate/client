@@ -189,10 +189,11 @@ function rowsDownTo(list: Element, edge: number): Element[] {
 
 /** Writes one element as the hooks permit. True if it wrote attributes, or if the page refused it. `inside` changes its content, if there is something to change. */
 function writeElement(
-  { live, to, refused, differs, field, draws }: ElementPlan,
+  plan: ElementPlan,
   { hooks, memory }: PageBefore,
   inside?: (redrawn: boolean) => void
 ): boolean {
+  const { live, to, refused, differs, field } = plan;
   if (refused) {
     memory.refuse(live, refused);
     return true;
@@ -200,7 +201,7 @@ function writeElement(
   const newAttributes = differs && !sameAttributes(live, to);
   if (newAttributes) hooks.before(live, to);
   const write = (): void => {
-    const redrawn = newAttributes && copyTo(live, to, draws);
+    const redrawn = newAttributes && copyTo(plan);
     inside?.(redrawn);
   };
   if (field) hooks.fields.update(live, to, write);
@@ -208,17 +209,39 @@ function writeElement(
   return newAttributes;
 }
 
-/** Gives `live` the attributes of `to`. True if this made a custom element change its own content. */
-function copyTo(live: Element, to: Element, draws: boolean): boolean {
+/**
+ * Gives an element the attributes of the new HTML. True if this made a custom element change its own
+ * content in a way that the plan does not know. An attribute or a text that the plan writes too gets
+ * the value of the plan after this.
+ */
+function copyTo(plan: ElementPlan): boolean {
+  const { live, to, draws } = plan;
   const beside = [previousOf(live), nextOf(live)];
   const copy = (): void => {
     copyAttributes(live, to);
     if (previousOf(live) !== beside[0] || nextOf(live) !== beside[1]) drawsBeside(live);
   };
-  if (draws && firstElementOf(live)) return changesBy(live, copy).some(({ type, target }) => type !== "attributes" || target !== live);
+  if (draws && firstElementOf(live)) {
+    const changes = changesBy(live, copy).filter(({ type, target }) => type !== "attributes" || target !== live);
+    if (changes.length === 0 || changes.some(({ type }) => type === "childList")) return changes.length > 0;
+    const planned = new Set<Node>();
+    notePlanned(plan.inside, planned);
+    return changes.some(({ target }) => !planned.has(target));
+  }
   const text = draws ? textOf(live) : null;
   copy();
   return draws && (firstElementOf(live) !== null || textOf(live) !== text);
+}
+
+/** The elements and the texts that a plan writes. */
+function notePlanned(plan: ChildrenPlan | undefined, into: Set<Node>): void {
+  if (!plan) return;
+  for (const [text] of plan.texts) into.add(text);
+  for (const one of plan.places?.map((place) => place.plan) ?? plan.plans) {
+    if (!one || one.refused) continue;
+    if (one.differs && !one.field) into.add(one.live);
+    notePlanned(one.inside, into);
+  }
 }
 
 /** Carries out a plan. A script of the page can run here, and move or remove elements. */
