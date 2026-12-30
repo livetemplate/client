@@ -1,5 +1,6 @@
-import { decode, type Message } from "../state/decode";
+import { decode, type Message, type PageMessage } from "../state/decode";
 import type { Logger } from "../utils/logger";
+import { type AnswerHead, goesOverSocket, locationIn, newAddress, otherPage, placeOf, withoutToken, worked } from "./page-token";
 
 /** An action that goes out as a request. */
 export interface ActionRequest {
@@ -18,10 +19,18 @@ export type RequestEnd =
    * say if the full body went out: with HTTP/2, a fast action runs before Chrome knows it.
    */
   | { how: "unanswered" }
-  /** Without a message, the status is 204 or an error, or the text is no message. `text` is its start. */
-  | { how: "answered"; status: number; message?: Message; text?: string }
-  /** The server sent the request to a different page. */
-  | { how: "moved"; url: string };
+  /**
+   * Without a message, the status is an error, or the text is no message. `text` is its start.
+   * `place` is the one of the message on the WebSocket, and `address` the new one of this page.
+   */
+  | { how: "answered"; status: number; message?: Message; text?: string; place?: number; address?: string }
+  /** Core has the action, and its update goes over the WebSocket. */
+  | { how: "posted"; worked: boolean; address?: string }
+  /**
+   * The browser must open a different page. With `page`, the browser has it already, and this
+   * request used up its flash. If the action worked, its form ends with success.
+   */
+  | { how: "moved"; url: string; worked: boolean; page?: PageMessage };
 
 export interface RequestHooks {
   /** The action is over. Its result can still come, if the action started slow work. */
@@ -38,8 +47,7 @@ const LONGEST_TEXT = 200;
  * The first one is the reply, and with `more` a second one follows.
  */
 export class AnswerReader {
-  private status = 0;
-  private movedTo = "";
+  private head: AnswerHead | undefined;
   private rest = "";
   private next: "reply" | "result" | "nothing" = "reply";
 
@@ -48,11 +56,13 @@ export class AnswerReader {
     private readonly on: RequestHooks
   ) {}
 
-  /** The status is here. movedTo is the last address, if the server sent the request there. */
-  starts(status: number, type: string | null, movedTo = ""): void {
-    this.status = status;
-    this.movedTo = movedTo;
-    if (movedTo && this.isGood && !type?.includes("json")) this.end({ how: "moved", url: movedTo });
+  starts(head: AnswerHead): void {
+    this.head = head;
+    if (!this.isGood) return;
+    const url = otherPage(head);
+    const posted = goesOverSocket(head);
+    if (url) this.end({ how: "moved", url, worked: worked(head) });
+    else if (posted) this.end({ how: "posted", ...posted, address: newAddress(head) ?? undefined });
   }
 
   /** The next piece of the text. It can end in the middle of a line. */
@@ -75,20 +85,30 @@ export class AnswerReader {
     }
   }
 
+  private get status(): number {
+    return this.head?.status ?? 0;
+  }
+
   private get isGood(): boolean {
     return this.status >= 200 && this.status < 300;
   }
 
   private read(line: string): void {
     if (this.next === "nothing" || !line.trim()) return;
-    const message = this.isGood ? messageIn(line) : undefined;
+    const head = this.isGood ? this.head : undefined;
+    const message = head && read(() => decode(line));
+    const redirect = head && read(() => locationIn(line, head.url)); // a proxy can remove the header
     if (this.next === "result") {
       this.next = "nothing";
       this.on.result(message);
-    } else if (this.movedTo && !this.isHere(message)) {
-      this.end({ how: "moved", url: this.movedTo });
-    } else if (message) {
-      this.end({ how: "answered", status: this.status, message }, hasMore(message));
+    } else if (redirect) {
+      this.end({ how: "moved", url: redirect.address, worked: redirect.worked });
+    } else if (head?.redirected && !this.isHere(head.url, message)) {
+      const page = message?.kind === "page" ? message : undefined;
+      this.end({ how: "moved", url: withoutToken(head.url), worked: false, page });
+    } else if (head && message) {
+      const place = placeOf(head) || undefined;
+      this.end({ how: "answered", status: this.status, message, place, address: newAddress(head) ?? undefined }, hasMore(message));
     } else {
       this.end({ how: "answered", status: this.status, text: line.slice(0, LONGEST_TEXT) });
     }
@@ -100,22 +120,22 @@ export class AnswerReader {
   }
 
   /** A different address can also answer the action, or have this page. */
-  private isHere(message?: Message): boolean {
-    if (!this.isGood || addressOf(this.request.url) === this.movedTo) return true;
+  private isHere(url: string, message?: Message): boolean {
+    if (addressOf(this.request.url) === addressOf(url)) return true;
     return message?.kind === "page" && message.update.meta?.action === this.request.action;
   }
 }
 
-/** The full address of a request, in the form in which the browser gives the one of its answer. */
+/** The full address of a request or of its answer, without what the client added. */
 export function addressOf(url: string): string {
-  const address = new URL(url, location.href);
+  const address = new URL(withoutToken(url), location.href);
   address.hash = "";
   return address.href;
 }
 
-function messageIn(line: string): Message | undefined {
+function read<T>(how: () => T): T | undefined {
   try {
-    return decode(line);
+    return how();
   } catch {
     return undefined;
   }

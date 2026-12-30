@@ -38,6 +38,7 @@ const send = (name: string, more: Partial<LineRequest> = {}) =>
     {
       ended: (end) => {
         const what = "status" in end ? [end.status, end.message ? "message" : (end.text ?? "nothing")] : "url" in end ? [end.url] : [];
+        if ("worked" in end && end.worked) what.push("worked");
         log.push([name, end.how, ...what].join(" "));
       },
       result: (message) => log.push(`${name} result ${message ? "message" : "nothing"}`),
@@ -114,7 +115,7 @@ it("goes on after a refusal, an answer without a text and a text that is no mess
   await until(() => log.includes("idle"));
   expect(log.slice(1, -1)).toEqual([
     "refused answered 403 not for you",
-    "ran answered 204 nothing",
+    "ran posted",
     "html answered 200 <p>Sign in</p>",
     "good answered 200 message",
   ]);
@@ -243,6 +244,33 @@ describe("a redirect", () => {
     else json(got[1], JSON.stringify({ tree: { s: ["a"] } }));
     await until(() => log.includes("idle"));
     expect(log).toEqual(["busy", `save moved ${base}/login`, "idle"]);
+  });
+
+  it.each([true, false])("to a page of the app, in a header or only in the text. The action worked: %s", async (done) => {
+    const text = JSON.stringify({ location: "/orders?q=1#top", done });
+    send("header");
+    await until(() => got.length === 1);
+    const { response } = got[0];
+    response.setHeader("X-Lvt-Location", "/orders?q=1#top");
+    if (done) response.setHeader("X-Lvt-Done", "1");
+    json(got[0], text);
+    send("text");
+    await until(() => got.length === 2);
+    json(got[1], text);
+    await until(() => log.filter((entry) => entry.includes("moved")).length === 2);
+    const end = `moved ${base}/orders?q=1#top${done ? " worked" : ""}`;
+    expect(log.filter((entry) => entry.includes("moved"))).toEqual([`header ${end}`, `text ${end}`]);
+  });
+
+  it("to a page of the app that the answer has already gives this page too", async () => {
+    const ends: unknown[] = [];
+    line.send({ url: base, action: "save", content: () => ({ body: "" }) }, { ended: (end) => ends.push(end), result: () => {} });
+    await until(() => got.length === 1);
+    goes("/login?lvt-page=abc");
+    await until(() => got.length === 2);
+    json(got[1], JSON.stringify({ tree: { s: ["Sign in"] } }));
+    await until(() => ends.length === 1);
+    expect(ends).toMatchObject([{ how: "moved", url: `${base}/login`, page: { update: { tree: { s: ["Sign in"] } } } }]);
   });
 
   it("to this page, or to an address that answers the action, is an answer", async () => {

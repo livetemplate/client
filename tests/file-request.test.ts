@@ -16,7 +16,8 @@ class FakeXHR {
   withCredentials = false;
   aborted = false;
   headers: Record<string, string> = {};
-  type = "application/json";
+  /** As the browser gives them. */
+  answerHeaders = "content-type: application/json\r\n";
   body: unknown;
   url = "";
 
@@ -32,8 +33,8 @@ class FakeXHR {
     this.headers[name] = value;
   }
 
-  getResponseHeader(): string {
-    return this.type;
+  getAllResponseHeaders(): string {
+    return this.answerHeaders;
   }
 
   send(body: unknown): void {
@@ -81,6 +82,7 @@ describe("a request with files", () => {
   let requests: FileRequests;
   let log: string[];
   let errors: unknown[][];
+  let pieces: number;
   const xhr = (i: number) => FakeXHR.all[i];
 
   const send = (name: string, files = [file(`${name}.jpg`)]) =>
@@ -90,9 +92,13 @@ describe("a request with files", () => {
         progress: (sent, all) => log.push(`${name} ${sent}/${all}`),
         ended: (end) => {
           const what = "status" in end ? [end.status, end.message ? "message" : (end.text ?? "nothing")] : "url" in end ? [end.url] : [];
+          if ("worked" in end && end.worked) what.push("worked");
+          if ("address" in end && end.address) what.push(end.address);
+          if ("place" in end && end.place) what.push(`at ${end.place}`);
           if (end.how === "unsent" && end.unreadable) what.push(end.unreadable.name);
           log.push([name, end.how, ...what].join(" "));
         },
+        arrives: () => pieces++,
         result: (message) => log.push(`${name} result ${message ? "message" : "nothing"}`),
       }
     );
@@ -102,6 +108,7 @@ describe("a request with files", () => {
     FakeXHR.all = [];
     log = [];
     errors = [];
+    pieces = 0;
     requests = new FileRequests({ error: (...words: unknown[]) => errors.push(words) } as any);
   });
   afterEach(() => {
@@ -170,7 +177,7 @@ describe("a request with files", () => {
       const content = () => {
         throw new Error("broken");
       };
-      requests.send({ url: "/", action: "a", files: [], content }, { progress: () => {}, ended, result: () => {} });
+      requests.send({ url: "/", action: "a", files: [], content }, { progress: () => {}, arrives: () => {}, ended, result: () => {} });
       expect(ended).toHaveBeenCalledWith({ how: "unsent" });
     });
 
@@ -214,12 +221,54 @@ describe("a request with files", () => {
     xhr(0).answers("<p>Sign in</p>");
     send("ran");
     xhr(1).answers("", 204);
-    expect(log).toEqual(["html answered 200 <p>Sign in</p>", "ran answered 204 nothing"]);
+    expect(log).toEqual(["html answered 200 <p>Sign in</p>", "ran posted"]);
+  });
+
+  describe("beside the WebSocket", () => {
+    const answers = (headers: string, text: string, status = 200) => {
+      send("save");
+      const last = xhr(FakeXHR.all.length - 1);
+      last.answerHeaders += headers;
+      last.answers(text, status);
+      return log.pop();
+    };
+
+    it("tells that the update goes over the WebSocket, and if the action worked", () => {
+      expect(answers("", "", 204)).toBe("save posted");
+      expect(answers("x-lvt-done: 1\r\n", "", 204)).toBe("save posted worked");
+      expect(answers("x-lvt-done: 1\r\nx-lvt-address: /list?tab=2\r\n", "", 204)).toBe("save posted worked /list?tab=2");
+    });
+
+    it("tells the place of the update among the messages of the WebSocket, and the new address of the page", () => {
+      expect(answers("x-lvt-place: 5001\r\n", reply("save"))).toBe("save answered 200 message at 5001");
+      expect(answers("x-lvt-place: 5001\r\nx-lvt-address: /list?tab=2\r\n", reply("save"))).toBe(
+        "save answered 200 message /list?tab=2 at 5001"
+      );
+    });
+
+    it("tells the page that the browser must open, from a header or from the text", () => {
+      const text = JSON.stringify({ location: "/orders", done: true });
+      expect(answers("x-lvt-location: /orders\r\nx-lvt-done: 1\r\n", text)).toBe("save moved http://localhost/orders worked");
+      expect(answers("x-lvt-location: /orders\r\n", "")).toBe("save moved http://localhost/orders");
+      expect(answers("", text)).toBe("save moved http://localhost/orders worked");
+      expect(answers("x-lvt-location: /orders\r\n", "", 204)).toBe("save moved http://localhost/orders");
+      expect(answers("x-lvt-location: /orders\r\n", "broken", 500)).toBe("save answered 500 broken");
+      expect(answers("", '{"location":')).toBe('save answered 200 {"location":');
+    });
+
+    it("tells each piece of the answer, because the WebSocket can wait for it", () => {
+      send("save");
+      xhr(0).heads();
+      xhr(0).gets(reply("save").slice(0, 10));
+      expect(pieces).toBe(1);
+      xhr(0).gets(reply("save").slice(10));
+      expect(pieces).toBe(2);
+    });
   });
 
   it("tells a redirect to a different page, and not one that answers the action", () => {
     send("html");
-    Object.assign(xhr(0), { type: "text/html" }).answers("<p>Sign in</p>", 200, "http://localhost/login");
+    Object.assign(xhr(0), { answerHeaders: "Content-Type: text/html\r\n" }).answers("<p>Sign in</p>", 200, "http://localhost/login");
     send("json");
     xhr(1).answers(JSON.stringify({ tree: { s: ["a"] } }), 200, "http://localhost/other");
     send("same");
@@ -230,7 +279,7 @@ describe("a request with files", () => {
   it("an address with a part behind # is this page", () => {
     requests.send(
       { url: "/list#row-7", action: "save", files: [], content: () => ({ body: "" }) },
-      { progress: () => {}, ended: (end) => log.push(end.how), result: () => {} }
+      { progress: () => {}, arrives: () => {}, ended: (end) => log.push(end.how), result: () => {} }
     );
     xhr(0).answers("<p>Saved</p>", 200, "http://localhost/list");
     expect(log).toEqual(["answered"]);
@@ -254,13 +303,13 @@ describe("a request with files", () => {
     const bad = () => {
       throw new Error("broken");
     };
-    const hooks = { progress: bad, ended: bad, result: () => {} };
+    const hooks = { progress: bad, arrives: bad, ended: bad, result: () => {} };
     requests.send({ url: "/", action: "a", files: [], content: bad }, hooks);
     for (const action of ["b", "c"]) requests.send({ url: "/", action, files: [], content: () => ({ body: action }) }, hooks);
     xhr(1).sends(40);
     for (const i of [1, 2]) xhr(i).answers(reply("b"));
     send("good");
     expect(xhr(3).body).toBe("good");
-    expect(errors).toHaveLength(5);
+    expect(errors).toHaveLength(9); // two more for each answer: a piece, and the end of the text
   });
 });

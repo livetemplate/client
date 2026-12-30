@@ -1,4 +1,5 @@
 import { addressOf, AnswerReader, attempt, type ActionRequest, type RequestHooks } from "../transport/answer";
+import type { AnswerHead } from "../transport/page-token";
 import type { Logger } from "../utils/logger";
 
 export interface FileRequest extends ActionRequest {
@@ -9,6 +10,8 @@ export interface FileRequest extends ActionRequest {
 export interface FileHooks extends RequestHooks {
   /** The bytes that the browser sent of this request, and all of them. */
   progress(sent: number, all: number): void;
+  /** A piece of the answer came. The updates of the WebSocket can wait for it. */
+  arrives(): void;
 }
 
 interface Job {
@@ -69,6 +72,7 @@ export class FileRequests {
     const take = () => {
       const text = xhr.responseText.slice(seen);
       seen += text.length;
+      attempt(this.logger, () => on.arrives());
       attempt(this.logger, () => reader.take(text));
     };
     const over = (work: () => void) => {
@@ -81,8 +85,7 @@ export class FileRequests {
     xhr.onreadystatechange = () => {
       if (xhr.readyState !== XMLHttpRequest.HEADERS_RECEIVED) return;
       isOut = true;
-      const type = xhr.getResponseHeader("Content-Type");
-      attempt(this.logger, () => reader.starts(xhr.status, type, movedTo(xhr, request.url)));
+      attempt(this.logger, () => reader.starts(headOf(xhr, request.url)));
     };
     xhr.onprogress = take;
     xhr.onload = () => {
@@ -117,6 +120,10 @@ async function firstUnreadable(files: File[]): Promise<File | undefined> {
   return undefined;
 }
 
-function movedTo(xhr: XMLHttpRequest, asked: string): string {
-  return xhr.responseURL === addressOf(asked) ? "" : xhr.responseURL;
+/** Chrome writes an error if a page asks for a header that a different origin hides, so it reads all. */
+function headOf(xhr: XMLHttpRequest, asked: string): AnswerHead {
+  const lines = xhr.getAllResponseHeaders().split("\r\n").filter(Boolean);
+  const headers = new Headers(lines.map((line): [string, string] => [line.split(":", 1)[0], line.slice(line.indexOf(":") + 1)]));
+  const { status, responseURL: url } = xhr;
+  return { status, headers, url, redirected: addressOf(url) !== addressOf(asked) };
 }

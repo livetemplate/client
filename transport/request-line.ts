@@ -112,7 +112,7 @@ export class RequestLine {
     } else {
       try {
         const response = await post(request.url, content, { signal: control.signal });
-        reader.starts(response.status, response.headers.get("Content-Type"), response.redirected ? response.url : "");
+        reader.starts(response);
         await readText(response, (text) => reader.take(text));
         reader.stops(true);
       } catch (error) {

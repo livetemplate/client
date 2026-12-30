@@ -1,5 +1,6 @@
 /** The states of the connection, its tries and its pings, without a page and with a false clock. */
 import {
+  askForPage,
   CHANGES,
   Connection,
   readPageAnswer,
@@ -15,9 +16,10 @@ class FakeSocket {
   sent: string[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
 
-  constructor(readonly at: number) {}
+  constructor(readonly at: number, readonly url: string) {}
 
   /** The browser takes the text at once and gives it to the network a moment later. */
   send(text: string): void {
@@ -39,13 +41,18 @@ class FakeSocket {
     this.onmessage?.({ data });
   }
 
-  ends(): void {
+  ends(code = 1006): void {
     this.readyState = 3;
-    this.onclose?.();
+    this.onclose?.({ code });
   }
 
   get pings(): number {
     return this.sent.filter((text) => text.includes("__ping__")).length;
+  }
+
+  get lastPing(): object {
+    const { action: _, ...ping } = JSON.parse(this.sent.filter((text) => text.includes("__ping__")).pop()!);
+    return ping;
   }
 }
 
@@ -56,8 +63,10 @@ const LONGEST_WAIT = 30_000;
 function setup({ chance = () => 1, clock = new FakeClock(chance) }: { chance?: () => number; clock?: FakeClock } = {}) {
   const page = {
     clock,
-    url: "ws://app/live" as string | null,
+    urls: ["ws://app/live"],
     isHidden: false,
+    isLoading: false,
+    isEmbed: false,
     pingEvery: 0,
     sockets: [] as FakeSocket[],
     log: [] as string[],
@@ -68,6 +77,7 @@ function setup({ chance = () => 1, clock = new FakeClock(chance) }: { chance?: (
     /** A piece of this answer comes. */
     arrives: () => {},
     asked: 0,
+    fails: [] as (number | undefined)[],
     signal: undefined as AbortSignal | undefined,
     get socket(): FakeSocket {
       return page.sockets[page.sockets.length - 1];
@@ -75,22 +85,27 @@ function setup({ chance = () => 1, clock = new FakeClock(chance) }: { chance?: (
   };
   const connection = new Connection({
     clock,
-    socketURL: () => page.url,
-    openSocket: () => {
-      const socket = new FakeSocket(clock.now());
+    socketURLs: () => page.urls,
+    openSocket: (url) => {
+      const socket = new FakeSocket(clock.now(), url);
       page.sockets.push(socket);
       return socket as unknown as WebSocket;
     },
-    getPage: (signal, arrives) => {
+    getPage: (signal, arrives, fails) => {
       page.asked++;
+      page.fails.push(fails);
       Object.assign(page, { signal, arrives });
       return new Promise((ok) => (page.answer = ok));
     },
+    isLoading: () => page.isLoading,
+    canLoadAgain: () => !page.isEmbed,
     storage: () => sessionStorage,
     isHidden: () => page.isHidden,
     pingEvery: () => page.pingEvery,
     opened: () => page.log.push("opened"),
     closed: () => page.log.push("closed"),
+    failed: () => page.log.push("failed"),
+    ended: () => page.log.push("ended"),
     message: (text) => page.texts.push(text),
     changed: ({ from, to, because }) => page.log.push(`${from} -> ${to}: ${because}`),
     logger: { error: (...words: unknown[]) => page.errors.push(words.join(" ")) } as any,
@@ -117,6 +132,14 @@ function setup({ chance = () => 1, clock = new FakeClock(chance) }: { chance?: (
   };
   return { page, clock, connection, answers, into, live };
 }
+
+/** Passes time until something is so, and not for ever. */
+const passUntil = async (clock: FakeClock, is: () => boolean, step = 500) => {
+  for (let i = 0; !is(); i++) {
+    if (i === 10_000) throw new Error("it does not occur");
+    await clock.pass(step);
+  }
+};
 
 beforeEach(() => sessionStorage.clear());
 
@@ -159,7 +182,7 @@ describe("the table of the states", () => {
   it.each(["connecting", "reconnecting"] as const)("%s -> http: the server has no WebSocket", async (state) => {
     const world = await start(state);
     world.connection.disconnect();
-    world.page.url = null;
+    world.page.urls = [];
     if (state === "connecting") {
       world.connection.connect();
     } else {
@@ -241,6 +264,28 @@ describe("the table of the states", () => {
     }
   });
 
+  it.each(["live", "connecting", "reconnecting", "http"] as const)("%s -> off: the server closed with 4001", async (state) => {
+    const world = await start(state);
+    const { page, clock, connection } = world;
+    if (state === "http") await clock.pass(1_000);
+    if (state !== "live") page.socket.opens();
+    page.log.length = 0;
+    page.socket.ends(4001);
+    expect(page.log).toEqual(["closed", `${state} -> off: the server ended the page`, "ended"]);
+    // Only `connect` starts it again.
+    const { length } = page.sockets;
+    const { asked } = page;
+    connection.wake("the user is back");
+    connection.wake("the network is back");
+    connection.comeBack();
+    await clock.pass(600_000);
+    expect([connection.state, page.sockets.length, page.asked, clock.open]).toEqual(["off", length, asked, 0]);
+    sessionStorage.clear();
+    connection.connect(); // a client in a page that it does not own
+    world.live();
+    expect([connection.state, page.sockets.length, page.errors]).toEqual(["live", length + 1, []]);
+  });
+
   it.each(["connecting", "reconnecting", "http"] as const)("%s -> off: a redirect came in place of the page", async (state) => {
     const world = await start(state);
     await world.clock.pass(state === "http" ? 1_000 : 0);
@@ -290,7 +335,7 @@ describe("the table of the states", () => {
   });
 
   const events: ConnectionEvent[] = [
-    "connect", "comeBack", "socketPage", "httpPage", "noPage", "socketEnd", "noNetwork", "try", "move", "end",
+    "connect", "comeBack", "socketPage", "httpPage", "noPage", "socketEnd", "serverEnd", "noNetwork", "try", "move", "end",
   ];
   const others = (Object.keys(CHANGES) as ConnectionState[]).flatMap((state) =>
     events.filter((event) => !CHANGES[state][event]).map((event) => [state, event] as const)
@@ -307,9 +352,9 @@ describe("the table of the states", () => {
     expect(world.clock.open).toBe(open);
   });
 
-  it("has 21 changes and 39 errors", () => {
-    expect(others).toHaveLength(39);
-    expect(6 * events.length - others.length).toBe(21);
+  it("has 25 changes and 41 errors", () => {
+    expect(others).toHaveLength(41);
+    expect(6 * events.length - others.length).toBe(25);
   });
 });
 
@@ -321,7 +366,7 @@ describe("the tries", () => {
       const waits: number[] = [];
       for (let i = 0; i < 7; i++) {
         const from = clock.now();
-        while (connection.state === "waiting") await clock.pass(100);
+        await passUntil(clock, () => connection.state !== "waiting", 100);
         waits.push(clock.now() - from);
         page.socket.ends();
         await answers("none");
@@ -338,7 +383,7 @@ describe("the tries", () => {
       await clock.pass(ms);
       page.socket.ends();
       const from = clock.now();
-      while (connection.state === "waiting") await clock.pass(100);
+      await passUntil(clock, () => connection.state !== "waiting", 100);
       return clock.now() - from;
     };
     await into("connecting");
@@ -353,7 +398,7 @@ describe("the tries", () => {
     await into("http");
     for (let i = 0; i < 12; i++) {
       const { length } = page.sockets;
-      while (page.sockets.length === length) await clock.pass(500);
+      await passUntil(clock, () => page.sockets.length > length);
       page.socket.ends();
     }
     connection.wake("the network is back");
@@ -476,6 +521,7 @@ describe("the tries", () => {
     };
     const ends: Record<string, (world: ReturnType<typeof setup>) => void> = {
       "live, closes": ({ page }) => page.socket.ends(),
+      "live, 4001": ({ page }) => page.socket.ends(4001),
       "live, disconnect": ({ connection }) => connection.disconnect(),
       "live, leave": ({ connection }) => connection.leave(),
       "connecting, closes": ({ page }) => page.socket.ends(),
@@ -502,6 +548,14 @@ describe("the tries", () => {
       await world.answers("page");
       expect([name, connection.state]).toEqual([name, "http"]);
     }
+  });
+
+  it("do not tell that the server ended the page if the app acts on the change itself", async () => {
+    const { page, connection, into } = setup();
+    await into("live");
+    (connection as any).world.changed = () => connection.state === "off" && connection.connect();
+    page.socket.ends(4001);
+    expect([connection.state, page.log.includes("ended")]).toEqual(["connecting", false]);
   });
 
   it.each(["opened", "closed", "changed", "message"] as const)("go on after an error in the hook %s", async (hook) => {
@@ -532,6 +586,281 @@ describe("the tries", () => {
   });
 });
 
+describe("two addresses, because middleware can refuse the first one", () => {
+  const [NAMED, PLAIN] = ["ws://app/live?sig=1&lvt-page=abc", "ws://app/live?sig=1"];
+  const start = () => {
+    const world = setup();
+    world.page.urls = [NAMED, PLAIN];
+    world.connection.connect();
+    return world;
+  };
+  const urls = ({ page }: ReturnType<typeof setup>) => page.sockets.map(({ url }) => url);
+
+  it("the second one goes in the same try, and brings the page", () => {
+    const world = start();
+    world.page.socket.onerror!(new Event("error"));
+    world.page.socket.ends();
+    expect(urls(world)).toEqual([NAMED, PLAIN]);
+    expect(world.page.asked).toBe(0);
+    world.live();
+    expect(world.page.log).toEqual(["off -> connecting: the page starts", "opened", "connecting -> live: the WebSocket brought the page"]);
+  });
+
+  it("the limit is for both together, and HTTP comes after both", async () => {
+    const world = start();
+    await world.clock.pass(2_000);
+    world.page.socket.ends();
+    await world.clock.pass(999);
+    expect([world.page.asked, world.page.socket.readyState]).toEqual([0, 0]);
+    await world.clock.pass(1);
+    expect([world.page.asked, world.page.socket.readyState]).toEqual([1, 3]);
+  });
+
+  it("tells only the error of the last one", async () => {
+    const world = start();
+    for (let i = 0; i < 2; i++) {
+      world.page.socket.onerror!(new Event("error"));
+      world.page.socket.ends();
+    }
+    expect(world.page.log.filter((line) => line === "failed")).toHaveLength(1);
+    expect([urls(world), world.page.asked]).toEqual([[NAMED, PLAIN], 1]);
+    await world.answers("page");
+    await world.clock.pass(1_000);
+    expect(urls(world)[2]).toBe(NAMED); // the next try
+  });
+
+  it("the second one does not go if the first one opened", async () => {
+    const world = start();
+    world.page.socket.opens();
+    world.page.socket.ends();
+    expect([urls(world), world.page.asked]).toEqual([[NAMED], 1]);
+  });
+
+  it("the second one goes if the browser refuses the first one", () => {
+    const world = setup();
+    const { openSocket } = (world.connection as any).world;
+    (world.connection as any).world.openSocket = (url: string) => {
+      if (url === NAMED) throw new Error("SyntaxError");
+      return openSocket(url);
+    };
+    world.page.urls = [NAMED, PLAIN];
+    world.connection.connect();
+    expect(urls(world)).toEqual([PLAIN]);
+  });
+});
+
+describe("the mark ~back in the address", () => {
+  const URL = "ws://app/live?q=1&lvt-page=abc.123";
+  const next = async (world: ReturnType<typeof setup>) => {
+    const { length } = world.page.sockets;
+    await passUntil(world.clock, () => world.page.sockets.length > length);
+    return world.page.socket.url;
+  };
+  const start = (isEmbed = false) => {
+    const world = setup();
+    Object.assign(world.page, { urls: [URL], isEmbed });
+    world.connection.connect();
+    return world;
+  };
+
+  it("comes after a WebSocket brought the page, in each later try", async () => {
+    const world = start();
+    expect(world.page.socket.url).toBe(URL);
+    world.live();
+    world.page.socket.ends();
+    expect(await next(world)).toBe(`${URL}~back`);
+    world.page.socket.ends();
+    await world.answers("page");
+    expect(await next(world)).toBe(`${URL}~back`);
+    world.connection.leave();
+    world.connection.comeBack();
+    expect(world.page.socket.url).toBe(`${URL}~back`);
+  });
+
+  it("does not come if only HTTP brought the page, or if the WebSocket opened and brought no tree", async () => {
+    const world = start();
+    world.page.socket.opens();
+    world.page.socket.brings("something");
+    world.page.socket.ends();
+    await world.answers("page");
+    expect(await next(world)).toBe(URL);
+  });
+
+  it("does not come from a client in a page that it does not own", async () => {
+    const world = start(true);
+    world.live();
+    world.page.socket.ends();
+    expect(await next(world)).toBe(URL);
+  });
+
+  it("does not come after the app ended the connection, because the next page can be a different one", async () => {
+    const world = start();
+    world.live();
+    world.connection.disconnect();
+    world.connection.connect();
+    expect(world.page.socket.url).toBe(URL);
+  });
+});
+
+describe("a page with Loading", () => {
+  const start = async () => {
+    const world = setup();
+    Object.assign(world.page, { urls: [], isLoading: true });
+    world.connection.connect();
+    return world;
+  };
+  const asksAt = async ({ page, clock, answers }: ReturnType<typeof setup>, answer: PageAnswer, times: number) => {
+    const waits: number[] = [];
+    for (let i = 0; i < times; i++) {
+      const from = clock.now();
+      const { asked } = page;
+      await passUntil(clock, () => page.asked > asked);
+      waits.push((clock.now() - from) / 1000);
+      await answers(answer);
+    }
+    return waits;
+  };
+
+  it("asks again until its data are there, and stays in the state http", async () => {
+    const world = await start();
+    const { page, clock, connection, answers } = world;
+    await answers("later");
+    expect(connection.state).toBe("http");
+    page.log.length = 0;
+    expect(await asksAt(world, "later", 4)).toEqual([1, 2, 4, 8]);
+    expect(await asksAt(world, "none", 3)).toEqual([16, 30, 30]); // a break of the network too
+    expect(page.fails).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    page.isLoading = false;
+    await clock.pass(30_000);
+    expect(page.asked).toBe(8);
+    expect([connection.state, page.log, page.errors, clock.open]).toEqual(["http", [], [], 0]);
+  });
+
+  it("asks no more after its data came", async () => {
+    const world = await start();
+    await world.answers("later");
+    await world.clock.pass(1_000);
+    world.page.isLoading = false; // the answer shows them
+    await world.answers("page");
+    await world.clock.pass(600_000);
+    expect([world.page.asked, world.connection.state]).toEqual([2, "http"]);
+  });
+
+  it("a click ends the open request, and the page asks again after it", async () => {
+    const world = await start();
+    const { page, clock, connection, answers } = world;
+    await answers("later");
+    await clock.pass(1_000);
+    expect(page.asked).toBe(2);
+    connection.busy(true);
+    expect(page.signal!.aborted).toBe(true);
+    await answers("page"); // too late
+    await clock.pass(60_000);
+    expect(page.asked).toBe(2); // not beside the click
+    connection.busy(false);
+    expect(page.asked).toBe(3);
+    expect(page.fails).toEqual([0, 1, 1]);
+    // The answer to the next click has the data.
+    connection.busy(true);
+    page.isLoading = false;
+    connection.busy(false);
+    await clock.pass(600_000);
+    expect([page.asked, connection.state]).toEqual([3, "http"]);
+  });
+
+  it("ends a request without a piece of its answer, and goes on after the return of the user", async () => {
+    const world = await start();
+    const { page, clock, connection, answers } = world;
+    await answers("later");
+    await clock.pass(1_000);
+    connection.wake("the user is back");
+    expect(page.asked).toBe(2);
+    await clock.pass(2_000);
+    expect(page.asked).toBe(3);
+    await clock.pass(30_000);
+    expect([page.signal!.aborted, connection.state]).toEqual([true, "http"]);
+    page.isHidden = true;
+    await clock.pass(600_000);
+    expect(page.asked).toBe(3);
+    page.isHidden = false;
+    connection.wake("the user is back");
+    expect(page.asked).toBe(4);
+  });
+
+  it("the return of the user does not start a request beside a click that comes after the answer", async () => {
+    const world = await start();
+    const { page, clock, connection, answers } = world;
+    await answers("later");
+    await clock.pass(1_000);
+    connection.wake("the user is back");
+    page.isHidden = true;
+    page.isLoading = false;
+    page.urls = ["ws://app/live"];
+    await answers("page");
+    connection.busy(true);
+    await clock.pass(60_000);
+    expect([page.asked, page.sockets.length]).toEqual([2, 0]);
+  });
+
+  it("tries the WebSocket first, and then HTTP, never both at once", async () => {
+    const world = await start();
+    const { page, clock, connection, answers, live } = world;
+    page.urls = ["ws://app/live"];
+    await answers("later");
+    await clock.pass(1_000);
+    expect([page.sockets.length, page.asked]).toEqual([1, 1]);
+    page.socket.opens();
+    page.socket.ends(); // Mount failed
+    expect(page.asked).toBe(2);
+    await answers("later");
+    await clock.pass(2_000);
+    expect([page.sockets.length, page.asked]).toEqual([2, 2]);
+    page.isLoading = false;
+    live();
+    await clock.pass(600_000);
+    expect([connection.state, page.asked]).toEqual(["live", 2]);
+  });
+
+  it("does not wait for the WebSocket each time on a network that swallows it", async () => {
+    const world = setup();
+    world.page.isLoading = true;
+    world.connection.connect();
+    await world.clock.pass(3_000);
+    await world.answers("later");
+    expect(await asksAt(world, "later", 3)).toEqual([1, 2, 4]);
+    expect(world.page.sockets).toHaveLength(1);
+  });
+
+  it("ends at an error that stays, also at the first load. A client that cannot load the page goes on", async () => {
+    const world = await start();
+    await world.answers("refused");
+    expect(world.page.log.pop()).toBe("connecting -> off: the server refuses the page");
+
+    const beside = await start();
+    await beside.answers("later");
+    await beside.clock.pass(1_000);
+    await beside.answers("refused");
+    expect(beside.page.log.pop()).toBe("http -> off: the server refuses the page");
+
+    const embed = await start();
+    embed.page.isEmbed = true;
+    await embed.answers("later");
+    expect(await asksAt(embed, "refused", 3)).toEqual([1, 2, 4]);
+    expect(embed.connection.state).toBe("http");
+  });
+});
+
+it("a client in a page that it does not own tries again after a refusal", async () => {
+  const { page, clock, connection, into, answers } = setup();
+  page.isEmbed = true;
+  await into("live");
+  page.socket.ends();
+  await clock.pass(1_000);
+  page.socket.ends();
+  await answers("refused");
+  expect(connection.state).toBe("waiting");
+});
+
 describe("the tries beside HTTP", () => {
   it("wait up to 5 minutes", async () => {
     const { page, clock, connection, into } = setup();
@@ -540,7 +869,7 @@ describe("the tries beside HTTP", () => {
     for (let i = 0; i < 11; i++) {
       const from = clock.now();
       const { length } = page.sockets;
-      while (page.sockets.length === length) await clock.pass(500);
+      await passUntil(clock, () => page.sockets.length > length);
       waits.push((clock.now() - from) / 1000);
       page.socket.ends();
     }
@@ -724,7 +1053,7 @@ describe("the pings", () => {
     page.pingEvery = 20_000;
     await into("live");
     await clock.pass(20_000);
-    expect(JSON.parse(page.socket.sent[0])).toEqual({ action: "__ping__", data: { wire: expect.any(Number) } });
+    expect(JSON.parse(page.socket.sent[0])).toStrictEqual({ action: "__ping__", data: { wire: expect.any(Number) } });
     await clock.pass(9_999);
     page.socket.brings("any");
     expect(page.texts).toEqual(["tree", "any"]);
@@ -809,8 +1138,148 @@ describe("the pings", () => {
   });
 });
 
+describe("a hidden tab", () => {
+  const HIDDEN = { data: { wire: expect.any(Number), hidden: true } };
+
+  it("sends one ping when it hides, no other one, and has no limit", async () => {
+    const { page, clock, connection, into } = setup();
+    page.pingEvery = 20_000;
+    await into("live");
+    connection.send("a click"); // the wait for its answer ends too
+    page.isHidden = true;
+    connection.hide();
+    expect([page.socket.pings, page.socket.lastPing]).toEqual([1, HIDDEN]);
+    connection.send("a save");
+    connection.expect();
+    await clock.pass(3_600_000);
+    expect([page.socket.pings, connection.state]).toEqual([1, "live"]);
+    page.isHidden = false;
+    connection.wake("the user is back");
+    expect(page.socket.pings).toBe(2);
+    expect(page.socket.lastPing).toStrictEqual({ data: { wire: expect.any(Number) } });
+    await clock.pass(2_000);
+    expect(connection.state).toBe("waiting");
+  });
+
+  it("ends the limit of a ping that waits", async () => {
+    const { page, clock, connection, into } = setup();
+    await into("live");
+    connection.send("a click");
+    await clock.pass(5_000);
+    page.isHidden = true;
+    connection.hide();
+    await clock.pass(60_000);
+    expect([page.socket.pings, connection.state]).toEqual([2, "live"]);
+  });
+
+  it("says so at the start of a WebSocket that opens in the background", async () => {
+    const { page, clock, connection } = setup();
+    page.isHidden = true;
+    connection.connect();
+    page.socket.opens();
+    expect(page.socket.lastPing).toEqual(HIDDEN);
+    await clock.pass(60_000);
+    expect([page.socket.pings, connection.state]).toEqual([1, "connecting"]);
+  });
+
+  it("does nothing without a WebSocket", async () => {
+    const { page, connection, into } = setup();
+    await into("http");
+    connection.hide();
+    connection.expect();
+    connection.drop();
+    expect([connection.state, page.errors]).toEqual(["http", []]);
+  });
+});
+
+describe("the question if core has an action", () => {
+  const start = async () => {
+    const world = setup();
+    await world.into("live");
+    const answers: [number, boolean][] = [];
+    return { ...world, answers, ask: (n: number) => world.connection.ask(n, (has) => answers.push([n, has])) };
+  };
+
+  it("goes with a ping, and the pong answers it. The page does not get the pong", async () => {
+    const { page, clock, answers, ask } = await start();
+    for (const n of [7, 8]) ask(n); // the second one does not wait for the first
+    expect([page.socket.pings, page.socket.lastPing]).toEqual([2, { n: 8, data: { wire: expect.any(Number) } }]);
+    page.texts.length = 0;
+    page.socket.brings('{"pong":true}');
+    page.socket.brings('{"pong":true,"n":9,"has":true}');
+    page.socket.brings('{"pong":true,"n":8,"has":false}');
+    page.socket.brings('{"pong":true,"n":7,"has":true}');
+    page.socket.brings('{"pong":true,"n":7,"has":false}');
+    await clock.pass(60_000);
+    expect(answers).toEqual([[8, false], [7, true]]);
+    expect(page.texts).toEqual([]);
+    expect(page.errors).toEqual([]);
+  });
+
+  it("has the answer no after 5 seconds, also if other messages come", async () => {
+    const { page, clock, connection, answers, ask } = await start();
+    ask(7);
+    await clock.pass(4_999);
+    page.socket.brings("any");
+    expect(answers).toEqual([]);
+    await clock.pass(1);
+    expect(answers).toEqual([[7, false]]);
+    await clock.pass(60_000);
+    expect(connection.state).toBe("live");
+  });
+
+  it("has the answer no if the WebSocket closes, or if none is open", async () => {
+    const { page, clock, answers, ask } = await start();
+    ask(7);
+    page.socket.ends();
+    expect([answers, clock.open]).toEqual([[[7, false]], 1]); // the next try, and no timer of the question
+    ask(8);
+    expect(answers).toEqual([[7, false], [8, false]]);
+    await clock.pass(60_000);
+    expect(answers).toHaveLength(2);
+  });
+
+  it("goes out in a hidden tab too, because a form waits for it", async () => {
+    const { page, clock, connection, answers, ask } = await start();
+    page.isHidden = true;
+    connection.hide();
+    ask(7);
+    expect(page.socket.lastPing).toEqual({ n: 7, data: { wire: expect.any(Number), hidden: true } });
+    await clock.pass(60_000);
+    expect([answers, connection.state]).toEqual([[[7, false]], "live"]);
+  });
+});
+
+describe("what the page knows about the WebSocket", () => {
+  it("the update of a posted action must come: a dead connection ends after 12 seconds", async () => {
+    const { page, clock, connection, into } = setup();
+    await into("live");
+    connection.expect();
+    await clock.pass(2_000);
+    expect(page.socket.pings).toBe(1);
+    await clock.pass(10_000);
+    expect(connection.state).toBe("waiting");
+  });
+
+  it("it brings nothing any more: the client connects again", async () => {
+    const { page, clock, connection, into } = setup();
+    await into("live");
+    connection.drop();
+    expect(page.log.slice(-2)).toEqual(["closed", "live -> waiting: the server gave no sign"]);
+    await clock.pass(1_000);
+    expect(page.sockets).toHaveLength(2);
+  });
+
+  it("it had an error", async () => {
+    const { page, into } = setup();
+    await into("live");
+    page.socket.onerror!(new Event("error"));
+    expect(page.log.pop()).toBe("failed");
+  });
+});
+
 describe("the answer to the request for the page", () => {
-  const read = (status: number, { url = "http://app/list", core = false, type = "application/json" } = {}) =>
+  const read = (status: number, { url = "http://app/list", core = false, type = "application/json", fails = undefined as number | undefined } = {}) =>
     readPageAnswer(
       {
         status,
@@ -819,7 +1288,8 @@ describe("the answer to the request for the page", () => {
         redirected: url !== "http://app/list",
         headers: new Headers({ "Content-Type": type, ...(core && { "X-LiveTemplate-WebSocket": "enabled" }) }),
       } as Response,
-      "http://app/list"
+      "http://app/list",
+      fails
     );
 
   it.each([
@@ -841,5 +1311,37 @@ describe("the answer to the request for the page", () => {
   it("the same address, asked with a part behind #", () => {
     const response = { status: 200, ok: true, redirected: true, url: "http://app/list", headers: new Headers({ "Content-Type": "application/json" }) };
     expect(readPageAnswer(response as Response, "http://app/list#row-7")).toBe("page");
+    // Something in front of the app keeps the name of the page or not.
+    for (const url of ["http://app/list", "http://app/list?lvt-page=abc.123"]) {
+      expect(readPageAnswer({ ...response, url } as Response, "http://app/list?lvt-page=abc.123")).toBe("page");
+    }
+  });
+
+  it("for a page with Loading, an error shows if it stays: a 4xx at once, 500 after the third try, 502 to 504 after the fifth", () => {
+    const answers = (status: number) => [0, 1, 2, 3, 4, 5].map((fails) => read(status, { fails }));
+    const [later, refused] = ["later", "refused"];
+    expect(answers(404)).toEqual(Array(6).fill(refused));
+    expect(answers(500)).toEqual([later, later, later, refused, refused, refused]);
+    for (const status of [502, 503, 504]) expect(answers(status)).toEqual([later, later, later, later, later, refused]);
+    expect(answers(200)).toEqual(Array(6).fill("page"));
+  });
+
+  it("the second address goes if the first one gets a 4xx, and not after a different error", async () => {
+    const original = globalThis.fetch;
+    const { signal } = new AbortController();
+    const asks = async (...statuses: number[]) => {
+      const calls: unknown[][] = [];
+      globalThis.fetch = (async (...call: unknown[]) => (calls.push(call), { status: statuses[calls.length - 1] })) as typeof fetch;
+      const { status } = await askForPage(["/a?lvt-page=x", "/a"], signal);
+      expect(calls[0][1]).toEqual({ credentials: "include", headers: { Accept: "application/json" }, signal });
+      return [status, ...calls.map(([url]) => url)];
+    };
+    try {
+      expect(await asks(403, 200)).toEqual([200, "/a?lvt-page=x", "/a"]);
+      expect(await asks(403, 403)).toEqual([403, "/a?lvt-page=x", "/a"]);
+      for (const status of [200, 500]) expect(await asks(status)).toEqual([status, "/a?lvt-page=x"]);
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });
