@@ -139,6 +139,9 @@ function failed(action: string | undefined, text = "The request failed. Please t
 /** After this time without a message, the socket that has the answer to a form is dead. */
 const POSTED_ANSWER_MS = 5000;
 
+/** So long a link waits for the answer to a save, because the next page must have the text. */
+const LONGEST_SAVE_MS = 1000;
+
 /** Where a message comes from. */
 interface Origin {
   overSocket?: boolean;
@@ -596,7 +599,10 @@ export class LiveTemplateClient {
         handleNavigationResponse: (html: string, destinationHref: string) =>
           this.handleNavigationResponse(html, destinationHref),
         sendNavigate: (href) => this.sendNavigate(href),
-        leaving: () => this.events?.flush(),
+        leaving: () => {
+          this.events?.flush();
+          return this.actions.saved(LONGEST_SAVE_MS);
+        },
         // Only take the in-band fast path when the WS is actually OPEN.
         // If WS is CONNECTING or CLOSED, falling through to the normal fetch
         // path is safer: pushState fires after the fetch resolves (not before),

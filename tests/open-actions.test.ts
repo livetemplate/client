@@ -257,4 +257,36 @@ describe("OpenActions", () => {
     expect(end(extra, "accepted")).toEqual([{ n: extra, result: "accepted" }]);
     expect(actions.isOpen(queued)).toBe(true);
   });
+
+  it("says when each save has its answer, or after some time", async () => {
+    jest.useFakeTimers();
+    try {
+      const save = (over: OpenAction["over"]) => (actions.sent({ n: actions.next(), over, data: {}, automatic: true }), actions.newest);
+      const done: string[] = [];
+      const wait = (name: string) => actions.saved(1000)?.then(() => done.push(name));
+      send("socket");
+      expect(wait("a click")).toBeUndefined();
+      const [first, second] = [save("request"), save("request")];
+      wait("both");
+      actions.answer(first, undefined);
+      await Promise.resolve();
+      expect(done).toEqual([]);
+      actions.end(second, "lost");
+      await Promise.resolve();
+      expect(done).toEqual(["both"]);
+      expect(actions.saved(1000)).toBeUndefined();
+      save("request");
+      wait("no answer");
+      await jest.advanceTimersByTimeAsync(999);
+      expect(done).toHaveLength(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(done).toEqual(["both", "no answer"]);
+      wait("the page ends");
+      actions.reset();
+      await Promise.resolve();
+      expect(done).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

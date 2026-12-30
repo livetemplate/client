@@ -15,7 +15,7 @@ export interface LinkInterceptorContext {
   // the WS could close between canSendNavigate() and the actual send.
   sendNavigate(href: string): boolean;
   /** Before the client fetches a different page: the saves that wait go out. */
-  leaving?(): void;
+  leaving?(): Promise<void> | undefined;
   // Returns true when an in-band navigate message can be sent (i.e.
   // WebSocket mode is active and the socket is OPEN). In HTTP mode or
   // when the WS is not yet open, this is false and the same-pathname
@@ -108,17 +108,19 @@ export class LinkInterceptor {
 
       if (this.shouldSkip(target, e as MouseEvent)) return;
 
+      const isHere = target.pathname === window.location.pathname && target.search === window.location.search;
+      if (target.hasAttribute("lvt-nav:no-intercept")) return isHere ? undefined : this.leave(e, target.href);
+
       if (!this.ownsPage) {
         const isOwn = target.pathname === window.location.pathname && target.search !== new URL(this.currentHref).search;
-        // The browser follows each other link.
         if (isOwn && this.context.canSendNavigate() && this.context.sendNavigate(target.href)) {
           e.preventDefault();
           this.currentHref = target.href;
-        }
+        } else if (!isHere) this.leave(e, target.href);
         return;
       }
 
-      if (target.pathname === window.location.pathname && target.search === window.location.search && target.hash) {
+      if (isHere && target.hash) {
         const hashId = target.hash.slice(1);
         if (hashId && isHashLinkTarget(hashId)) {
           e.preventDefault();
@@ -148,6 +150,17 @@ export class LinkInterceptor {
     }
   }
 
+  /**
+   * The browser opens the page of a link. A save goes over a different connection than the request
+   * for the page, so the browser waits for its answer. Else the page can have the old text.
+   */
+  private leave(e: Event, href: string): void {
+    const saved = this.context.leaving?.();
+    if (!saved) return;
+    e.preventDefault();
+    void saved.then(() => window.location.assign(href));
+  }
+
   private get ownsPage(): boolean {
     return this.context.ownsPage?.() ?? true;
   }
@@ -161,7 +174,6 @@ export class LinkInterceptor {
     if (link.target && link.target !== "_self") return true;
     // Download links
     if (link.hasAttribute("download")) return true;
-    if (link.hasAttribute("lvt-nav:no-intercept")) return true;
     // mailto/tel/javascript
     const protocol = link.protocol;
     if (protocol !== "http:" && protocol !== "https:") return true;
@@ -246,16 +258,18 @@ export class LinkInterceptor {
       // fall through to normal fetch. pushState is handled downstream.
     }
 
-    this.context.leaving?.();
     // Cancel any in-flight navigation fetch
     this.abortController?.abort();
-    this.abortController = new AbortController();
+    const { signal } = (this.abortController = new AbortController());
+    const saved = this.context.leaving?.();
+    if (saved) await saved;
+    if (signal.aborted) return;
 
     try {
       const response = await fetch(href, {
         credentials: "include",
         headers: { Accept: "text/html", ...this.context.pageHeaders?.(href) },
-        signal: this.abortController.signal,
+        signal,
       });
 
       if (!response.ok) {

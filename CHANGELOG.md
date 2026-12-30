@@ -164,7 +164,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A held Enter sends a form one time. Enter while the user composes a character sends nothing.
   - An app inside another app gets its own clicks, and the outer one does not.
 - **`Change()` gets each named field that has no `lvt-on:input` or `lvt-on:change` of its own.** It never gets a password, a file or a private field, and nothing from a form with `lvt-form:no-intercept`. `lvt-mod:debounce` sets its pause.
-- **A save that waits for a pause goes out before the click that comes after it.** So the text goes into its own record, also if the click opens another one. Before, it went last, or not at all. The save also goes before the page follows a link.
+- **A save that waits for a pause goes out before the click that comes after it.** So the text goes into its own record, also if the click opens another one. Before, it went last, or got lost. A link to another page waits for the answer to the save, for at most one second. So the next page shows the text.
 - **`lvt-on:` works with each event name,** for example `dblclick`, `paste`, `focus` or an event of your own script. A name that was not in a list did nothing. `delegatedEvents` of `registerAttribute` has no effect any more.
 - **A `<select multiple>` and several fields with one name arrive as a list.** A checkbox with `lvt-on:change` sends its value, and `false` without the tick. An element with `lvt-on:change` around a field sends the name and the value of the field.
 - **A throttled field sends its last value too.** A slider with `lvt-mod:throttle` stopped at an old value.
