@@ -37,6 +37,7 @@ interface Before {
 
 interface Waiting {
   held: Held;
+  wait: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -92,9 +93,20 @@ export class Line {
 
   add(held: Held, wait: number): true {
     this.replace(held);
-    const waiting: Waiting = { held: { ...held, data: undefined, isLate: true }, timer: setTimeout(() => this.isDue(waiting), wait) };
+    const waiting: Waiting = { held: { ...held, data: undefined, isLate: true }, wait, timer: setTimeout(() => this.isDue(waiting), wait) };
     this.line.push(waiting);
     this.tell();
+    return true;
+  }
+
+  /** The user types on in a field whose save with Change() waits. The save is still the right one, so only its pause starts again. */
+  again(field: Element): boolean {
+    const i = this.line.findIndex(({ held }) => held.type === "Change()" && held.act.field === field);
+    const waiting = this.line[i];
+    if (!waiting || waiting.held.data) return false;
+    clearTimeout(waiting.timer);
+    waiting.timer = setTimeout(() => this.isDue(waiting), waiting.wait);
+    this.line.push(...this.line.splice(i, 1));
     return true;
   }
 

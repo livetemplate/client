@@ -87,6 +87,9 @@ export { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 // itself sits at `LiveTemplateClient.LiveTemplateClient` in that build.
 export { registerAttribute } from "./attribute-registry";
 export { LIFECYCLE_EVENTS } from "./event-spec";
+/** For a page with a connection of its own: it turns the acts of the user into actions, without a client. */
+export { attachEvents } from "./events/attach";
+export type { Act, End, Events, Page, Send } from "./events/attach";
 export type {
   LifecycleEventName,
   FormLifecycleEvent,
@@ -589,6 +592,7 @@ export class LiveTemplateClient {
     this.linkInterceptor = new LinkInterceptor(
       {
         getWrapperElement: () => this.wrapperElement,
+        ownsPage: () => this.ownsPage,
         handleNavigationResponse: (html: string, destinationHref: string) =>
           this.handleNavigationResponse(html, destinationHref),
         sendNavigate: (href) => this.sendNavigate(href),
@@ -628,7 +632,7 @@ export class LiveTemplateClient {
 
         // Clear flash-related query params from URL to prevent stale flash on reload
         // This handles the redirect pattern: /auth?error=invalid_credentials
-        this.clearFlashQueryParams();
+        if (this.ownsPage) this.clearFlashQueryParams();
 
         this.options.onConnect?.();
         this.wrapperElement?.dispatchEvent(new Event("lvt:connected"));
@@ -667,10 +671,6 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Auto-initialize when DOM is ready
-   * Called automatically when script loads
-   */
-  /**
    * Registers a custom `lvt-*` attribute handler.
    *
    * Static, not an instance method, and that is not an accident: under the
@@ -691,6 +691,10 @@ export class LiveTemplateClient {
     registerAttribute(handler);
   }
 
+  /**
+   * Connects the app of the page when the DOM is ready. browser.ts calls it, so a script tag needs
+   * no code. The library starts nothing.
+   */
   static autoInit(): void {
     const autoInitLogger = createLogger({ scope: "Client:autoInit" });
     const init = () => {
@@ -941,7 +945,7 @@ export class LiveTemplateClient {
       this.isInitialized = true;
       // Re-run after first render — setupHashLink()'s internal call
       // fired before server content existed in the DOM.
-      openFromHash();
+      if (this.ownsPage) openFromHash();
     }
     if (update.page) this.pageToken.opened(update.page);
     const element = this.wrapperElement;
@@ -1317,7 +1321,7 @@ export class LiveTemplateClient {
       setupReactiveAttributeListeners();
 
       setupInvokerPolyfill();
-      setupHashLink();
+      if (this.ownsPage) setupHashLink();
 
       this.setupInfiniteScroll();
 
@@ -1375,7 +1379,8 @@ export class LiveTemplateClient {
     this.teardownVisibilityReconnect();
     this.uploadHandler.revokePreviews();
     this.eventDelegator.teardownDOMEventTriggerDelegation();
-    teardownHashLink();
+    this.linkInterceptor.teardown(this.wrapperElement?.getAttribute("data-lvt-id") ?? null);
+    if (this.ownsPage) teardownHashLink();
     this.loadingIndicator.disablePerActionIndicator();
     if (this.wrapperElement) {
       // Mirror of the post-render loop: every registered handler gets its
@@ -2263,7 +2268,7 @@ export class LiveTemplateClient {
     const to = new URL(withoutToken(address), location.href);
     const live = to.pathname + to.search;
     // A client in a page of a different address does not change this address.
-    if (this.isHere(location.href) && to.href !== location.href) history.pushState(null, "", to);
+    if (this.ownsPage && this.isHere(location.href) && to.href !== location.href) history.pushState(null, "", to);
     this.liveUrlOverride = live;
     this.webSocketManager.setLiveUrl(live);
   }
@@ -2740,7 +2745,7 @@ export class LiveTemplateClient {
 
   /** False for an app in a page that it does not own. */
   private get ownsPage(): boolean {
-    return this.options.updateDocumentTitle !== false;
+    return !this.options.embedded;
   }
 
   private setDocumentTitle(title: string): void {
@@ -3036,8 +3041,3 @@ registerBuiltinHandlers();
 // Then anything a page script queued on `window.lvtAttributes` before this
 // bundle evaluated — an inline script ignores `defer`, so it runs first.
 installAttributeQueue();
-
-// Auto-initialize when script loads (for browser use)
-if (typeof window !== "undefined") {
-  LiveTemplateClient.autoInit();
-}

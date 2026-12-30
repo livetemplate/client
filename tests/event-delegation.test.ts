@@ -488,6 +488,17 @@ describe("EventDelegator", () => {
       expect(document.activeElement).toBe(firstButton);
     });
 
+    it("keeps the focus in the inner one of two traps", () => {
+      document.body.innerHTML = `<div data-lvt-id="traps"><div lvt-focus-trap><button id="out">o</button>
+        <div lvt-focus-trap><button id="in">i</button><button id="end">e</button></div><button>o</button></div></div>`;
+      const delegator = new EventDelegator(createContext(document.body.firstElementChild!), createLogger({ scope: "T", level: "silent" }));
+      delegator.setupFocusTrapDelegation();
+      document.getElementById("end")!.focus();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      expect(document.activeElement!.id).toBe("in");
+      delegator.teardownDOMEventTriggerDelegation();
+    });
+
     it("prevents default on Shift+Tab at boundary and cycles focus backwards", () => {
       const wrapper = document.createElement("div");
       wrapper.setAttribute("data-lvt-id", "wrapper-focus-trap-shift");

@@ -73,6 +73,8 @@ const client = new LiveTemplateClient({
 client.connect();
 ```
 
+The import starts nothing: your code calls `connect()`. The file for the script tag connects the first app of the page by itself. In a bundle, `import "@livetemplate/client/browser"` does the same.
+
 ## Configuration Options
 
 ```typescript
@@ -87,19 +89,23 @@ interface LiveTemplateClientOptions {
     logLevel?: LogLevel;           // "silent", "error", "warn", "info" or "debug"
     debug?: boolean;               // Same as logLevel "debug"
     logger?: Logger;
-    updateDocumentTitle?: boolean; // May the client change the title, <html> and <body> (default: true)
+    embedded?: boolean;            // The app is inside a page that is not its own (default: false)
 }
 ```
 
 ### An app embedded in another page
 
-A page can embed a LiveTemplate app that is not the page itself, for example a widget in a docs page. Create the client with `updateDocumentTitle: false`, so the host page keeps its own title:
+A page can have a LiveTemplate app that is not the page itself, for example a widget in a docs page. Create the client with `embedded: true`:
 
 ```typescript
-const client = new LiveTemplateClient({ wsUrl, liveUrl, updateDocumentTitle: false });
+const client = new LiveTemplateClient({ wsUrl, liveUrl, embedded: true });
 ```
 
-The client then never changes `document.title`, neither for a live `<title>` in an update nor after a link navigation. It does not change the attributes of `<html>` and `<body>`.
+The client then changes nothing outside its element:
+
+- The title, the attributes of `<html>` and `<body>`, and the address stay.
+- The Back button and the part of the address behind `#` do nothing in the app.
+- A link of the app with a new query, for example `?page=2`, shows in the app. The browser opens each other link.
 
 If a user signs out in a different tab with `ctx.EndSession()`, a page of an app loads again. An embedded app only connects again, so the page around it stays.
 
@@ -268,6 +274,7 @@ npm run build
 ```
 client/
 ├── livetemplate-client.ts       # Main client
+├── browser.ts                   # The file for the script tag
 ├── dom/                         # DOM utilities
 │   ├── directives.ts
 │   ├── event-delegation.ts
@@ -284,8 +291,7 @@ client/
 ├── transport/                   # Network layer
 │   └── websocket.ts
 ├── utils/                       # Utilities
-│   ├── logger.ts
-│   └── rate-limit.ts
+│   └── logger.ts
 └── tests/                       # Test suite
 ```
 

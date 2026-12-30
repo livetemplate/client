@@ -3,11 +3,22 @@
   "version": "0.39.8",
   "description": "TypeScript client for LiveTemplate tree-based updates",
   "main": "dist/livetemplate-client.js",
-  "browser": "dist/livetemplate-client.browser.js",
   "types": "dist/livetemplate-client.d.ts",
+  "jsdelivr": "dist/livetemplate-client.browser.js",
+  "unpkg": "dist/livetemplate-client.browser.js",
+  "exports": {
+    ".": {
+      "types": "./dist/livetemplate-client.d.ts",
+      "default": "./dist/livetemplate-client.js"
+    },
+    "./browser": "./dist/livetemplate-client.browser.js",
+    "./livetemplate.css": "./livetemplate.css",
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "build": "tsc && npm run build:browser",
-    "build:browser": "esbuild livetemplate-client.ts --bundle --format=iife --global-name=LiveTemplateClient --outfile=dist/livetemplate-client.browser.js --sourcemap --minify --target=es2018 --legal-comments=none",
+    "build:browser": "esbuild browser.ts --bundle --format=iife --global-name=LiveTemplateClient --outfile=dist/livetemplate-client.browser.js --sourcemap --minify --target=es2018 --legal-comments=none",
     "test": "jest --no-cache",
     "test:coverage": "jest --coverage",
     "clean": "rm -rf dist",

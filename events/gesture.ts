@@ -123,7 +123,7 @@ const NO_FIELD = new Set(["submit", "button", "reset", "image"]);
 
 interface Click {
   event: Event;
-  path: Element[];
+  path: readonly Element[];
   gesture: Gesture;
   /** The click on a label from which the browser made this one. */
   ofLabel?: Click;
@@ -196,7 +196,7 @@ export class Gestures {
   }
 
   /** The elements that already had their chance in this act. */
-  askedBy(e: Event): Element[] {
+  askedBy(e: Event): readonly Element[] {
     const click = this.clickOf(e);
     click.isAsked = true;
     return click.ofLabel?.isAsked ? click.ofLabel.path : [];

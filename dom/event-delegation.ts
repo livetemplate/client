@@ -193,6 +193,12 @@ export class EventDelegator {
 
     const delegatedKey = `__lvt_el_delegated_${wrapperId}`;
     delete (wrapperElement as any)[delegatedKey];
+
+    const page = document as any;
+    document.removeEventListener("click", page[`__lvt_click_away_${wrapperId}`]);
+    document.removeEventListener("keydown", page[`__lvt_focus_trap_${wrapperId}`]);
+    delete page[`__lvt_click_away_${wrapperId}`];
+    delete page[`__lvt_focus_trap_${wrapperId}`];
   }
 
   /**
@@ -246,18 +252,9 @@ export class EventDelegator {
       const currentWrapper = this.context.getWrapperElement();
       if (!currentWrapper) return;
 
-      // Find the active focus trap container (innermost one containing the focused element)
       const focusTrapElements = currentWrapper.querySelectorAll("[lvt-focus-trap]");
-      let activeTrap: Element | null = null;
-
-      focusTrapElements.forEach((trap) => {
-        if (trap.contains(document.activeElement)) {
-          // Check if this is the innermost trap containing the focused element
-          if (!activeTrap || trap.contains(activeTrap)) {
-            activeTrap = trap;
-          }
-        }
-      });
+      const around = document.activeElement?.closest("[lvt-focus-trap]");
+      let activeTrap = around && currentWrapper.contains(around) ? around : null;
 
       // If there's a visible focus trap that doesn't contain the active element,
       // and is visible, trap focus there (for newly opened modals/dropdowns)

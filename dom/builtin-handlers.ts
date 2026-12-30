@@ -24,6 +24,7 @@
 
 import { registerAttribute, type AttributeHandler } from "../attribute-registry";
 import {
+  forgetHighlights,
   handleAnimateDirectives,
   handleHighlightDirectives,
   handleScrollDirectives,
@@ -54,6 +55,7 @@ const builtinHandlers: AttributeHandler[] = [
     name: "lvt-fx:highlight",
     selectors: ["[lvt-fx\\:highlight]"],
     setup: ({ scanRoot }) => handleHighlightDirectives(scanRoot),
+    teardown: forgetHighlights,
   },
   {
     name: "lvt-fx:animate",

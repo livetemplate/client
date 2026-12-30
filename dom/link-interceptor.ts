@@ -4,6 +4,8 @@ import { isHashLinkTarget, activateHashTarget } from "./hash-link";
 
 export interface LinkInterceptorContext {
   getWrapperElement(): Element | null;
+  /** False for an app inside a page that is not its own: the address stays, and Back is for that page. */
+  ownsPage?(): boolean;
   handleNavigationResponse(html: string, destinationHref: string): void;
   // Send an in-band navigate message over the existing WebSocket.
   // Returns true if the message was sent, false if it was dropped
@@ -75,6 +77,13 @@ export class LinkInterceptor {
     delete (document as any)[listenerKey];
   }
 
+  /** The client ended: a link and Back are for the browser. */
+  teardown(wrapperId: string | null): void {
+    this.teardownForWrapper(wrapperId);
+    if (this.popstateListener) window.removeEventListener("popstate", this.popstateListener);
+    this.popstateListener = null;
+  }
+
   setup(wrapper: Element): void {
     // Refresh currentHref so the popstate handler compares against the URL
     // that is actually showing when this setup runs, not a stale value from
@@ -90,12 +99,24 @@ export class LinkInterceptor {
       const currentWrapper = this.context.getWrapperElement();
       if (!currentWrapper) return;
 
-      const target = elementPath(e, currentWrapper).find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
-      if (!target) return;
+      const path = elementPath(e, currentWrapper);
+      const target = path.find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
+      // A link in an app inside this one is of that app.
+      if (!target || path.find((el) => el.hasAttribute("data-lvt-id")) !== currentWrapper) return;
 
       if (isCancelled(e)) return;
 
       if (this.shouldSkip(target, e as MouseEvent)) return;
+
+      if (!this.ownsPage) {
+        const isOwn = target.pathname === window.location.pathname && target.search !== new URL(this.currentHref).search;
+        // The browser follows each other link.
+        if (isOwn && this.context.canSendNavigate() && this.context.sendNavigate(target.href)) {
+          e.preventDefault();
+          this.currentHref = target.href;
+        }
+        return;
+      }
 
       if (target.pathname === window.location.pathname && target.search === window.location.search && target.hash) {
         const hashId = target.hash.slice(1);
@@ -113,7 +134,7 @@ export class LinkInterceptor {
     (document as any)[listenerKey] = listenLast("click", listener);
 
     // Handle back/forward navigation
-    if (!this.popstateListener) {
+    if (!this.popstateListener && this.ownsPage) {
       this.popstateListener = () => {
         // Capture the URL we were at *before* the browser moved to the new
         // history entry. This lets navigate() compare pathname+search against
@@ -125,6 +146,10 @@ export class LinkInterceptor {
       };
       window.addEventListener("popstate", this.popstateListener);
     }
+  }
+
+  private get ownsPage(): boolean {
+    return this.context.ownsPage?.() ?? true;
   }
 
   private shouldSkip(link: HTMLAnchorElement, click: MouseEvent): boolean {

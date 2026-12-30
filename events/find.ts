@@ -27,7 +27,7 @@ export interface Found {
  * Asks each element from the target up to the root, and the first one with an answer has it. An empty `lvt-on:` ends the search.
  * `asked` are the elements that a click on the label already asked.
  */
-export function find(e: Event, path: Element[], gesture: Gesture, asked: Element[]): Found {
+export function find(e: Event, path: readonly Element[], gesture: Gesture, asked: readonly Element[]): Found {
   if (e.type === "click") return findForClick(e, path, gesture, asked);
   if (e.type === "keydown" || e.type === "keyup") return findForKey(e as KeyboardEvent, path);
   for (const element of path) {
@@ -42,7 +42,7 @@ export function find(e: Event, path: Element[], gesture: Gesture, asked: Element
 
 const submitAction = (form: HTMLFormElement, submitter: Element | null): string => submitName(form, submitter) ?? "submit";
 
-function findForClick(e: Event, path: Element[], gesture: Gesture, asked: Element[]): Found {
+function findForClick(e: Event, path: readonly Element[], gesture: Gesture, asked: readonly Element[]): Found {
   for (const [i, element] of path.entries()) {
     const form = sentForm(element);
     // Enter in a field clicks the first submit button. It is no click of the user.
@@ -91,7 +91,7 @@ function clicksField({ control }: HTMLLabelElement, below: Element[]): boolean {
 }
 
 /** An element without `lvt-key` listens to all keys, and it ends the search too. */
-function findForKey(e: KeyboardEvent, path: Element[]): Found {
+function findForKey(e: KeyboardEvent, path: readonly Element[]): Found {
   for (const element of path) {
     const action = attr(element, `lvt-on:${e.type}`);
     const filter = attr(element, "lvt-key");

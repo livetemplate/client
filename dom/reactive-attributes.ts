@@ -271,19 +271,15 @@ export function isDOMEventTrigger(trigger: string): boolean {
   return !LIFECYCLE_SET.has(trigger) && !SYNTHETIC_TRIGGERS.has(trigger);
 }
 
+function onLifecycle(e: Event): void {
+  const { type, detail, resetForm } = e as ActionEvent;
+  processReactiveAttributes(type.slice("lvt:".length) as LifecycleEvent, detail?.action, resetForm);
+}
+
 /**
- * Set up document-level event listeners for reactive attributes.
+ * Set up document-level event listeners for reactive attributes. All clients of the page share
+ * them, so a second client or a second connect() does not run an attribute two times.
  */
 export function setupReactiveAttributeListeners(): void {
-  LIFECYCLE_EVENTS.forEach((lifecycle) => {
-    document.addEventListener(
-      `lvt:${lifecycle}`,
-      (e: Event) => {
-        const customEvent = e as ActionEvent;
-        const actionName = customEvent.detail?.action;
-        processReactiveAttributes(lifecycle, actionName, customEvent.resetForm);
-      },
-      true
-    );
-  });
+  LIFECYCLE_EVENTS.forEach((lifecycle) => document.addEventListener(`lvt:${lifecycle}`, onLifecycle, true));
 }

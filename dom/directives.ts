@@ -1,3 +1,5 @@
+import { parentElementOf } from "../utils/read-node";
+
 // Tracks elements whose entry animation has already played. Kept as a
 // module-level WeakSet (rather than stashed on the DOM node) so it's
 // type-safe and automatically cleaned up when elements are GC'd.
@@ -251,18 +253,41 @@ export function handleScrollDirectives(rootElement: Element): void {
   });
 }
 
+/** What an update changed under each root with a highlight. It reads this in the task of the update. */
+const highlights = new WeakMap<Element, { observer: MutationObserver; known: WeakSet<Element> }>();
+
 /**
- * Apply highlight directives to elements with lvt-fx:highlight attributes.
+ * Flashes the elements with lvt-fx:highlight that are new or in which the update changed something.
+ * The first call for a root flashes nothing.
  * Configuration read from CSS custom properties:
  *   --lvt-highlight-duration: <ms> (default: 500)
  *   --lvt-highlight-color: <color> (default: #ffc107)
  */
 export function handleHighlightDirectives(rootElement: Element): void {
+  const before = highlights.get(rootElement);
+  // A change of a script or of the user comes to the function, which forgets it.
+  const { observer, known } = before ?? { observer: new MutationObserver(() => {}), known: new WeakSet() };
+  if (!before) highlights.set(rootElement, { observer, known });
+
+  const changed = new Set<Node>();
+  for (const { target } of observer.takeRecords()) {
+    for (let n: Node | null = target; n && !changed.has(n); n = parentElementOf(n)) changed.add(n);
+  }
   rootElement.querySelectorAll("[lvt-fx\\:highlight]").forEach((element) => {
+    if (!known.has(element)) {
+      known.add(element);
+      observer.observe(element, { childList: true, subtree: true, attributes: true, characterData: true });
+      changed.add(element);
+    }
     const mode = element.getAttribute("lvt-fx:highlight");
-    if (!mode) return;
-    applyFxEffect(element as HTMLElement, "highlight", mode);
+    if (mode && before && changed.has(element)) applyFxEffect(element as HTMLElement, "highlight", mode);
   });
+  observer.takeRecords(); // the flash itself
+}
+
+export function forgetHighlights(rootElement: Element): void {
+  highlights.get(rootElement)?.observer.disconnect();
+  highlights.delete(rootElement);
 }
 
 /**
@@ -357,16 +382,13 @@ export function handleToastDirectives(rootElement: Element): void {
  * the user clicks outside the toast stack. Called once at connect time.
  */
 export function setupToastClickOutside(): void {
-  const key = "__lvt_toast_click_outside";
-  const existing = (document as any)[key];
-  if (existing) document.removeEventListener("click", existing);
-  const listener = (e: Event) => {
-    const stack = document.querySelector("[data-lvt-toast-stack]");
-    if (!stack || stack.contains(e.target as Node)) return;
-    stack.querySelectorAll("[data-lvt-toast-item]").forEach((el) => el.remove());
-  };
-  (document as any)[key] = listener;
-  document.addEventListener("click", listener);
+  document.addEventListener("click", dismissToasts);
+}
+
+function dismissToasts(e: Event): void {
+  const stack = document.querySelector("[data-lvt-toast-stack]");
+  if (!stack || stack.contains(e.target as Node)) return;
+  stack.querySelectorAll("[data-lvt-toast-item]").forEach((el) => el.remove());
 }
 
 function getOrCreateToastStack(position: string): HTMLElement {

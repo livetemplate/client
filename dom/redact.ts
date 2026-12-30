@@ -179,6 +179,8 @@ function applyOutgoingRedaction(
   sink: (key: string, sentinel: RedactSentinel) => void,
 ): void {
   const doc = resolveDocument(scoped?.ownerDocument);
+  // Most pages have no such field, and one with many fields asks this for each typed character.
+  if ((!scoped || Node.prototype.getRootNode.call(scoped) === doc) && !doc?.querySelector("[data-lvt-redact]")) return;
   const own = new Set(scoped ? collectRedactElements(scoped) : []);
   const candidates = new Set(own);
   doc?.querySelectorAll("[data-lvt-redact]").forEach((el) => candidates.add(el));

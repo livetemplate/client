@@ -48,7 +48,7 @@ export function collect(e: Event, named: Named, submitter: HTMLButtonElement | n
     addAttributes(data, element);
     const values = formValues(element, submitter);
     Object.assign(data, values);
-    fields.set(data, JSON.stringify(values));
+    if (e.type === "submit") fields.set(data, JSON.stringify(values));
   } else if (!isPressed(e, named)) {
     addValues(data, e, named);
   }
@@ -101,11 +101,14 @@ function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null):
   const hidden = new Map<string, number>();
   const selects = new Set<string>();
   for (const el of Array.from(formElements(form))) {
+    // The type comes first, because most fields are texts, and a form can have hundreds.
+    const { type } = el as HTMLInputElement;
+    if (type !== "checkbox" && type !== "hidden" && type !== "select-multiple") continue;
     if (!isField(el) || !el.name) continue;
-    if (isCheckbox(el)) addTo(boxes, el.name, el);
+    if (type === "checkbox") addTo(boxes, el.name, el as HTMLInputElement);
     else if (matches(el, ":disabled")) continue;
-    else if (el.type === "hidden") hidden.set(el.name, (hidden.get(el.name) ?? 0) + 1);
-    else if (el instanceof HTMLSelectElement && el.multiple) selects.add(el.name);
+    else if (type === "hidden") hidden.set(el.name, (hidden.get(el.name) ?? 0) + 1);
+    else selects.add(el.name);
   }
   const texts = new Map<string, string[]>();
   selects.forEach((name) => texts.set(name, []));
@@ -138,8 +141,9 @@ export const isListed = (el: Element): el is HTMLInputElement => isCheckbox(el) 
 /** What the user made in the field, to see if it is still there. A list has more in its value, and the value of a box is not from the user. */
 export function shownBy(field: Element): string {
   const { checked, value } = field as HTMLInputElement;
+  if (field instanceof HTMLSelectElement) return JSON.stringify(chosenIn(field).map((option) => option.value));
   // The value of a custom element can be an object that JSON does not take.
-  return JSON.stringify([checked, field instanceof HTMLSelectElement ? chosenIn(field).map((option) => option.value) : !isBox(field) && `${value}`]);
+  return isBox(field) ? `${checked}` : `${checked} ${value}`;
 }
 
 /**

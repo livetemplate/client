@@ -49,11 +49,8 @@ function click(selector: string) {
 let leftToBrowser = false;
 
 function context(root: () => Element, sender = send): any {
-  const handlers = new WeakMap();
   return {
     getWrapperElement: root,
-    getRateLimitedHandlers: () => handlers,
-    parseValue: (value: string) => value,
     send: sender,
     sendHTTPMultipart,
     setActiveSubmission,

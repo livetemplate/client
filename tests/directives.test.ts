@@ -1,5 +1,6 @@
 import {
   handleScrollDirectives,
+  forgetHighlights,
   handleHighlightDirectives,
   handleAnimateDirectives,
 } from "../dom/directives";
@@ -378,8 +379,45 @@ describe("handleScrollDirectives", () => {
 
 describe("handleHighlightDirectives", () => {
   beforeEach(() => {
+    forgetHighlights(document.body);
     document.body.innerHTML = "";
     jest.useFakeTimers();
+  });
+
+  const update = (change: () => void = () => {}) => (change(), handleHighlightDirectives(document.body));
+  /** Two updates, and the second changes the element. */
+  const flash = () => (update(), update(() => document.getElementById("target")!.append("x")));
+  const isFlashing = (id: string) => document.getElementById(id)!.style.backgroundColor !== "";
+
+  it("flashes only an element in which an update changed something", async () => {
+    document.body.innerHTML = `<ul><li id="a" lvt-fx:highlight="flash"><b>1</b></li><li id="b" lvt-fx:highlight="flash"><b>1</b></li></ul>`;
+    const [a, b] = Array.from(document.querySelectorAll("li"));
+    const flashing = () => [a, b].map((el) => isFlashing(el.id));
+    const end = () => jest.advanceTimersByTime(600);
+    update();
+    expect(flashing()).toEqual([false, false]); // the page is new
+    update();
+    expect(flashing()).toEqual([false, false]);
+    update(() => (b.firstChild!.firstChild!.nodeValue = "2"));
+    expect(flashing()).toEqual([false, true]);
+    end();
+    await Promise.resolve();
+    update();
+    expect(flashing()).toEqual([false, false]); // the end of its own flash is no change
+    update(() => a.before(b));
+    expect(flashing()).toEqual([false, false]); // a row that moves has no change
+    a.append("from a script");
+    await Promise.resolve();
+    update();
+    expect(flashing()).toEqual([false, false]);
+    update(() => a.setAttribute("lvt-fx:highlight", "2"));
+    expect(flashing()).toEqual([true, false]);
+  });
+
+  it("flashes a new element, also if the page had none", () => {
+    update();
+    update(() => (document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash"></div>`));
+    expect(isFlashing("target")).toBe(true);
   });
 
   afterEach(() => {
@@ -390,7 +428,7 @@ describe("handleHighlightDirectives", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash"></div>`;
     const target = document.getElementById("target")!;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     expect(target.style.backgroundColor).toBe("rgb(255, 193, 7)"); // #ffc107
     expect(target.style.transition).toContain("background-color");
@@ -400,7 +438,7 @@ describe("handleHighlightDirectives", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash" style="--lvt-highlight-duration: 1000;"></div>`;
     const target = document.getElementById("target")!;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     expect(target.style.transition).toContain("1000ms");
   });
@@ -409,7 +447,7 @@ describe("handleHighlightDirectives", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash" style="--lvt-highlight-color: #ff0000;"></div>`;
     const target = document.getElementById("target")!;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     expect(target.style.backgroundColor).toBe("rgb(255, 0, 0)");
   });
@@ -419,7 +457,7 @@ describe("handleHighlightDirectives", () => {
     const target = document.getElementById("target")!;
     const originalBg = target.style.backgroundColor;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     // After 50ms, should start restoring
     jest.advanceTimersByTime(50);
@@ -434,7 +472,7 @@ describe("handleHighlightDirectives", () => {
     const target = document.getElementById("target")!;
     const originalBg = target.style.backgroundColor;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     expect(target.style.backgroundColor).toBe(originalBg);
   });
@@ -443,7 +481,7 @@ describe("handleHighlightDirectives", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash"></div>`;
     const target = document.getElementById("target")!;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     // While the highlight is in flight, the directive's transition + bg are
     // present, so style attribute exists.
@@ -462,7 +500,7 @@ describe("handleHighlightDirectives", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash" style="--lvt-highlight-color: #ff0000;"></div>`;
     const target = document.getElementById("target")!;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     jest.advanceTimersByTime(50);
     jest.advanceTimersByTime(500);
@@ -477,7 +515,7 @@ describe("handleHighlightDirectives", () => {
     document.body.innerHTML = `<div id="target" lvt-fx:highlight="flash"></div>`;
     const target = document.getElementById("target")!;
 
-    handleHighlightDirectives(document.body);
+    flash();
 
     // Disconnect before the inner setTimeout fires (between 0 and 50ms)
     target.remove();

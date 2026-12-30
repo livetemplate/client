@@ -148,7 +148,7 @@ describe("The end of a session (close code 4001)", () => {
   });
 
   it("only connects again if a different page has the app inside", async () => {
-    await connect({ updateDocumentTitle: false });
+    await connect({ embedded: true });
     mockSockets[0].simulateClose(4001);
     await wait(900);
     expect(mockSockets).toHaveLength(1);

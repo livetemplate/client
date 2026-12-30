@@ -38,16 +38,19 @@ export class ChangeFields {
     const { type } = field as HTMLInputElement;
     const isOurs = this.known.has(field) || (isInRoot && canSave(field) && !NO_TEXT.includes(type));
     if (!isOurs || type === "file" || e.type !== (isChoice(field) ? "change" : "input")) return null;
-    if (this.isPrivate(field)) return null;
-    if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change")) return null;
-    const form = formOf(field);
-    if (form && isOfBrowser(form)) return null;
+    if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change") || !this.canSend(field)) return null;
     if (isChoice(field)) return 0;
     return msOf(field, "lvt-mod:debounce") ?? DEFAULT_CHANGE_DEBOUNCE_MS;
   }
 
-  /** The value stays in the browser. A script or an update can make a field private while its save waits. */
-  isPrivate(field: Element): boolean {
+  /** Asked at the start of the typing and when the save goes: a script or an update can change the field or its form while the save waits. */
+  canSend(field: Element): boolean {
+    const form = formOf(field);
+    return !this.isPrivate(field) && !(form && isOfBrowser(form));
+  }
+
+  /** The value stays in the browser. */
+  private isPrivate(field: Element): boolean {
     this.note(field);
     // The redactor would send a sentinel for a key that a private field shares.
     return this.isPassword(field) || completes(field, /^(cc-.*|one-time-code|current-password)$/) || has(field, "data-lvt-redact") || redactedKeys(field.ownerDocument).has(attr(field, "name")!);

@@ -33,17 +33,28 @@ export function listenLast(type: string, listener: (e: Event) => void): () => vo
   };
 }
 
+/** The ways of the last event. The browser finds a way one time for each event, and each typed character asks for it some times. */
+let last: { event?: Event; target?: EventTarget | null; ways: Map<Element | undefined, Element[]> } = { ways: new Map() };
+
 /**
  * The elements on the way of the event, from its target up to the root. If the root is not on the
  * way, there are none. This does not read parentElement, because a listener of the page that ran
  * before can have removed the target.
  */
-export function elementPath(e: Event, root?: Element): Element[] {
+export function elementPath(e: Event, root?: Element): readonly Element[] {
+  // A script can send one event two times, to different elements.
+  if (last.event !== e || last.target !== e.target) last = { event: e, target: e.target, ways: new Map() };
+  let way = last.ways.get(root);
+  if (!way) last.ways.set(root, (way = findPath(e, root)));
+  return way;
+}
+
+function findPath(e: Event, root?: Element): Element[] {
   const path = e.composedPath();
-  const from = path.indexOf(e.target!);
-  return path
-    .slice(from, root ? path.indexOf(root) + 1 : undefined)
-    .filter((el): el is Element => el instanceof Element && !(Node.prototype.getRootNode.call(el) instanceof ShadowRoot));
+  const way = path.slice(path.indexOf(e.target!), root ? path.indexOf(root) + 1 : undefined);
+  const all = way.filter((el): el is Element => el instanceof Element);
+  if (!way.some((node) => node instanceof ShadowRoot)) return all;
+  return all.filter((el) => !(Node.prototype.getRootNode.call(el) instanceof ShadowRoot));
 }
 
 // Decided one time for each event, because the client itself cancels it later: a click on a link

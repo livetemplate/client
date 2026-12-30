@@ -2898,6 +2898,26 @@ describe("habits of the client before events/", () => {
     expect(sent).toEqual([]);
   });
 
+  it.each(["lvt-form:no-intercept", "action"])("the form of a field gets %s while its save with Change() waits: nothing goes out", (name) => {
+    page(`<form name="f" method="post"><input name="a"></form>`, withChange);
+    type($("input"), "SECRET");
+    $("form").setAttribute(name, name === "action" ? "https://example.com/" : "");
+    wait(1000);
+    expect(sent).toEqual([]);
+  });
+
+  it("each character starts the pause of Change() again, and the save has the last text", () => {
+    page(`<input name="a" lvt-mod:debounce="100"><input name="b" lvt-mod:debounce="100">`, withChange);
+    type($("[name=a]"), "o");
+    type($("[name=b]"), "x");
+    wait(60);
+    type($("[name=a]"), "on");
+    wait(60);
+    expect(data()).toEqual([{ b: "x" }]);
+    wait(40);
+    expect(data()).toEqual([{ b: "x" }, { a: "on" }]);
+  });
+
   it("a password that a script shows in a new element does not go to Change()", () => {
     page(`<form name="login"><input type="password" name="pw"></form>`, withChange);
     $("form").innerHTML = `<input type="text" name="pw">`;

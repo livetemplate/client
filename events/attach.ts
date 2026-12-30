@@ -84,11 +84,13 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   function onChange(e: Event): void {
     const field = elementPath(e)[0];
     if (!field || !page.hasChange?.()) return;
+    const say = () => ["e8", "g7"].forEach((rule) => page.decided?.(rule, e, field));
+    if (e.type === "input" && line.again(field)) return say();
     const near = nearestRoot(ancestorsOf(field));
     if (near && near !== root) return;
     const wait = fields.pauseOf(e, field, !!near);
     if (wait === null) return;
-    ["e8", "g7"].forEach((rule) => page.decided?.(rule, e, field));
+    say();
     line.add(saveOf(field, e.type), wait);
   }
 
@@ -132,7 +134,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   }
 
   /** The browser sends the form. An action of its button goes beside it, but a key with an action takes the submit away. */
-  function leave(e: SubmitEvent, path: Element[], gesture: Gesture): void {
+  function leave(e: SubmitEvent, path: readonly Element[], gesture: Gesture): void {
     const { submitter } = e;
     const form = path[0] as HTMLFormElement;
     const candidate = { type: e.type, element: pressedButton(e, gesture) ?? form, action: submitName(form, submitter) ?? "" };
@@ -158,6 +160,8 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
     if (isPress(e) && e.defaultPrevented && !taken.has(e)) return;
     const name = `lvt-on:window:${e.type}`;
     for (const element of Array.from(root.querySelectorAll(lvtSelector(name)))) {
+      // A page can have hundreds of shortcuts, and most of them are for another key.
+      if (isKey(e) && !keyFits(e, attr(element, "lvt-key"))) continue;
       const action = attr(element, name);
       if (!action || nearestRoot(ancestorsOf(element)) !== root) continue;
       if (isKey(e) && (!takesKey(e, element) || (has(element, "lvt-mod:skip-when-typing") && isTyping()) || isRepeated(e, element, gesture))) continue;
@@ -170,7 +174,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   }
 
   /** An app can show inside a different app. */
-  const nearestRoot = (path: Element[]): Element | undefined => path.find((el) => roots.has(el));
+  const nearestRoot = (path: readonly Element[]): Element | undefined => path.find((el) => roots.has(el));
 
   function take(e: Event, named: Named, gesture: Gesture): void {
     const { element, action, waits } = named;
@@ -289,7 +293,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
     const { act, dialog } = held;
     const data = held.data ?? held.read();
     // A custom element can have a name and no value.
-    if (held.type === "Change()" && (fields.isPrivate(act.element) || Object.values(data)[0] === undefined)) return true;
+    if (held.type === "Change()" && (!fields.canSend(act.element) || Object.values(data)[0] === undefined)) return true;
     const covered = held.flushes ? line.flush({ ...held, data }) : [];
     if (signal.aborted) return true;
     const id = ++shared.lastId;

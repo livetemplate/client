@@ -343,8 +343,8 @@ describe("handleNavigationResponse", () => {
       expect(document.title).toBe("Initial Title");
     });
 
-    it("keeps the title when updateDocumentTitle is false", () => {
-      const embedded = new LiveTemplateClient({ updateDocumentTitle: false });
+    it("keeps the title of a page with an embedded app", () => {
+      const embedded = new LiveTemplateClient({ embedded: true });
       (embedded as any).wrapperElement = wrapper;
       jest.spyOn(embedded, "connect").mockResolvedValue(undefined);
       const html = [
