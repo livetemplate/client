@@ -1,15 +1,18 @@
 import type { TreeNode } from "../types";
 import {
+  call,
   childAround,
   cloneOf,
   contains,
   copyAttributes,
   countOf,
+  dataOf,
   documentOf,
   elementsIn,
   findFrom,
   firstElementOf,
   firstOf,
+  get,
   hasAttribute,
   insertBefore,
   isElement,
@@ -23,6 +26,7 @@ import {
   previousOf,
   removeNode,
   sameAttributes,
+  set,
   setAttribute,
   textOf,
   typeOf,
@@ -112,7 +116,7 @@ export function patch(
     if (children) change.children(children);
     change.finish();
     for (const { el, top, seen } of scrolled) {
-      if (seen.some(isSorted) && el.scrollTop !== top) el.scrollTo({ top, behavior: "instant" });
+      if (seen.some(isSorted) && get(el, "scrollTop") !== top) call(el, "scrollTo", { top, behavior: "instant" });
     }
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
@@ -140,11 +144,11 @@ function scrolledAround(lists: Element[]): Scrolled[] {
     for (let el: Element | null = list; el; el = parentElementOf(el)) {
       let scrolled = found.get(el);
       if (!scrolled) {
-        const top = el.scrollTop;
+        const top = get(el, "scrollTop");
         if (top <= 0) continue;
         found.set(el, (scrolled = { el, top, seen: [] }));
       }
-      const edge = el === documentOf(el).scrollingElement ? 0 : el.getBoundingClientRect().top;
+      const edge = el === documentOf(el).scrollingElement ? 0 : call(el, "getBoundingClientRect").top;
       scrolled.seen.push(rowsDownTo(list, edge));
     }
   }
@@ -155,7 +159,7 @@ function scrolledAround(lists: Element[]): Scrolled[] {
 function isSorted(rows: Element[]): boolean {
   const last = rows[rows.length - 1];
   if (!last || !isInPage(last)) return false;
-  return rows.some((row) => isInPage(row) && (last.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+  return rows.some((row) => isInPage(row) && (call(last, "compareDocumentPosition", row) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
 }
 
 /** The children from the first one to the one at the edge. They come from the top to the bottom. */
@@ -164,7 +168,7 @@ function rowsDownTo(list: Element, edge: number): Element[] {
   let [from, to] = [0, rows.length];
   while (from < to) {
     const middle = (from + to) >> 1;
-    if (rows[middle].getBoundingClientRect().bottom > edge) to = middle;
+    if (call(rows[middle], "getBoundingClientRect").bottom > edge) to = middle;
     else from = middle + 1;
   }
   return rows.slice(0, from + 1);
@@ -367,7 +371,7 @@ class Change {
       if (isElement(n)) {
         if (this.placed.has(n)) break; // a script changed the order
       } else if (i < wanted.length && typeOf(n) === typeOf(wanted[i])) {
-        this.write(n, wanted[i].nodeValue);
+        this.write(n, dataOf(wanted[i]));
         i++;
       } else this.remove(n);
       n = after;
@@ -448,10 +452,10 @@ class Change {
   }
 
   private write(text: ChildNode, value: string | null): void {
-    const was = text.nodeValue;
+    const was = dataOf(text);
     if (was === value) return;
     this.texts.push([text, was, value]);
-    text.nodeValue = value;
+    set(text, "nodeValue", value);
   }
 
   private insert(parent: Node, node: Node, next: Node | null): void {

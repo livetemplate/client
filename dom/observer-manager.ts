@@ -1,4 +1,5 @@
 import type { Logger } from "../utils/logger";
+import { call, findOne } from "../utils/read-node";
 
 export interface ObserverContext {
   getWrapperElement(): Element | null;
@@ -59,7 +60,7 @@ export class ObserverManager {
     // that the throttle can be lifted.
     this.ensureUpdatedListener(wrapperElement);
 
-    const sentinel = wrapperElement.querySelector("[lvt-scroll-sentinel]");
+    const sentinel = findOne(wrapperElement, "[lvt-scroll-sentinel]");
     if (!sentinel) {
       // Sentinel removed (HasMore flipped false): release the old observer
       // AND clear any in-flight load_more throttle. Without releaseLoadMore
@@ -126,7 +127,7 @@ export class ObserverManager {
     // Detach any listener from the previous wrapper (e.g. after cross-
     // handler navigation swaps the wrapper element).
     if (this.updatedListener && this.updatedListenerWrapper) {
-      this.updatedListenerWrapper.removeEventListener("lvt:updated", this.updatedListener);
+      call(this.updatedListenerWrapper, "removeEventListener", "lvt:updated", this.updatedListener);
     }
     this.updatedListener = (e: Event) => {
       const detail = (e as CustomEvent).detail;
@@ -143,7 +144,7 @@ export class ObserverManager {
       // rows are appended.
       this.observeAgain();
     };
-    wrapper.addEventListener("lvt:updated", this.updatedListener);
+    call(wrapper, "addEventListener", "lvt:updated", this.updatedListener);
     this.updatedListenerWrapper = wrapper;
   }
 
@@ -228,7 +229,7 @@ export class ObserverManager {
       this.mutationObserver = null;
     }
     if (this.updatedListener && this.updatedListenerWrapper) {
-      this.updatedListenerWrapper.removeEventListener("lvt:updated", this.updatedListener);
+      call(this.updatedListenerWrapper, "removeEventListener", "lvt:updated", this.updatedListener);
     }
     this.updatedListener = null;
     this.updatedListenerWrapper = null;

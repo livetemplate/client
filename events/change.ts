@@ -1,5 +1,5 @@
 import { closest, formElements, queryAll } from "../dom/form-methods";
-import { contains } from "../utils/read-node";
+import { contains, documentOf, get } from "../utils/read-node";
 import { redactedKeys } from "../dom/redact";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import { attr, formOf, has, isChoice, isCustom, isField, isOfBrowser, msOf } from "./forms";
@@ -28,15 +28,15 @@ export class ChangeFields {
     const all = [el, ...(isAlone ? [] : queryAll(el, "[name]:not(button)"))];
     all.forEach((field) => this.note(field));
     for (const field of all) {
-      if (this.known.has(field) || !canSave(field) || NO_TEXT.includes((field as HTMLInputElement).type)) continue;
-      if (!(field as HTMLInputElement).value && !(this.lastOf(field) && this.like(field).some((other) => this.passwords.has(other)))) this.empty.set(field, ++this.count);
+      if (this.known.has(field) || !canSave(field) || NO_TEXT.includes(get(field as HTMLInputElement, "type"))) continue;
+      if (!get(field as HTMLInputElement, "value") && !(this.lastOf(field) && this.like(field).some((other) => this.passwords.has(other)))) this.empty.set(field, ++this.count);
       this.known.add(field);
     }
   }
 
   /** The pause of the save, or null if the field does not save itself at this event. */
   pauseOf(e: Event, field: Element, isInRoot: boolean): number | null {
-    const { type } = field as HTMLInputElement;
+    const type = get(field as HTMLInputElement, "type");
     const isOurs = this.known.has(field) || (isInRoot && canSave(field) && !NO_TEXT.includes(type));
     if (!isOurs || type === "file" || e.type !== (isChoice(field) ? "change" : "input")) return null;
     if (attr(field, "lvt-on:input") || attr(field, "lvt-on:change") || !this.canSend(field)) return null;
@@ -60,11 +60,11 @@ export class ChangeFields {
   private isPrivate(field: Element): boolean {
     this.note(field);
     // The redactor would send a sentinel for a key that a private field shares.
-    return this.isPassword(field) || completes(field, /^(cc-.*|one-time-code|current-password)$/) || has(field, "data-lvt-redact") || redactedKeys(field.ownerDocument).has(attr(field, "name")!);
+    return this.isPassword(field) || completes(field, /^(cc-.*|one-time-code|current-password)$/) || has(field, "data-lvt-redact") || redactedKeys(documentOf(field)).has(attr(field, "name")!);
   }
 
   private note(field: Element): void {
-    if ((field as HTMLInputElement).type !== "password" || this.passwords.has(field)) return;
+    if (get(field as HTMLInputElement, "type") !== "password" || this.passwords.has(field)) return;
     this.passwords.add(field);
     const scope = this.scopeOf(field);
     this.names.set(scope, (this.names.get(scope) ?? new Map()).set(attr(field, "name") ?? "", ++this.count));

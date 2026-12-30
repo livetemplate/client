@@ -10,12 +10,14 @@ import {
   copyAttributes,
   countOf,
   countOfNodes,
+  dataOf,
   documentOf,
   elementsIn,
   findAll,
   findFrom,
   firstElementOf,
   firstOf,
+  get,
   getAttribute,
   htmlOf,
   insertBefore,
@@ -27,8 +29,10 @@ import {
   nextElementOf,
   nextOf,
   nodesIn,
+  parentElementOf,
   parentOf,
   removeNode,
+  set,
   shadowOf,
   textOf,
   typeOf,
@@ -446,7 +450,7 @@ export class Plan {
     }
     if (wanted.length === 0) return;
     // An element of no class around the rows of each list, so that they stay apart.
-    const all = parseIn(wanted[0].part.el.parentElement!, wanted.map(({ html }) => `<lvt-rows>${html}</lvt-rows>`).join(""));
+    const all = parseIn(parentElementOf(wanted[0].part.el)!, wanted.map(({ html }) => `<lvt-rows>${html}</lvt-rows>`).join(""));
     const apart = elementsIn(all);
     // Raw HTML that is not closed can mix them. Then each list is parsed alone.
     if (apart.length !== wanted.length) return;
@@ -631,7 +635,7 @@ export class Plan {
         if (!equal && !this.alike(a, b)) return null;
         if (!equal || this.needsALook(a, b)) pairs.push([a, b, equal]);
       } else if (typeOf(a) !== typeOf(b)) return null;
-      else if (!same && a.nodeValue !== b.nodeValue) plan.texts.push([a, b.nodeValue]);
+      else if (!same && dataOf(a) !== dataOf(b)) plan.texts.push([a, dataOf(b)]);
     }
     if (a || b) return null;
     for (const [from, wanted, equal] of pairs) {
@@ -1371,14 +1375,13 @@ function contentOf(live: Element, to: Element): (() => void) | null | undefined 
   if (name === "TEMPLATE") {
     if (htmlOf(live) === htmlOf(to)) return null;
     return () => {
-      const { content } = to as HTMLTemplateElement;
-      (live as HTMLTemplateElement).content.replaceChildren(...Array.from(content.childNodes));
+      get(live as HTMLTemplateElement, "content").replaceChildren(...Array.from(get(to as HTMLTemplateElement, "content").childNodes));
     };
   }
   // In the page, a <noscript> has its HTML as one text. A parser without scripts makes elements of it.
   if (name === "NOSCRIPT" && firstElementOf(to) && !firstElementOf(live)) {
     const html = htmlOf(to);
-    return textOf(live) === html ? null : () => void (live.textContent = html);
+    return textOf(live) === html ? null : () => set(live, "textContent", html);
   }
   return undefined;
 }
@@ -1449,7 +1452,7 @@ const drew = new WeakMap<CustomElementConstructor, "inside" | "beside" | undefin
 let someDrawBeside = false;
 
 /** The element put something beside itself, so from now on its class draws before the client reads what is around it. */
-export function drawsBeside(el: Element, kind = el.constructor as CustomElementConstructor): void {
+export function drawsBeside(el: Element, kind = get(el, "constructor" as keyof Element) as unknown as CustomElementConstructor): void {
   drew.set(kind, "beside");
   someDrawBeside = true;
 }
@@ -1457,8 +1460,8 @@ export function drawsBeside(el: Element, kind = el.constructor as CustomElementC
 /** Whether two elements follow each other, with only these texts and comments between them. */
 function isBeside(a: Element, b: Element, between: ChildNode[]): boolean {
   let n = nextOf(a);
-  for (const { nodeType, nodeValue } of between) {
-    if (!n || typeOf(n) !== nodeType || n.nodeValue !== nodeValue) return false;
+  for (const text of between) {
+    if (!n || typeOf(n) !== typeOf(text) || dataOf(n) !== dataOf(text)) return false;
     n = nextOf(n);
   }
   return n === b;

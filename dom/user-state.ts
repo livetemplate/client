@@ -4,7 +4,7 @@ import type { FieldRule } from "../state/patch";
 import { sentValue } from "../state/sent-value";
 import * as rule from "../state/user-edits";
 import { holdAttributes } from "../state/update-record";
-import { attributesOf, findAll, findFrom, getAttribute, isEqual, isInPage } from "../utils/read-node";
+import { attributesOf, contains, elementsIn, findAll, findFrom, get, getAttribute, isEqual, isInPage, parentElementOf } from "../utils/read-node";
 import { canHaveFocus, fieldsLike, FocusKeeper } from "./focus";
 import { resetControl } from "./form-methods";
 import { OpenState } from "./open-state";
@@ -260,7 +260,7 @@ export class UserState implements FieldRule {
     // The app stored a different text. Only the answer to the save itself can say then which row is the record.
     const isAnswer = id === "" && textsIn(row).some((el) => this.kept.get(el)?.field.open.some(({ n }) => n === this.answered));
     if (!isAnswer) return undefined;
-    const known = new Set(Array.from(row.parentElement!.children, (el) => idIn(el)?.value || undefined).concat(undefined));
+    const known = new Set(Array.from(elementsIn(parentElementOf(row)!), (el) => idIn(el)?.value || undefined).concat(undefined));
     const records = coming.filter((to) => !known.has(idIn(to)?.value || undefined));
     return records.length === 1 ? records[0] : undefined;
   }
@@ -418,7 +418,7 @@ export class UserState implements FieldRule {
   saveStarts(action: rule.Action, data: Readonly<Record<string, unknown>>, origin?: Partial<Origin>): void {
     const { element, event, by } = origin ?? {};
     this.saves.set(action.n, { data, element });
-    const form = element instanceof HTMLFormElement ? element : event === "click" && (element as HTMLButtonElement).type === "submit" ? (element as HTMLButtonElement).form ?? null : null;
+    const form = element instanceof HTMLFormElement ? element : event === "click" && get(element as HTMLButtonElement, "type") === "submit" ? get(element as HTMLButtonElement, "form") ?? null : null;
     if (!action.automatic) this.focus.sends(form, [element, by].filter((el) => !!el), (el) => this.open.around(el));
     const clicked = event === "click" && element ? this.clicked(element) : undefined;
     this.look(clicked);
@@ -441,7 +441,7 @@ export class UserState implements FieldRule {
 
   /** The checkbox or the radio button of a click. It changed, and its input event comes later. */
   private clicked(el: Element): Kept | undefined {
-    const kind = this.wrapper?.contains(el) ? kindOf(el) : undefined;
+    const kind = this.wrapper && contains(this.wrapper, el) ? kindOf(el) : undefined;
     if (kind !== "tick" && kind !== "radio") return undefined;
     const k = this.kept.get(el) ?? this.keep(el as ControlElement, kind);
     const isWritten = this.host.writesTicks(k.el.name) || (k.group ?? [k.el]).some((e) => (e as HTMLInputElement).defaultChecked || this.ticked.has(e));
@@ -451,7 +451,7 @@ export class UserState implements FieldRule {
 
   /** A field can send its text again when it holds nothing of the user any more. */
   private isSaved(el: Element): void {
-    const kind = this.wrapper?.contains(el) ? kindOf(el) : undefined;
+    const kind = this.wrapper && contains(this.wrapper, el) ? kindOf(el) : undefined;
     if (kind && kind !== "file" && !this.kept.has(el)) this.keepAsShown(el as ControlElement, kind);
   }
 
@@ -539,7 +539,7 @@ export class UserState implements FieldRule {
   }
 
   private on({ target }: Event, decide: (k: Kept) => rule.Decision): void {
-    const kind = target instanceof Element && this.wrapper?.contains(target) ? kindOf(target) : undefined;
+    const kind = target instanceof Element && this.wrapper && contains(this.wrapper, target) ? kindOf(target) : undefined;
     if (kind === "file") this.chosen.set(target as Element, this.host.newest());
     if (!kind || kind === "file") return;
     const k = this.kept.get(target as Element) ?? this.keep(target as ControlElement, kind);
@@ -549,7 +549,7 @@ export class UserState implements FieldRule {
   private enter(target: EventTarget | null): void {
     const { current: before } = this;
     if (this.changing || !(target instanceof Element) || target === before) return;
-    const isField = this.wrapper?.contains(target) && kindOf(target);
+    const isField = this.wrapper && contains(this.wrapper, target) && kindOf(target);
     this.current = isField ? (target as ControlElement) : undefined;
     if (isField && !NO_TEXT.has(isField)) this.last = this.current;
     this.served = undefined;
@@ -660,7 +660,7 @@ export class UserState implements FieldRule {
 
   /** What the user typed before the script was loaded, and what the browser put back. */
   private findEdits(wrapper: Element): void {
-    for (const el of wrapper.querySelectorAll<ControlElement>("input,textarea,select")) {
+    for (const el of findAll<ControlElement>(wrapper, "input,textarea,select")) {
       const kind = kindOf(el);
       if (!kind || kind === "file" || this.kept.has(el)) continue;
       if (kind === "text" && el.value === (el as HTMLInputElement).defaultValue && !isPart(el)) continue;

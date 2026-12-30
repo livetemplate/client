@@ -2,7 +2,7 @@ import type { ResponseMetadata } from "../types";
 import { holdAttr, releaseAttr } from "../dom/client-owned-state";
 import type { ActionEvent } from "../dom/reactive-attributes";
 import { closest, formElements, resetControl, resetForm } from "../dom/form-methods";
-import { dispatch } from "../utils/read-node";
+import { contains, dispatch, documentOf, findOne, get, hasAttribute, isInPage, removeAttribute } from "../utils/read-node";
 
 /** A form or a button that is locked until the reply to its action arrives. */
 interface Submission {
@@ -58,7 +58,7 @@ export class FormLifecycleManager {
    */
   private readonly onDisconnected = (event: Event): void => {
     const wrapper = event.target;
-    if (wrapper instanceof Node) this.connectionLost((form) => wrapper.contains(form));
+    if (wrapper instanceof Node) this.connectionLost((form) => contains(wrapper, form));
   };
 
   /** Unlocks the forms, but not one that waits for the answer to an HTTP request. */
@@ -151,7 +151,7 @@ export class FormLifecycleManager {
       this.release(m);
     }
 
-    const fieldset = form?.querySelector("fieldset") ?? null;
+    const fieldset = form && findOne<HTMLFieldSetElement>(form, "fieldset");
     Object.assign(submission, {
       form,
       controls: form ? Array.from(formElements(form)) : [],
@@ -168,7 +168,7 @@ export class FormLifecycleManager {
       if (fieldset) holdAttr(fieldset, "disabled", "");
     }
     const inPage = form ?? button;
-    inPage?.ownerDocument.addEventListener("lvt:disconnected", this.onDisconnected, true);
+    if (inPage) documentOf(inPage).addEventListener("lvt:disconnected", this.onDisconnected, true);
     return n;
   }
 
@@ -185,13 +185,13 @@ export class FormLifecycleManager {
   handleResponse(meta: ResponseMetadata, submission = this.waiting): void {
     const s = this.submissions.get(submission);
     if (!s) return;
-    s.form?.dispatchEvent(this.event("lvt:done", meta, s));
+    if (s.form) dispatch(s.form, this.event("lvt:done", meta, s));
 
     // Unlock whatever happens: a throw here must not leave the form locked,
     // because a held lock outlives every later render.
     try {
       if (s.form && meta.success) this.handleSuccess(s.form, s, meta);
-      else s.form?.dispatchEvent(this.event("lvt:error", meta, s));
+      else if (s.form) dispatch(s.form, this.event("lvt:error", meta, s));
     } finally {
       this.release(submission);
     }
@@ -209,7 +209,7 @@ export class FormLifecycleManager {
 
   private handleSuccess(form: HTMLFormElement, submission: Submission, meta: ResponseMetadata): void {
     const { controls, first } = submission;
-    form.dispatchEvent(this.event("lvt:success", meta, submission));
+    dispatch(form, this.event("lvt:success", meta, submission));
 
     // Close parent <dialog> using native API instead of ModalManager
     const dialogParent = closest(form, "dialog") as HTMLDialogElement | null;
@@ -217,13 +217,13 @@ export class FormLifecycleManager {
       dialogParent.close();
     }
 
-    if (!form.hasAttribute("lvt-form:preserve")) {
+    if (!hasAttribute(form, "lvt-form:preserve")) {
       this.resetFields(form, first);
       // A control the render moved into a rebuilt form is no longer this
       // form's, so form.reset() above missed it. A removed one is gone, and
       // a control the server sent anew has its rendered value already.
       for (const control of controls) {
-        if (control.isConnected && (control as HTMLInputElement).form !== form && !this.user.isNewer(control, first)) {
+        if (isInPage(control) && get(control as HTMLInputElement, "form") !== form && !this.user.isNewer(control, first)) {
           this.user.reset(control);
         }
       }
@@ -255,17 +255,18 @@ export class FormLifecycleManager {
 
   private unlock({ form, fieldset: locked, button, originalButtonText, waitingText }: Submission): void {
     if (this.submissions.size === 0) {
-      (form ?? button)?.ownerDocument.removeEventListener("lvt:disconnected", this.onDisconnected, true);
+      const inPage = form ?? button;
+      if (inPage) documentOf(inPage).removeEventListener("lvt:disconnected", this.onDisconnected, true);
     }
     // `aria-busy` on a submitting form belongs to the framework: always removed at the end.
     // `disabled` goes back to what the server last rendered; an element with no hold (a
     // fieldset the server swapped in mid-submit, say) is enabled directly.
     if (form) {
       releaseAttr(form, "aria-busy");
-      form.removeAttribute("aria-busy");
+      removeAttribute(form, "aria-busy");
       // The locked fieldset is not always in this form any more: a render that rebuilds
       // the form moves a keyed fieldset into the new one.
-      for (const fieldset of new Set([locked, form.querySelector("fieldset")])) {
+      for (const fieldset of new Set([locked, findOne<HTMLFieldSetElement>(form, "fieldset")])) {
         if (fieldset && !releaseAttr(fieldset, "disabled")) {
           fieldset.disabled = false;
         }

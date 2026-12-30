@@ -2,13 +2,13 @@
  * updateDOM with Render and Patch: an update in the middle of another one, an update
  * that failed, and what each kind of field keeps.
  */
+import * as read from "../utils/read-node";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { recordClass, recordedIn } from "../dom/client-owned-state";
 import { PageHooks } from "../state/page-hooks";
 import * as rendering from "../state/render";
 import * as parsing from "../utils/parse-page";
 import { choose, chosen } from "./helpers/choose-file";
-import { trapForms } from "./helpers/trap-forms";
 
 let client: any;
 let wrapper: HTMLElement;
@@ -284,6 +284,7 @@ describe("a field", () => {
   });
 });
 
+// tests/helpers/trap-forms.ts finds each direct read.
 it("reads no property of a form, so that Chrome moves the rows quickly", () => {
   const rows = (...keys: string[]) => keys.map((k) => ({ 0: k, 1: "" }));
   const list = {
@@ -294,13 +295,6 @@ it("reads no property of a form, so that Chrome moves the rows quickly", () => {
   client.updateDOM(wrapper, { s: ["<p>", "</p>", ""], 0: "", 1: list });
   const file = find<HTMLInputElement>("[type=file]");
   choose(file, "a.txt");
-  const { parsePage } = parsing;
-  jest.spyOn(parsing, "parsePage").mockImplementation((...args) => {
-    const wanted = parsePage(...args);
-    trapForms(wanted);
-    return wanted;
-  });
-  trapForms(wrapper);
   const forms = Array.from(wrapper.querySelectorAll("form"));
   const full = (...d: any[]) => ({ s: ["<p>", "</p>", ""], 0: "", 1: { ...list, d } });
   const [a, b, c, d] = list.d;
@@ -398,10 +392,10 @@ describe("when rows of a list change", () => {
   it("those that go together go in one step", () => {
     const keys = Array.from({ length: 50 }, (_, i) => `k${i}`);
     client.updateDOM(wrapper, page("", listOf(LI, ...keys)));
-    const read = jest.spyOn(Element.prototype, "getAttribute");
+    const reads = jest.spyOn(read, "getAttribute");
     client.updateDOM(wrapper, { 1: [...keys.slice(1).map((k) => ["r", k]), ["a", [item("new")]]] });
-    expect(read.mock.calls.length).toBeLessThan(500); // not for each of them a look at all others
-    read.mockRestore();
+    expect(reads.mock.calls.length).toBeLessThan(500); // not for each of them a look at all others
+    reads.mockRestore();
     expect(wrapper.textContent).toBe("k0new");
   });
 

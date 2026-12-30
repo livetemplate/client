@@ -3,6 +3,7 @@ import { redactActionData } from "../dom/redact";
 import { draggedKeys } from "./drag";
 import { fieldOf, type Named } from "./find";
 import { attr, has, isBox, isField } from "./forms";
+import { call, findAll, get } from "../utils/read-node";
 
 type Data = Record<string, unknown>;
 
@@ -78,8 +79,7 @@ function addValues(data: Data, e: Event, named: Named): void {
 export const nameOf = (field: Element): string => attr(field, "name") || attr(field, "data-lvt-redact") || "value";
 
 export function addAttributes(data: Data, element: Element): void {
-  // A form can have a control named "attributes".
-  for (const name of Element.prototype.getAttributeNames.call(element)) {
+  for (const name of call(element, "getAttributeNames")) {
     if (name.startsWith("data-") && !OF_CLIENT.has(name)) data[name.slice(5)] = attr(element, name);
   }
 }
@@ -102,7 +102,7 @@ function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null):
   const selects = new Set<string>();
   for (const el of Array.from(formElements(form))) {
     // The type comes first, because most fields are texts, and a form can have hundreds.
-    const { type } = el as HTMLInputElement;
+    const type = get(el as HTMLInputElement, "type");
     if (type !== "checkbox" && type !== "hidden" && type !== "select-multiple") continue;
     if (!isField(el) || !el.name) continue;
     if (type === "checkbox") addTo(boxes, el.name, el as HTMLInputElement);
@@ -140,7 +140,8 @@ export const isListed = (el: Element): el is HTMLInputElement => isCheckbox(el) 
 
 /** What the user made in the field, to see if it is still there. A list has more in its value, and the value of a box is not from the user. */
 export function shownBy(field: Element): string {
-  const { checked, value } = field as HTMLInputElement;
+  const checked = get(field as HTMLInputElement, "checked");
+  const value = get(field as HTMLInputElement, "value");
   if (field instanceof HTMLSelectElement) return JSON.stringify(chosenIn(field).map((option) => option.value));
   // The value of a custom element can be an object that JSON does not take.
   return isBox(field) ? `${checked}` : `${checked} ${value}`;
@@ -163,7 +164,8 @@ function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
 export function valueOf(field: Element, element: Element): unknown {
   if (field instanceof HTMLSelectElement && field.multiple) return chosenIn(field).map((option) => option.value);
   if (!isCheckbox(field)) {
-    const { checked, value } = field as HTMLInputElement;
+    const checked = get(field as HTMLInputElement, "checked");
+    const value = get(field as HTMLInputElement, "value");
     // A custom checkbox or switch
     return !isField(field) && typeof checked === "boolean" ? checked && (value ?? true) : value;
   }
@@ -175,7 +177,7 @@ export function valueOf(field: Element, element: Element): unknown {
 /** The checkboxes that are one list with this one. One without a value stands for itself, for example in a row. */
 function groupOf(box: HTMLInputElement, element: Element): HTMLInputElement[] {
   if (!isListed(box)) return [box];
-  const others = box.form ? formElements(box.form) : element.querySelectorAll("input");
+  const others = box.form ? formElements(box.form) : findAll(element, "input");
   const group = Array.from(others).filter((el): el is HTMLInputElement => isListed(el) && el.name === box.name);
   return group.length ? group : [box]; // a script can have moved it out of the root
 }

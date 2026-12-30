@@ -1,6 +1,7 @@
 import { elementPath } from "../dom/cancelled";
 import { matches } from "../dom/form-methods";
 import { actionNamesMatch } from "../utils/action-name";
+import { contains as holds, get } from "../utils/read-node";
 
 /** An action that one event of an act has. */
 export interface Candidate {
@@ -25,7 +26,6 @@ interface Key {
   composing: boolean;
 }
 
-const holds = (el: Element, other: Element): boolean => Node.prototype.contains.call(el, other);
 const contains = (el: Element, other: Element): boolean => el !== other && holds(el, other);
 
 /**
@@ -92,7 +92,7 @@ export class Gesture {
   }
 }
 
-const isOfForm = (el: Element, form: Element): boolean => holds(form, el) || (el as HTMLInputElement).form === form;
+const isOfForm = (el: Element, form: Element): boolean => holds(form, el) || get(el as HTMLInputElement, "form") === form;
 
 /** The nearest one wins. If a click or a key has the action of its submit, the submit wins, because it has the fields. A key and its keyup do not compete. */
 const beats = ({ type, element, action }: Candidate, other: Candidate): boolean =>
@@ -111,7 +111,7 @@ export const isOfKeyboard = (e: KeyboardEvent): boolean => e.keyCode === 229;
 
 /** Enter in a field clicks the first submit button of its form. The focus is not on this button. */
 export const isClickOfEnter = (button: Element, { key }: Gesture): boolean =>
-  key?.name === "Enter" && !!key.target && !Node.prototype.contains.call(button, key.target);
+  key?.name === "Enter" && !!key.target && !holds(button, key.target);
 
 /** The user pressed a key on the submit button itself, so the form is as near as the button. */
 export function pressedButton(e: Event, { key }: Gesture): Element | null {

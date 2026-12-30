@@ -2,6 +2,7 @@ import { isGivingFocus } from "../dom/focus";
 import { elementPath, isCancelled, isCancelledByPage, listenLast } from "../dom/cancelled";
 import { matches, parentElementOf } from "../dom/form-methods";
 import { FormLifecycleManager } from "../state/form-lifecycle-manager";
+import { call, dispatch, findAll, get } from "../utils/read-node";
 import type { Act, Page } from "./act";
 import { ChangeFields } from "./change";
 import { addAttributes, collect, fieldsIn, nameOf, ownValues, valueOf } from "./collect";
@@ -158,7 +159,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
     if (isKey(e) && taken.has(e) && !(e.type === "keyup" && gesture.isOfWindow)) return;
     if (isPress(e) && isCancelledByPage(e)) return;
     const name = `lvt-on:window:${e.type}`;
-    for (const element of Array.from(root.querySelectorAll(eventSelector(WINDOW + e.type)))) {
+    for (const element of Array.from(findAll(root, eventSelector(WINDOW + e.type)))) {
       // A page can have hundreds of shortcuts, and most of them are for another key.
       if (isKey(e) && !keyFits(e, attr(element, "lvt-key"))) continue;
       const action = attr(element, name);
@@ -296,7 +297,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
     const { element, submitter } = act;
     /** A listener of the page can change it. */
     const message = { action: act.action, data, ...(submitter?.name && { submitter: submitter.name }) };
-    if (isSubmit(act)) EventTarget.prototype.dispatchEvent.call(element, new CustomEvent("lvt:pending", { detail: message }));
+    if (isSubmit(act)) dispatch(element, new CustomEvent("lvt:pending", { detail: message }));
     const sent = { id, ...act, action: message.action, data: message.data };
     open.add(id);
     let answer: boolean | void = undefined;
@@ -319,7 +320,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
     }
     if (!held.data) typed.sent(held.fields());
     held.went?.();
-    if (dialog) (dialog as HTMLDialogElement).close();
+    if (dialog) call(dialog as HTMLDialogElement, "close");
     return true;
   }
 
@@ -400,8 +401,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
 
 /** A date or a number that is typed only in part has no value yet, and a different radio button has the choice. */
 function hasNoValue(field: Element): boolean {
-  const { type, checked, validity } = field as HTMLInputElement;
-  return !!validity?.badInput || (type === "radio" && !checked);
+  return !!get(field as HTMLInputElement, "validity")?.badInput || (get(field as HTMLInputElement, "type") === "radio" && !get(field as HTMLInputElement, "checked"));
 }
 
 /** For a page without a client: the forms have no numbers of actions. */
@@ -482,7 +482,7 @@ function leaveToBrowser({ act, read, isLate }: Held, data: Act["data"]): boolean
     // It sends nothing if a field is not valid now.
     window.addEventListener("submit", hide, true);
     try {
-      HTMLFormElement.prototype.requestSubmit.call(form, button);
+      call(form, "requestSubmit", button);
     } finally {
       window.removeEventListener("submit", hide, true);
     }

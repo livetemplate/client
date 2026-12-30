@@ -1,5 +1,6 @@
 import { isListed, shownBy } from "./collect";
 import { attr, formOf } from "./forms";
+import { isInPage } from "../utils/read-node";
 
 /** The fields that the user changed. A field belongs to its form, or to the root if it has none. */
 export class Typed {
@@ -37,7 +38,7 @@ export class Typed {
 
   private in(scope: Element): Element[] {
     const all = this.fields.get(scope) ?? new Set<Element>();
-    all.forEach((field) => field.isConnected || all.delete(field));
+    all.forEach((field) => isInPage(field) || all.delete(field));
     return [...all];
   }
 }

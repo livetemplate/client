@@ -1,6 +1,6 @@
 import type { Value } from "../state/user-edits";
 import { cssEscape } from "../utils/css-escape";
-import { copyAttributes, hasAttribute, isInPage, removeAttribute, setAttribute } from "../utils/read-node";
+import { call, copyAttributes, get, hasAttribute, isInPage, removeAttribute, setAttribute } from "../utils/read-node";
 import { writeText } from "./caret";
 import { formElements } from "./form-methods";
 
@@ -51,7 +51,7 @@ export function kindOf(el: Element): Kind | undefined {
 export function groupOf(radio: HTMLInputElement): HTMLInputElement[] {
   const { form, name } = radio;
   const selector = `input[type="radio" i][name="${cssEscape(name)}"]`;
-  const all = form ? formElements(form) : (radio.getRootNode() as ParentNode).querySelectorAll(selector);
+  const all = form ? formElements(form) : call(radio.getRootNode() as ParentNode & Node, "querySelectorAll", selector);
   return Array.from(all as Iterable<Element>).filter((el): el is HTMLInputElement => isInGroup(el, radio));
 }
 
@@ -78,7 +78,7 @@ function valueOf(kind: Kind, items: Item[]): Value {
 /** What the browser chooses in a select without a mark. */
 function firstChoice(select: HTMLSelectElement): HTMLOptionElement | undefined {
   if (select.size > 1) return undefined;
-  return Array.from(select.options).find((o) => !o.disabled && !(o.parentElement as HTMLOptGroupElement).disabled);
+  return Array.from(select.options).find((o) => !o.disabled && !get(o.parentElement as HTMLOptGroupElement, "disabled"));
 }
 
 /**

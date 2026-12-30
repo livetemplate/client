@@ -1,6 +1,7 @@
 import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
 import { isHashLinkTarget, activateHashTarget } from "./hash-link";
+import { getAttribute, hasAttribute } from "../utils/read-node";
 
 export interface LinkInterceptorContext {
   getWrapperElement(): Element | null;
@@ -91,7 +92,7 @@ export class LinkInterceptor {
     // first history.replaceState in tests and cross-handler nav re-setups).
     this.currentHref = window.location.href;
 
-    const wrapperId = wrapper.getAttribute("data-lvt-id");
+    const wrapperId = getAttribute(wrapper, "data-lvt-id");
     const listenerKey = `__lvt_link_intercept_${wrapperId}`;
     (document as any)[listenerKey]?.();
 
@@ -102,7 +103,7 @@ export class LinkInterceptor {
       const path = elementPath(e, currentWrapper);
       const target = path.find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
       // A link in an app inside this one is of that app.
-      if (!target || path.find((el) => el.hasAttribute("data-lvt-id")) !== currentWrapper) return;
+      if (!target || path.find((el) => hasAttribute(el, "data-lvt-id")) !== currentWrapper) return;
 
       if (isCancelled(e)) return;
 

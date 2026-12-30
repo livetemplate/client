@@ -78,6 +78,7 @@ import type {
   UpdateRules,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
+import { call, cloneOf, dispatch, get, getAttribute, hasAttribute, isInPage, nodesIn, removeAttribute, setAttribute } from "./utils/read-node";
 export { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 
 // The public attribute-handler API. `registerAttribute` MUST be a module-level
@@ -403,9 +404,7 @@ export class LiveTemplateClient {
     showRest: (reply) => this.showRest(reply),
     gaveUp: () => {
       this.logger.error("The page does not show the state of the server.");
-      this.wrapperElement?.dispatchEvent(
-        new CustomEvent("lvt:error", { detail: { code: "update_failed", errors: {} } })
-      );
+      if (this.wrapperElement) dispatch(this.wrapperElement, new CustomEvent("lvt:error", { detail: { code: "update_failed", errors: {} } }));
     },
   });
   private pageTags: PageTags | undefined;
@@ -552,31 +551,25 @@ export class LiveTemplateClient {
         onProgress: (entry) => {
           // Trigger DOM update to refresh upload progress
           if (this.wrapperElement) {
-            this.wrapperElement.dispatchEvent(
-              new CustomEvent("lvt:upload:progress", {
+            dispatch(this.wrapperElement, new CustomEvent("lvt:upload:progress", {
                 detail: { entry },
-              })
-            );
+              }));
           }
         },
         onComplete: (uploadName, entries) => {
           this.logger.info(`Upload complete: ${uploadName}`, entries);
           if (this.wrapperElement) {
-            this.wrapperElement.dispatchEvent(
-              new CustomEvent("lvt:upload:complete", {
+            dispatch(this.wrapperElement, new CustomEvent("lvt:upload:complete", {
                 detail: { uploadName, entries },
-              })
-            );
+              }));
           }
         },
         onError: (entry, error) => {
           this.logger.error(`Upload error for ${entry.id}:`, error);
           if (this.wrapperElement) {
-            this.wrapperElement.dispatchEvent(
-              new CustomEvent("lvt:upload:error", {
+            dispatch(this.wrapperElement, new CustomEvent("lvt:upload:error", {
                 detail: { entry, error },
-              })
-            );
+              }));
           }
         },
         postMultipartUpload: (formData, signal) =>
@@ -644,7 +637,7 @@ export class LiveTemplateClient {
         if (this.ownsPage) this.clearFlashQueryParams();
 
         this.options.onConnect?.();
-        this.wrapperElement?.dispatchEvent(new Event("lvt:connected"));
+        if (this.wrapperElement) dispatch(this.wrapperElement, new Event("lvt:connected"));
         // Arm the liveness heartbeat on every (re)connect. Idempotent, and a
         // no-op unless the app opted in via data-lvt-heartbeat-ms.
         this.startHeartbeat();
@@ -660,7 +653,7 @@ export class LiveTemplateClient {
         this.uploadHandler.connectionLost();
         this.logger.info("WebSocket disconnected");
         this.options.onDisconnect?.();
-        this.wrapperElement?.dispatchEvent(new Event("lvt:disconnected"));
+        if (this.wrapperElement) dispatch(this.wrapperElement, new Event("lvt:disconnected"));
         // The full page went away with the socket. A new connection brings its own, and
         // after this call a close by the client itself is complete.
         queueMicrotask(() => {
@@ -712,8 +705,8 @@ export class LiveTemplateClient {
         // Debug mode: opt in with `data-lvt-debug` on the wrapper, falling back
         // to <body>. Presence turns it on; "false" keeps it off.
         const debugAttr =
-          wrapper.getAttribute("data-lvt-debug") ??
-          document.body?.getAttribute("data-lvt-debug") ??
+          getAttribute(wrapper, "data-lvt-debug") ??
+          (document.body && getAttribute(document.body, "data-lvt-debug")) ??
           null;
 
         const client = new LiveTemplateClient({
@@ -723,7 +716,7 @@ export class LiveTemplateClient {
 
         // Check if loading indicator should be shown
         const shouldShowLoading =
-          wrapper.getAttribute("data-lvt-loading") === "true";
+          getAttribute(wrapper, "data-lvt-loading") === "true";
         if (shouldShowLoading) {
           client.loadingIndicator.show();
           client.formDisabler.disable(client.wrapperElement);
@@ -739,8 +732,8 @@ export class LiveTemplateClient {
         // mask round-trip latency without flashing a bar on instant
         // responses.
         const debounceAttr =
-          wrapper.getAttribute("data-lvt-loading-debounce-ms") ??
-          document.body?.getAttribute("data-lvt-loading-debounce-ms") ??
+          getAttribute(wrapper, "data-lvt-loading-debounce-ms") ??
+          (document.body && getAttribute(document.body, "data-lvt-loading-debounce-ms")) ??
           null;
         // Pre-validate as a pure integer string: parseInt is lenient
         // and would accept "200abc" as 200, silently masking a typo.
@@ -756,13 +749,9 @@ export class LiveTemplateClient {
             // would decrement the count to zero and consume the
             // action's pending credit. Waiting one render makes the
             // per-action machinery start in steady state.
-            wrapper.addEventListener(
-              "lvt:updated",
-              () => {
+            call(wrapper, "addEventListener", "lvt:updated", () => {
                 client.loadingIndicator.enablePerActionIndicator(debounceMs);
-              },
-              { once: true, capture: true }
-            );
+              }, { once: true, capture: true });
           }
         }
 
@@ -772,8 +761,8 @@ export class LiveTemplateClient {
         // interval. An absent/typo'd value keeps the default. The 1s floor avoids
         // a pathological tight ping loop from a fat-fingered "20" etc.
         const heartbeatAttr =
-          wrapper.getAttribute("data-lvt-heartbeat-ms") ??
-          document.body?.getAttribute("data-lvt-heartbeat-ms") ??
+          getAttribute(wrapper, "data-lvt-heartbeat-ms") ??
+          (document.body && getAttribute(document.body, "data-lvt-heartbeat-ms")) ??
           null;
         if (heartbeatAttr !== null && /^\d+$/.test(heartbeatAttr)) {
           const hb = parseInt(heartbeatAttr, 10);
@@ -927,7 +916,7 @@ export class LiveTemplateClient {
    */
   private actOnError({ code, topic, message, answers }: ErrorMessage, from: Origin): void {
     const errors = message ? { _general: message } : {};
-    this.wrapperElement?.dispatchEvent(new CustomEvent("lvt:error", { detail: { code, topic, message, answers, errors } }));
+    if (this.wrapperElement) dispatch(this.wrapperElement, new CustomEvent("lvt:error", { detail: { code, topic, message, answers, errors } }));
     // Often it is about a later result, and the action ended before.
     if (!from.overSocket || answers === undefined || !this.actions.waits(answers)) return;
     const { action, submission = 0 } = this.actions.get(answers)!;
@@ -950,7 +939,7 @@ export class LiveTemplateClient {
     if (!this.isInitialized) {
       this.loadingIndicator.hide();
       this.formDisabler.enable(this.wrapperElement);
-      this.wrapperElement?.removeAttribute("data-lvt-loading");
+      if (this.wrapperElement) removeAttribute(this.wrapperElement, "data-lvt-loading");
       this.isInitialized = true;
       // Re-run after first render — setupHashLink()'s internal call
       // fired before server content existed in the DOM.
@@ -1132,7 +1121,7 @@ export class LiveTemplateClient {
     if (over === "socket" || over === "posted") this.formLifecycleManager.release(submission);
     // With a socket, a later message can be the reason that it has no answer. A request that
     // failed did not get to the server, also if a new socket is open by now.
-    if ((this.ws && over !== "request") || !automatic || action !== "change" || !element || element.hasAttribute("lvt-on:input")) return;
+    if ((this.ws && over !== "request") || !automatic || action !== "change" || !element || hasAttribute(element, "lvt-on:input")) return;
     // Only one time, because this message can be the reason that the server closed the connection.
     if (this.repeated.has(element) || this.user.isInLaterAction(element, n)) return;
     this.repeated.add(element);
@@ -1143,7 +1132,7 @@ export class LiveTemplateClient {
   private repeatSaves(): void {
     for (const field of this.toRepeat) {
       this.toRepeat.delete(field);
-      if (!field.isConnected || !this.user.canRepeat(field)) continue;
+      if (!isInPage(field) || !this.user.canRepeat(field)) continue;
       this.isRepeating = true;
       try {
         this.events?.repeat(field);
@@ -1242,7 +1231,7 @@ export class LiveTemplateClient {
     }
 
     this.pageTags ??= new PageTags(this.wrapperElement);
-    this.pageToken.connectTo(this.wrapperElement.getAttribute(PAGE_ATTRIBUTE));
+    this.pageToken.connectTo(getAttribute(this.wrapperElement, PAGE_ATTRIBUTE));
     this.user.attach(this.wrapperElement);
     this.webSocketManager.disconnect();
 
@@ -1381,7 +1370,7 @@ export class LiveTemplateClient {
     this.teardownVisibilityReconnect();
     this.uploadHandler.revokePreviews();
     this.eventDelegator.teardownDOMEventTriggerDelegation();
-    this.linkInterceptor.teardown(this.wrapperElement?.getAttribute("data-lvt-id") ?? null);
+    this.linkInterceptor.teardown((this.wrapperElement && getAttribute(this.wrapperElement, "data-lvt-id")) ?? null);
     if (this.ownsPage) teardownHashLink();
     this.loadingIndicator.disablePerActionIndicator();
     if (this.wrapperElement) {
@@ -1568,7 +1557,7 @@ export class LiveTemplateClient {
 
   /** Core gave the page before its slow data, and marks its name. */
   private get isLoadingPage(): boolean {
-    return !!this.wrapperElement?.getAttribute(PAGE_ATTRIBUTE)?.endsWith(WAITING_MARK);
+    return !!(this.wrapperElement && getAttribute(this.wrapperElement, PAGE_ATTRIBUTE))?.endsWith(WAITING_MARK);
   }
 
   /**
@@ -1676,7 +1665,7 @@ export class LiveTemplateClient {
       }
       this.setupInfiniteScroll();
 
-      this.wrapperElement?.dispatchEvent(new Event("lvt:reconnected"));
+      if (this.wrapperElement) dispatch(this.wrapperElement, new Event("lvt:reconnected"));
     } catch (err) {
       this.logger.error("Visibility reconnect failed:", err);
       if (this.wsLost) this.markWSLost(); // still lost: advance the backoff
@@ -1837,7 +1826,7 @@ export class LiveTemplateClient {
   isReady(): boolean {
     const wrapper = this.wrapperElement;
 
-    if (!wrapper || wrapper.hasAttribute("data-lvt-loading")) {
+    if (!wrapper || hasAttribute(wrapper, "data-lvt-loading")) {
       return false;
     }
 
@@ -2251,7 +2240,7 @@ export class LiveTemplateClient {
     this.events?.flush();
     this.disconnect();
     this.goToPage(name?.split(".")[0] ?? null);
-    const id = this.wrapperElement?.getAttribute("data-lvt-id")?.replace(/[\\"]/g, "\\$&");
+    const id = (this.wrapperElement && getAttribute(this.wrapperElement, "data-lvt-id"))?.replace(/[\\"]/g, "\\$&");
     this.connect(`[data-lvt-id="${id}"]`).catch((error) => {
       if (epoch !== this.navigationEpoch) return;
       this.logger.error("The page after a redirect has no connection:", error);
@@ -2499,14 +2488,14 @@ export class LiveTemplateClient {
     );
     const current = new Set<string>();
     currentLinks.forEach((l) => {
-      const href = (l as HTMLLinkElement).href;
+      const href = get(l as HTMLLinkElement, "href");
       if (href) current.add(href);
     });
 
     const fetchedLinks = doc.querySelectorAll('link[rel~="stylesheet"][href]');
     const fetched = new Set<string>();
     fetchedLinks.forEach((l) => {
-      const raw = l.getAttribute("href");
+      const raw = getAttribute(l, "href");
       if (!raw) return;
       try {
         fetched.add(new URL(raw, destinationHref).href);
@@ -2538,7 +2527,7 @@ export class LiveTemplateClient {
 
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, "text/html");
-    const oldId = this.wrapperElement.getAttribute("data-lvt-id");
+    const oldId = getAttribute(this.wrapperElement, "data-lvt-id");
 
     this.events?.flush(); // the user can have typed during the fetch
 
@@ -2590,7 +2579,7 @@ export class LiveTemplateClient {
     // Check for any handler wrapper (same-ID cross-path or different handler)
     const newWrapper = doc.querySelector("[data-lvt-id]");
     if (newWrapper) {
-      const newId = newWrapper.getAttribute("data-lvt-id");
+      const newId = getAttribute(newWrapper, "data-lvt-id");
       // Guard: attribute exists (we queried by [data-lvt-id]) but could be empty
       if (!newId) {
         this.logger.warn("Cross-handler navigation: new wrapper has empty data-lvt-id");
@@ -2607,11 +2596,9 @@ export class LiveTemplateClient {
       const myEpoch = ++this.navigationEpoch;
 
       this.disconnect();
-      this.wrapperElement.setAttribute("data-lvt-id", newId);
-      this.goToPage(newWrapper.getAttribute(PAGE_ATTRIBUTE));
-      this.wrapperElement.replaceChildren(
-        ...Array.from(newWrapper.childNodes).map((n) => n.cloneNode(true))
-      );
+      setAttribute(this.wrapperElement, "data-lvt-id", newId);
+      this.goToPage(getAttribute(newWrapper, PAGE_ATTRIBUTE));
+      call(this.wrapperElement, "replaceChildren", ...nodesIn(newWrapper).map((n) => cloneOf(n, true)));
 
       // Set up event delegation and link interception immediately so the
       // new content has working listeners BEFORE the async connect() runs.
@@ -2702,9 +2689,7 @@ export class LiveTemplateClient {
     this.goToPage(null);
     const body = doc.querySelector("body");
     if (body) {
-      this.wrapperElement.replaceChildren(
-        ...Array.from(body.childNodes).map((n) => n.cloneNode(true))
-      );
+      call(this.wrapperElement, "replaceChildren", ...Array.from(body.childNodes).map((n) => cloneOf(n, true)));
     }
     this.attachActions(this.wrapperElement);
     this.linkInterceptor.setup(this.wrapperElement);
@@ -2712,23 +2697,21 @@ export class LiveTemplateClient {
 
   /** The wrapper now has a different page. An older core gives it no name. */
   private goToPage(name: string | null): void {
-    if (name === null) this.wrapperElement?.removeAttribute(PAGE_ATTRIBUTE);
-    else this.wrapperElement?.setAttribute(PAGE_ATTRIBUTE, name);
+    if (this.wrapperElement && name === null) removeAttribute(this.wrapperElement, PAGE_ATTRIBUTE);
+    else if (this.wrapperElement) setAttribute(this.wrapperElement, PAGE_ATTRIBUTE, name!);
     this.pageToken.newPage(name);
   }
 
   private dispatchUpdated(meta: ResponseMetadata | undefined, { y, z }: UpdateRules): void {
     this.messageCount++;
-    this.wrapperElement?.dispatchEvent(
-      new CustomEvent("lvt:updated", {
+    if (this.wrapperElement) dispatch(this.wrapperElement, new CustomEvent("lvt:updated", {
         detail: {
           messageCount: this.messageCount,
           action: meta?.action,
           success: meta?.success,
           rules: { y, z },
         },
-      })
-    );
+      }));
   }
 
   /** Core takes the answer only from the connection or the session of the update. */
@@ -3014,8 +2997,8 @@ export class LiveTemplateClient {
       const looks = changes ? [changes] : this.eventsLookAt ? [this.eventsLookAt, this.changes!] : [];
       if (!looks.length) this.events.scan(element);
       for (const look of looks) {
-        look.places().filter((el) => el.isConnected).forEach((el) => this.events!.scan(el));
-        look.touched.forEach((el) => el.isConnected && this.events!.scan(el, true));
+        look.places().filter((el) => isInPage(el)).forEach((el) => this.events!.scan(el));
+        look.touched.forEach((el) => isInPage(el) && this.events!.scan(el, true));
       }
       this.eventsLookAt = undefined;
     }

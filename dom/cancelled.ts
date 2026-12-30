@@ -1,4 +1,5 @@
 import { matches } from "./form-methods";
+import { call, getAttribute, hasAttribute } from "../utils/read-node";
 
 /**
  * Adds a listener to the document that runs after those of the page, so a page can cancel an
@@ -54,7 +55,7 @@ function findPath(e: Event, root?: Element): Element[] {
   const way = path.slice(path.indexOf(e.target!), root ? path.indexOf(root) + 1 : undefined);
   const all = way.filter((el): el is Element => el instanceof Element);
   if (!way.some((node) => node instanceof ShadowRoot)) return all;
-  return all.filter((el) => !(Node.prototype.getRootNode.call(el) instanceof ShadowRoot));
+  return all.filter((el) => !(call(el, "getRootNode") instanceof ShadowRoot));
 }
 
 // Decided one time for each event, because the client itself cancels it later: a click on a link
@@ -83,7 +84,7 @@ export const isCancelledByPage = (e: Event): boolean => decided.get(e) ?? e.defa
 
 function isRefused(e: Event, action = firstAction(e)): boolean {
   const element = e.type === "submit" ? submitQuestion(e as SubmitEvent) : clickQuestion(e, action);
-  const text = element?.getAttribute("data-confirm");
+  const text = element && getAttribute(element, "data-confirm");
   if (!element || !text) return false;
   if (!(yes?.element === element && isSameAct(yes, e)) && !window.confirm(text)) {
     e.preventDefault();
@@ -103,16 +104,16 @@ function isSameAct({ event: click, label }: NonNullable<typeof yes>, next: Event
 }
 
 function submitQuestion(e: SubmitEvent): Element {
-  return e.submitter?.hasAttribute("data-confirm") ? e.submitter : (e.target as Element);
+  return e.submitter && hasAttribute(e.submitter, "data-confirm") ? e.submitter : (e.target as Element);
 }
 
 const firstAction = (e: Event): Element | null =>
-  elementPath(e).find((el) => el.hasAttribute("lvt-on:click") || buttonAction(el, e)) ?? null;
+  elementPath(e).find((el) => hasAttribute(el, "lvt-on:click") || buttonAction(el, e)) ?? null;
 
 /** The element with the question: the one with the action, or a link or a button with command. */
 function clickQuestion(e: Event, action: Element | null): Element | undefined {
   return elementPath(e).find(
-    (el) => (el === action || matches(el, "a[href], button[commandfor]:enabled")) && el.hasAttribute("data-confirm")
+    (el) => (el === action || matches(el, "a[href], button[commandfor]:enabled")) && hasAttribute(el, "data-confirm")
   );
 }
 

@@ -30,6 +30,7 @@
  */
 
 import { formElements } from "./form-methods";
+import { call, documentOf, findAll, getAttribute, hasAttribute, set } from "../utils/read-node";
 
 const STORAGE_PREFIX = "lvt-redact";
 const NAVIGATE_ACTION = "__navigate__";
@@ -62,7 +63,7 @@ function resolveDocument(ownerDocument: Document | null | undefined): Document |
  */
 function resolveScope(ownerDocument: Document | null | undefined): string {
   const wrapper = resolveDocument(ownerDocument)?.querySelector?.("[data-lvt-id]");
-  return wrapper?.getAttribute("data-lvt-id") || "lvt-unknown";
+  return (wrapper && getAttribute(wrapper, "data-lvt-id")) || "lvt-unknown";
 }
 
 function getStorage(opts?: RedactOptions): Storage | null {
@@ -89,7 +90,7 @@ function hasValue(el: Element): el is ValueElement {
 
 /** The redact field of a tagged element; an empty `data-lvt-redact` uses the `name`. */
 function redactField(el: Element): string | null {
-  return el.getAttribute("data-lvt-redact") || el.getAttribute("name");
+  return getAttribute(el, "data-lvt-redact") || getAttribute(el, "name");
 }
 
 interface RedactTarget {
@@ -134,13 +135,13 @@ export function redactedKeys(doc: Document | null | undefined): Set<string> {
  */
 function collectRedactElements(root: Element): Element[] {
   const found = new Set<Element>();
-  if (root.hasAttribute("data-lvt-redact")) {
+  if (hasAttribute(root, "data-lvt-redact")) {
     found.add(root);
   }
-  root.querySelectorAll?.("[data-lvt-redact]").forEach((el) => found.add(el));
+  findAll(root, "[data-lvt-redact]").forEach((el) => found.add(el));
   if (root instanceof HTMLFormElement) {
     for (const el of Array.from(formElements(root))) {
-      if (el.hasAttribute("data-lvt-redact")) found.add(el);
+      if (hasAttribute(el, "data-lvt-redact")) found.add(el);
     }
   }
   return Array.from(found);
@@ -178,9 +179,9 @@ function applyOutgoingRedaction(
   keyState: (key: string, field: string) => KeyState,
   sink: (key: string, sentinel: RedactSentinel) => void,
 ): void {
-  const doc = resolveDocument(scoped?.ownerDocument);
+  const doc = resolveDocument(scoped && documentOf(scoped));
   // Most pages have no such field, and one with many fields asks this for each typed character.
-  if ((!scoped || Node.prototype.getRootNode.call(scoped) === doc) && !doc?.querySelector("[data-lvt-redact]")) return;
+  if ((!scoped || call(scoped, "getRootNode") === doc) && !doc?.querySelector("[data-lvt-redact]")) return;
   const own = new Set(scoped ? collectRedactElements(scoped) : []);
   const candidates = new Set(own);
   doc?.querySelectorAll("[data-lvt-redact]").forEach((el) => candidates.add(el));
@@ -311,7 +312,7 @@ export function redactFormData(
 export function hydrateRedactedTokens(root: Element, opts?: RedactOptions): void {
   const storage = getStorage(opts);
   if (!storage) return;
-  const scope = opts?.scope ?? resolveScope(root.ownerDocument);
+  const scope = opts?.scope ?? resolveScope(documentOf(root));
 
   const cache = new Map<string, string | null>();
   const read = (field: string): string | null => {
@@ -329,7 +330,7 @@ export function hydrateRedactedTokens(root: Element, opts?: RedactOptions): void
   // Skip the element the user is currently editing — overwriting .value
   // mid-keystroke would clobber in-progress input (and the stored value may lag
   // what they've typed since the last dispatch).
-  const active = root.ownerDocument?.activeElement ?? null;
+  const active = documentOf(root)?.activeElement ?? null;
   for (const el of collectRedactElements(root)) {
     if (el === active) continue;
     const field = redactField(el);
@@ -341,7 +342,7 @@ export function hydrateRedactedTokens(root: Element, opts?: RedactOptions): void
       // contents — redacting file fields is out of scope for this helper.
       el.value = v;
     } else {
-      el.textContent = v;
+      set(el, "textContent", v);
     }
   }
 }

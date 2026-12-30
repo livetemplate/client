@@ -10,7 +10,6 @@ import { NodeKeys } from "../utils/node-key";
 import * as read from "../utils/read-node";
 import { expectSame, parse, PatchPage } from "./helpers/patch-page";
 import { diff, random, RandomPage } from "./helpers/random-page";
-import { trapForms } from "./helpers/trap-forms";
 
 const el = (html: string) => ({ s: [html] });
 const MODES = [
@@ -1084,17 +1083,16 @@ describe("the work", () => {
     expectRight(page);
   });
 
+  // tests/helpers/trap-forms.ts finds each direct read.
   it("reads no property of a form directly", () => {
     const { root, hooks } = new PatchPage({ s: ["<form>", "</form>", ""], 0: "", 1: many(20) });
     const memory = new PageMemory(new NodeKeys());
     let tree: any = around(many(20));
-    trapForms(root);
     const send = (message: any, lists?: boolean): void => {
       const merged = merge(tree, message);
       const rendered = render(merged.tree, tree, lists ? merged.lists : undefined);
       tree = merged.tree;
       const to = parse(rendered.html);
-      trapForms(to);
       hooks.guard = () => true;
       hooks.skip = (e) => read.hasAttribute(e, "lvt-ignore");
       patch(root, to, hooks, memory, rendered);

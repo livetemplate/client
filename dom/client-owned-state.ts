@@ -38,15 +38,7 @@
  * `data-lvt-target` binding, whose resolved target carries no `lvt-el:*` attribute at all.
  */
 import { opens } from "./open-state";
-import {
-  classesOf,
-  contains,
-  getAttribute,
-  hasAttribute,
-  isInPage,
-  removeAttribute,
-  setAttribute,
-} from "../utils/read-node";
+import { classesOf, contains, get, getAttribute, hasAttribute, isInPage, notesOf, removeAttribute, setAttribute } from "../utils/read-node";
 
 /**
  * One-shot latch guards: runtime-only attributes a directive stamps on the live DOM to record that
@@ -111,7 +103,7 @@ export function ownedAttributes(element: Element): string[] {
   // An effect of lvt-fx: puts its style on the element while it runs.
   if (
     hasAttribute(element, "style") &&
-    ((element as any).__lvtHighlighting || (element as HTMLElement).style?.animation.includes("lvt-"))
+    (notesOf(element).highlighting || get(element as HTMLElement, "style")?.animation.includes("lvt-"))
   ) {
     names.push("style");
   }

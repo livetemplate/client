@@ -1,6 +1,7 @@
 import { actionNamesMatch } from "../utils/action-name";
 import { scrollBehaviorOf } from "./directives";
 import { formElements, parentElementOf } from "./form-methods";
+import { call, dispatch, getAttribute } from "../utils/read-node";
 
 /** What `ctx.Push` sends: an event for the element with this id. */
 export interface PushedEvent {
@@ -21,13 +22,9 @@ function canPush(name: string): boolean {
   return (
     /^[^A-Z:\s]+$/.test(name) &&
     !OTHER_BROWSER_EVENTS.test(name) &&
-    !(`on${name}` in document.body || `on${name}` in document) // <body> also has those of the window
+    !(`on${name}` in HTMLBodyElement.prototype || `on${name}` in document) // <body> also has those of the window
   );
 }
-
-// These go through the prototype, because a form can have a control named "dispatchEvent".
-const dispatch = (el: Element, event: Event) => EventTarget.prototype.dispatchEvent.call(el, event);
-const scrollIntoView = (el: Element, how: ScrollIntoViewOptions) => Element.prototype.scrollIntoView.call(el, how);
 
 /** Sends each event one time, in their sequence. */
 export function pushEvents(events: readonly PushedEvent[]): void {
@@ -57,17 +54,15 @@ export function scrollToAdded(rows: Iterable<Element>, action: string): void {
     for (let el = parentElementOf(row); el && !seen.has(el); el = parentElementOf(el)) {
       seen.add(el);
       if (!scrollsAfter(el, action)) continue;
-      scrollIntoView(row, { block: "nearest", inline: "nearest", behavior: scrollBehaviorOf(getComputedStyle(el)) });
+      call(row, "scrollIntoView", { block: "nearest", inline: "nearest", behavior: scrollBehaviorOf(getComputedStyle(el)) });
     }
   }
 }
 
 function scrollsAfter(el: Element, action: string): boolean {
-  // Through the prototype, because a form can have a control named "getAttribute".
-  const { getAttributeNames, getAttribute } = Element.prototype;
-  return getAttributeNames.call(el).some((name) => {
+  return call(el, "getAttributeNames").some((name) => {
     const of = /^lvt-fx:scroll:on:(.+):success$/.exec(name);
-    return !!of && actionNamesMatch(of[1], action) && getAttribute.call(el, name) === "added";
+    return !!of && actionNamesMatch(of[1], action) && getAttribute(el, name) === "added";
   });
 }
 

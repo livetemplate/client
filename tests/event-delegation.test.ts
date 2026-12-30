@@ -1,3 +1,4 @@
+import { notesOf } from "../utils/read-node";
 import { Delegation as EventDelegator, type DelegationContext as EventDelegationContext } from "./helpers/delegation";
 import { isCombo, keyFits } from "../events/keys";
 import { createLogger } from "../utils/logger";
@@ -578,7 +579,7 @@ describe("EventDelegator", () => {
 
       // Verify observer is attached
       const observerKey = `__lvt_autofocus_observer_wrapper-autofocus-observer`;
-      expect((wrapper as any)[observerKey]).toBeDefined();
+      expect(notesOf(wrapper)[observerKey]).toBeDefined();
     });
 
     it("finds a new element among thousands of new ones", async () => {

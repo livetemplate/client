@@ -1,5 +1,5 @@
 import type { ScriptMoves } from "../dom/script-moves";
-import { contains, countOf, findFrom, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
+import { contains, countOf, findFrom, get, isElement, isInPage, matches, parentElementOf } from "../utils/read-node";
 
 /** With so many notes, those go that are of elements outside the page. */
 const FEW = 100;
@@ -87,7 +87,7 @@ export class Changes {
 
   private editor(): HTMLElement | null {
     const active = document.activeElement as HTMLElement | null;
-    return active?.isContentEditable ? active : null;
+    return active && get(active, "isContentEditable") ? active : null;
   }
 
   /**

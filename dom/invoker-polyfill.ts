@@ -9,6 +9,7 @@
 
 import { matches } from "./form-methods";
 import { elementPath, isCancelled, listenLast } from "./cancelled";
+import { call, get, hasAttribute } from "../utils/read-node";
 
 let removeClick: (() => void) | null = null;
 
@@ -29,13 +30,13 @@ function handleClick(e: Event): void {
     } else if (command === "close" && target.open) {
       target.close();
     }
-  } else if (target instanceof HTMLElement && target.hasAttribute("popover")) {
-    if (command === "show-popover" && typeof target.showPopover === "function") {
-      target.showPopover();
-    } else if (command === "hide-popover" && typeof target.hidePopover === "function") {
-      target.hidePopover();
-    } else if (command === "toggle-popover" && typeof target.togglePopover === "function") {
-      target.togglePopover();
+  } else if (target instanceof HTMLElement && hasAttribute(target, "popover")) {
+    if (command === "show-popover" && typeof get(target, "showPopover") === "function") {
+      call(target, "showPopover");
+    } else if (command === "hide-popover" && typeof get(target, "hidePopover") === "function") {
+      call(target, "hidePopover");
+    } else if (command === "toggle-popover" && typeof get(target, "togglePopover") === "function") {
+      call(target, "togglePopover");
     }
   }
 }

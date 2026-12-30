@@ -1,5 +1,6 @@
 import type { Logger } from "../utils/logger";
 import type { NodeKeys } from "../utils/node-key";
+import { findAll, nameOf } from "../utils/read-node";
 
 /**
  * Warns for each key that two or more descendants of `root` share: one warning
@@ -12,10 +13,10 @@ import type { NodeKeys } from "../utils/node-key";
  */
 export function warnDuplicateKeys(root: Element, logger: Logger, nodeKeys: NodeKeys): void {
   const tagsByKey = new Map<string, string[]>();
-  for (const el of Array.from(root.querySelectorAll(nodeKeys.selector))) {
+  for (const el of Array.from(findAll(root, nodeKeys.selector))) {
     const key = nodeKeys.of(el);
     if (!key) continue;
-    const tag = `<${el.tagName.toLowerCase()}>`;
+    const tag = `<${nameOf(el).toLowerCase()}>`;
     const tags = tagsByKey.get(key);
     if (tags) tags.push(tag);
     else tagsByKey.set(key, [tag]);

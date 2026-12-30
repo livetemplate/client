@@ -1,5 +1,21 @@
 import { cssEscape } from "../utils/css-escape";
-import { closest, contains, findAll, findFrom, getAttribute, isInPage, matches, nameOf, shadowOf } from "../utils/read-node";
+import {
+  call,
+  closest,
+  contains,
+  dataOf,
+  findAll,
+  findFrom,
+  get,
+  getAttribute,
+  idOf,
+  isInPage,
+  matches,
+  nameOf,
+  nodesIn,
+  set,
+  shadowOf,
+} from "../utils/read-node";
 import { mapCaret } from "./caret";
 import { kindOf, type Kind } from "./controls";
 
@@ -97,7 +113,7 @@ export class FocusKeeper {
     this.acts++;
     this.waits = undefined;
     if (!(target instanceof Element)) return;
-    const el = (closest(target, "label") as HTMLLabelElement | null)?.control ?? target;
+    const el = closest<HTMLLabelElement>(target, "label")?.control ?? target;
     if (el !== this.last) this.sent = undefined;
     this.last = isDown && el !== this.field && isField(el) ? null : el;
   }
@@ -165,15 +181,15 @@ export class FocusKeeper {
   private tryLater(el: HTMLElement, sent: Sent): void {
     const { acts } = this;
     const at = document.activeElement;
-    const { top } = el.getBoundingClientRect();
+    const { top } = call(el, "getBoundingClientRect");
     const again = (): void =>
       void setTimeout(() => {
         if (this.sent !== sent) return;
         // Not if the user did something or the page scrolled since.
-        if (this.acts === acts && document.activeElement === at && el.getBoundingClientRect().top === top) this.goOn();
+        if (this.acts === acts && document.activeElement === at && call(el, "getBoundingClientRect").top === top) this.goOn();
         this.sent = { menus: [] };
       });
-    Promise.resolve((el as { updateComplete?: unknown }).updateComplete).then(again, again);
+    Promise.resolve(get(el as { updateComplete?: unknown }, "updateComplete")).then(again, again);
   }
 
   private entered({ target, relatedTarget: from }: FocusEvent): void {
@@ -186,7 +202,7 @@ export class FocusKeeper {
   }
 
   private left(target: EventTarget | null): void {
-    if (this.before || !(target instanceof HTMLElement) || !this.root?.contains(target)) return;
+    if (this.before || !(target instanceof HTMLElement) || !(this.root && contains(this.root, target))) return;
     this.waits = canHaveFocus(target) ? undefined : stateOf(target);
   }
 
@@ -194,7 +210,7 @@ export class FocusKeeper {
   remember(root: Element): void {
     this.root = root;
     const el = document.activeElement as HTMLElement | null;
-    this.before = el && el !== document.body && root.contains(el) ? stateOf(el) : undefined;
+    this.before = el && el !== document.body && contains(root, el) ? stateOf(el) : undefined;
   }
 
   /** The update brings a new element. */
@@ -236,7 +252,10 @@ export class FocusKeeper {
     }
     if (state.marked) mark(el as HTMLInputElement, state.marked);
     if (state.caret) putCaret(el, state.caret);
-    if (state.scroll) [el.scrollLeft, el.scrollTop] = state.scroll;
+    if (state.scroll) {
+      set(el, "scrollLeft", state.scroll[0]);
+      set(el, "scrollTop", state.scroll[1]);
+    }
   }
 }
 
@@ -247,7 +266,7 @@ export let isGivingFocus = false;
 export function giveFocus(el: HTMLElement, options?: FocusOptions): void {
   isGivingFocus = true;
   try {
-    el.focus(options);
+    call(el, "focus", options);
   } catch {
     // The focus stays where it is.
   } finally {
@@ -263,21 +282,21 @@ export function canHaveFocus(el: Element): boolean {
 /** The kind of a field, also of the one in the shadow root of an element that has the focus. */
 function kindIn(el: Element): Kind | undefined {
   for (let inner: Element | null | undefined = el; inner; inner = shadowOf(inner)?.activeElement) el = inner;
-  return kindOf(el) ?? ((el as HTMLElement).isContentEditable ? "text" : undefined);
+  return kindOf(el) ?? (get(el as HTMLElement, "isContentEditable") ? "text" : undefined);
 }
 
 /** The user writes or chooses something in it. */
 const isField = (el: Element | null | undefined): boolean => !!el && !!kindIn(el);
 
-const isShown = (el: Element): boolean => el.checkVisibility?.({ visibilityProperty: true }) !== false;
+const isShown = (el: Element): boolean => !get(el, "checkVisibility") || call(el, "checkVisibility", { visibilityProperty: true });
 
 function stateOf(el: HTMLElement): Focused {
   const state: Focused = { el };
-  if (!movesFocus) state.scroll = [el.scrollLeft, el.scrollTop]; // this can make a new layout
+  if (!movesFocus) state.scroll = [get(el, "scrollLeft"), get(el, "scrollTop")]; // this can make a new layout
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     const { value: text, selectionStart: start, selectionEnd: end, selectionDirection: direction } = el;
     if (start !== null && end !== null) state.marked = { text, start, end, direction: direction ?? "none" };
-  } else if (el.isContentEditable) {
+  } else if (get(el, "isContentEditable")) {
     const selection = document.getSelection();
     if (selection?.anchorNode && selection.focusNode) {
       state.caret = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
@@ -293,8 +312,8 @@ function mark(el: HTMLInputElement, { text, start, end, direction }: Marked): vo
 }
 
 function putCaret(el: HTMLElement, [anchor, anchorAt, focus, focusAt]: [Node, number, Node, number]): void {
-  if (!el.contains(anchor) || !el.contains(focus)) return;
-  const inside = (n: Node, at: number) => Math.min(at, n.nodeValue?.length ?? n.childNodes.length);
+  if (!contains(el, anchor) || !contains(el, focus)) return;
+  const inside = (n: Node, at: number) => Math.min(at, dataOf(n)?.length ?? nodesIn(n).length);
   document.getSelection()?.setBaseAndExtent(anchor, inside(anchor, anchorAt), focus, inside(focus, focusAt));
 }
 
@@ -303,14 +322,14 @@ const FIELD = /^(INPUT|TEXTAREA|SELECT)$/;
 /** The fields with the id of this one, or with its name. */
 export function fieldsLike(root: Element, el: Element): Element[] {
   const name = getAttribute(el, "name");
-  const selector = el.id ? `[id="${cssEscape(el.id)}"]` : name ? `[name="${cssEscape(name)}"]` : undefined;
+  const selector = idOf(el) ? `[id="${cssEscape(idOf(el))}"]` : name ? `[name="${cssEscape(name)}"]` : undefined;
   if (!selector || !FIELD.test(nameOf(el))) return [];
   return Array.from(findAll(root, selector)).filter((found) => FIELD.test(nameOf(found)));
 }
 
 function nameOfForm(el: Element): string | null | undefined {
-  const { form } = el as HTMLInputElement;
-  return form && (form.id || getAttribute(form, "name"));
+  const form = get(el as HTMLInputElement, "form");
+  return form && (idOf(form) || getAttribute(form, "name"));
 }
 
 /**

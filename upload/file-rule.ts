@@ -2,7 +2,7 @@ import { kindOf, serverValue, shownValue, type ControlElement } from "../dom/con
 import { addAttributes } from "../events/collect";
 import { attr, formOf, isCustom, sentForm } from "../events/forms";
 import type { NodeKeys } from "../utils/node-key";
-import { closest, contains, findFrom, isElement, isInPage, matches, nameOf, parentElementOf, textOf, typeOf } from "../utils/read-node";
+import { closest, contains, findFrom, get, isElement, isInPage, matches, nameOf, parentElementOf, textOf, typeOf } from "../utils/read-node";
 
 /**
  * An action that an update answers, as one file input sees it. A later result of an action
@@ -268,11 +268,11 @@ function sentBy(el: Element): Sent[] {
   const name = attr(el, "name");
   if (!name) return [];
   if (el instanceof HTMLInputElement && el.type === "hidden") return [{ name, server: listOf(attr(el, "value")) }];
-  if (isCustom(el)) return [{ name, server: listOf(attr(el, "value")), shown: listOf((el as HTMLInputElement).value) }];
+  if (isCustom(el)) return [{ name, server: listOf(attr(el, "value")), shown: listOf(get(el as HTMLInputElement, "value")) }];
   const kind = kindOf(el);
   if (!kind || kind === "file") return [];
-  if (kind === "tick" || kind === "radio") {
-    const { value, checked, defaultChecked } = el as HTMLInputElement;
+  if (el instanceof HTMLInputElement && (kind === "tick" || kind === "radio")) {
+    const { value, checked, defaultChecked } = el;
     return [{ name, server: defaultChecked ? [value] : [], shown: checked ? [value] : [] }];
   }
   const control = { el: el as ControlElement, kind };

@@ -1,3 +1,4 @@
+import * as read from "../utils/read-node";
 import { openPopovers } from "./helpers/open-popovers";
 import "./helpers/frozen-merge";
 import { LiveTemplateClient } from "../livetemplate-client";
@@ -629,9 +630,9 @@ describe("rows that need care", () => {
   it("looks at each element beside the rows once, however many there are", () => {
     const many = (p: string) => range(...Array.from({ length: 1000 }, (_, i) => p + i));
     const page = open({ s: ["<main>", "<hr>", "</main>"], "0": range("a"), "1": many("o") });
-    const read = jest.spyOn(Element.prototype, "getAttribute");
+    const reads = jest.spyOn(read, "getAttribute");
     page.update({ "0": append("b"), "1": many("n") });
-    expect(read.mock.calls.length < 100_000).toBe(true);
+    expect(reads.mock.calls.length < 100_000).toBe(true);
     expect(page.hits()).toBe(1);
   });
 

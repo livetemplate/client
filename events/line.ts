@@ -2,6 +2,7 @@ import type { Act, Page } from "./act";
 import { chosenIn, nameOf, shownBy } from "./collect";
 import { formOf, isSubmit } from "./forms";
 import { isSameList, type Typed } from "./typed";
+import { get, isInPage } from "../utils/read-node";
 
 /** An act on its way to `send`. */
 export interface Held {
@@ -49,7 +50,7 @@ const isSave = ({ act }: Held): boolean => act.automatic || !!act.field || act.e
  * of a form has all its fields, and radio buttons are one choice.
  */
 const sourceOf = ({ field, element }: Held["act"]): Element =>
-  !field || element instanceof HTMLFormElement || (field as HTMLInputElement).type === "radio" ? element : field;
+  !field || element instanceof HTMLFormElement || get(field as HTMLInputElement, "type") === "radio" ? element : field;
 
 const isSame = (a: Held, b: Held): boolean =>
   a.type === b.type && a.act.action === b.act.action && (sourceOf(a.act) === sourceOf(b.act) || isOneList(a.act, b.act));
@@ -167,7 +168,7 @@ export class Line {
     // A field stays private, also if the update takes the mark away.
     Object.keys(data).forEach((name) => isPrivate(data[name]) && (held.own[name] = data[name]));
     // A row with a different `data-key` is a new element.
-    if (!held.act.element.isConnected) return;
+    if (!isInPage(held.act.element)) return;
     const now = held.read();
     if (!wasKept && !this.isGone({ held, data, fields }, now, isReset)) return void (held.data = undefined);
     Object.keys(now).forEach((name) => isPrivate(now[name]) && (data[name] = now[name]));
@@ -178,7 +179,7 @@ export class Line {
     const all = fields.map((before) => ({ ...before, isOther: isReset ? undefined : this.page.isOther?.(before.field) }));
     const isTextGone = all.some(({ field, shown, chosen, isUnsent, isOther }) => {
       if (isOther === false || (field !== act.field && !isUnsent)) return false;
-      if (field.isConnected) return shownBy(field) !== shown && !(chosen.length && chosen.every((option) => chosenIn(field).includes(option)));
+      if (isInPage(field)) return shownBy(field) !== shown && !(chosen.length && chosen.every((option) => chosenIn(field).includes(option)));
       // The update can put a new element with the same text in the form.
       return !(act.element instanceof HTMLFormElement && isEqual(now[nameOf(field)], data[nameOf(field)]));
     });

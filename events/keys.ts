@@ -1,4 +1,5 @@
 import { closest } from "../dom/form-methods";
+import { shadowOf } from "../utils/read-node";
 
 const MODIFIERS: Record<string, (e: KeyboardEvent) => boolean> = {
   mod: (e) => e.metaKey || e.ctrlKey,
@@ -41,6 +42,6 @@ const TAKES_KEYS = [
 /** Is the focus in a field that takes the key itself? It can be in a shadow tree. */
 export function isTyping(): boolean {
   let el = document.activeElement;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  for (let inner = el; inner; inner = shadowOf(inner)?.activeElement ?? null) el = inner;
   return !!el && !!closest(el, TAKES_KEYS);
 }

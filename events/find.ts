@@ -1,6 +1,6 @@
 import { buttonAction } from "../dom/cancelled";
 import { formElements, matches, parentElementOf } from "../dom/form-methods";
-import { elementsFrom, namesOf } from "../utils/read-node";
+import { contains as holds, elementsFrom, namesOf } from "../utils/read-node";
 import { actionNamesMatch } from "../utils/action-name";
 import { attr, isBox, isField, sentForm, submitName } from "./forms";
 import { isClickOfEnter, type Gesture } from "./gesture";
@@ -87,8 +87,6 @@ function waitsForMore(element: Element, below: Element[]): "nearer" | "never" | 
   if (field !== below[0] && names("click")) return "nearer";
   return isBox(field) && !field.disabled && names("change", "input") ? "nearer" : undefined;
 }
-
-const holds = (el: Element, other: Element): boolean => Node.prototype.contains.call(el, other);
 
 /** In a label, a click on these does not go to its field. */
 const INTERACTIVE = "a[href], button, input, select, textarea, details, audio[controls], video[controls]";

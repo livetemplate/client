@@ -37,6 +37,7 @@ import { lvtElElements } from "../utils/lvt-el-elements";
 import { resetForm } from "./form-methods";
 import { actionNamesMatch } from "../utils/action-name";
 import { recordClass, setOwnedAttr } from "./client-owned-state";
+import { attributesOf, classesOf, closest, getAttribute, hasAttribute } from "../utils/read-node";
 
 export type ReactiveAction =
   | "reset"
@@ -130,13 +131,13 @@ export function parseReactiveAttribute(
  * Falls back to the element itself if no target or target not found.
  */
 export function resolveTarget(element: Element): Element {
-  const selector = element.getAttribute("data-lvt-target");
+  const selector = getAttribute(element, "data-lvt-target");
   if (!selector) return element;
   if (selector.startsWith("#")) {
     return document.getElementById(selector.slice(1)) || element;
   }
   if (selector.startsWith("closest:")) {
-    return element.closest(selector.slice(8)) || element;
+    return closest(element, selector.slice(8)) || element;
   }
   return element;
 }
@@ -166,7 +167,7 @@ export function executeAction(
     case "addClass":
       if (param) {
         const classes = param.split(/\s+/).filter(Boolean);
-        element.classList.add(...classes);
+        classesOf(element).add(...classes);
         classes.forEach((c) => recordClass(element, c, true));
       }
       break;
@@ -174,7 +175,7 @@ export function executeAction(
     case "removeClass":
       if (param) {
         const classes = param.split(/\s+/).filter(Boolean);
-        element.classList.remove(...classes);
+        classesOf(element).remove(...classes);
         classes.forEach((c) => recordClass(element, c, false));
       }
       break;
@@ -182,7 +183,7 @@ export function executeAction(
     case "toggleClass":
       if (param) {
         const classes = param.split(/\s+/).filter(Boolean);
-        classes.forEach((c) => recordClass(element, c, element.classList.toggle(c)));
+        classes.forEach((c) => recordClass(element, c, classesOf(element).toggle(c)));
       }
       break;
 
@@ -199,7 +200,7 @@ export function executeAction(
 
     case "toggleAttr":
       if (param) {
-        setOwnedAttr(element, param, element.hasAttribute(param) ? null : "");
+        setOwnedAttr(element, param, hasAttribute(element, param) ? null : "");
       }
       break;
   }
@@ -231,7 +232,7 @@ export function processReactiveAttributes(
   // A scoped trigger written on:save-draft:pending must fire for the action
   // saveDraft (see utils/action-name.ts).
   lvtElElements(document).forEach((element) => {
-    Array.from(element.attributes).forEach((attr) => {
+    Array.from(attributesOf(element)).forEach((attr) => {
       if (!attr.name.startsWith("lvt-el:") || !attr.name.includes(":on:")) {
         return;
       }
@@ -248,7 +249,7 @@ export function processReactiveAttributes(
  * Process all lvt-el:*:on:{trigger} attributes on an element for a given trigger.
  */
 export function processElementInteraction(element: Element, trigger: string): void {
-  for (const attr of element.attributes) {
+  for (const attr of attributesOf(element)) {
     const match = attr.name.match(/^lvt-el:(\w+):on:([a-z-]+)$/i);
     if (!match) continue;
     if (match[2].toLowerCase() !== trigger) continue;
