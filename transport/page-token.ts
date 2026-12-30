@@ -1,3 +1,5 @@
+import type { RedirectBody } from "../state/wire";
+
 const PARAM = "lvt-page";
 /** In each POST, so that core finds the page of an action. */
 const HEADER = "X-Lvt-Page";
@@ -95,7 +97,7 @@ export function worked({ headers }: Response): boolean {
 /** The page to which core sends the browser, if the body of an answer says it. */
 export function locationIn(text: string, address: string): { address: string; worked: boolean } | undefined {
   if (!text.startsWith('{"location":')) return undefined;
-  const { location, done } = JSON.parse(text) as { location: string; done?: boolean };
+  const { location, done } = JSON.parse(text) as RedirectBody;
   return { address: new URL(location, address).href, worked: done === true };
 }
 
