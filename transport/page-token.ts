@@ -35,6 +35,9 @@ const END_MARK = "~end";
 /** The name of a page, and the stamp behind it: a hash of the session, and when the page began. */
 const NAME = /^([^.~]*)(?:~([\w-]{11})([\w-]{8})(?=[.~]|$))?/;
 
+/** The part of an answer that is there before its text. */
+export type AnswerHead = Pick<Response, "status" | "headers" | "url" | "redirected">;
+
 /**
  * Says to core which page of which browser sends a request. The name comes with the HTML,
  * and the first message brings `<name>.<id>`. The client gives back what it got last. An
@@ -134,11 +137,11 @@ export class PageToken {
 }
 
 /** Core did the action of this request, and its update goes over the WebSocket. */
-export function goesOverSocket({ status, headers }: Response): { worked: boolean } | undefined {
+export function goesOverSocket({ status, headers }: AnswerHead): { worked: boolean } | undefined {
   return status === 204 ? { worked: headers.get(DONE_HEADER) === "1" } : undefined;
 }
 
-export function worked({ headers }: Response): boolean {
+export function worked({ headers }: AnswerHead): boolean {
   return headers.get(DONE_HEADER) === "1";
 }
 
@@ -150,7 +153,7 @@ export function locationIn(text: string, address: string): { address: string; wo
 }
 
 /** The action redirected to this query of its own page, and its update shows this page. */
-export function newAddress({ headers }: Response): string | null {
+export function newAddress({ headers }: AnswerHead): string | null {
   return headers.get(ADDRESS_HEADER);
 }
 
@@ -159,7 +162,7 @@ export function newAddress({ headers }: Response): string | null {
  * a header, so that no fetch uses up its flash. Middleware can also redirect to a page that
  * is no message.
  */
-export function otherPage({ status, headers, redirected, url }: Response): string | undefined {
+export function otherPage({ status, headers, redirected, url }: AnswerHead): string | undefined {
   const location = headers?.get(LOCATION_HEADER); // also after a status 307, whose next step core did
   if (location) return new URL(location, url).href;
   if (status === 204) return undefined;
@@ -167,7 +170,7 @@ export function otherPage({ status, headers, redirected, url }: Response): strin
 }
 
 /** The place of the update in this answer, or 0 if the answer belongs to no socket. */
-export function placeOf({ headers }: Response): number {
+export function placeOf({ headers }: AnswerHead): number {
   return Number(headers?.get(PLACE_HEADER) ?? 0); // some tests give no headers
 }
 
@@ -191,4 +194,12 @@ export function withToken(address: string, token: string): string {
 /** An address as the app knows it. */
 export function withoutToken(address: string): string {
   return address.replace(new RegExp(`([?&])${PARAM}=[^&#]*(&?)`), (_, before, after) => (after ? before : ""));
+}
+
+/**
+ * For a WebSocket, if one already brought this page. Core then closes with SESSION_ENDED if the
+ * page is gone, so that the browser loads it and shows the reason. Without an id, the address stays.
+ */
+export function withBackMark(address: string): string {
+  return address.replace(new RegExp(`([?&]${PARAM}=[^&#.]+\\.[^&#~]+)(?![^&#])`), "$1~back");
 }
