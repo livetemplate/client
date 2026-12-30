@@ -1,5 +1,6 @@
 import type { ResponseMetadata } from "../types";
 import { holdAttr, releaseAttr } from "../dom/client-owned-state";
+import type { ActionEvent } from "../dom/reactive-attributes";
 import { closest, formElements, resetControl, resetForm } from "../dom/form-methods";
 import { dispatch } from "../utils/read-node";
 
@@ -181,13 +182,13 @@ export class FormLifecycleManager {
   handleResponse(meta: ResponseMetadata, submission = this.waiting): void {
     const s = this.submissions.get(submission);
     if (!s) return;
-    s.form?.dispatchEvent(new CustomEvent("lvt:done", { detail: meta }));
+    s.form?.dispatchEvent(this.event("lvt:done", meta, s));
 
     // Unlock whatever happens: a throw here must not leave the form locked,
     // because a held lock outlives every later render.
     try {
       if (s.form && meta.success) this.handleSuccess(s.form, s, meta);
-      else s.form?.dispatchEvent(new CustomEvent("lvt:error", { detail: meta }));
+      else s.form?.dispatchEvent(this.event("lvt:error", meta, s));
     } finally {
       this.release(submission);
     }
@@ -198,8 +199,14 @@ export class FormLifecycleManager {
     document.removeEventListener("lvt:disconnected", this.onDisconnected, true);
   }
 
-  private handleSuccess(form: HTMLFormElement, { controls, first }: Submission, meta: ResponseMetadata): void {
-    form.dispatchEvent(new CustomEvent("lvt:success", { detail: meta }));
+  private event(name: string, detail: ResponseMetadata, { first }: Submission): ActionEvent {
+    const resetForm = (form: HTMLFormElement) => this.resetFields(form, first);
+    return Object.assign(new CustomEvent(name, { detail }), { resetForm });
+  }
+
+  private handleSuccess(form: HTMLFormElement, submission: Submission, meta: ResponseMetadata): void {
+    const { controls, first } = submission;
+    form.dispatchEvent(this.event("lvt:success", meta, submission));
 
     // Close parent <dialog> using native API instead of ModalManager
     const dialogParent = closest(form, "dialog") as HTMLDialogElement | null;

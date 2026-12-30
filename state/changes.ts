@@ -117,12 +117,13 @@ export class Changes {
     this.parents = undefined;
   }
 
-  /** Looks at an element and those inside it, as if it is new. */
-  add(el: Element): void {
+  /** Looks at an element and those inside it, as if it is new. False if one around it has it already. */
+  add(el: Element): boolean {
     for (let n: Element | null = el; n && n !== this.element; n = parentElementOf(n)) {
-      if (this.roots.has(n)) return;
+      if (this.roots.has(n)) return false;
     }
     this.roots.add(el);
+    return true;
   }
 
   get any(): boolean {
@@ -173,25 +174,44 @@ export class Changes {
     if (!this.isPatch) this.moves?.note(records);
     // The text that the user types in such an element is no change of a script.
     const editor = this.isPatch || records.length === 0 ? null : this.editor();
-    for (const { type, target, addedNodes, removedNodes } of records) {
+    // A sort by a script makes thousands of records, most with one target and with rows of one parent.
+    // The page does not change during this call, so it looks at each of these once. It also reads
+    // the lists of nodes by their index, because a function for each node is slow.
+    let last: Node | undefined;
+    let isHere = this.isPatch;
+    /** The last parent of a new element that has no new one around it. */
+    let under: Element | null | undefined;
+    for (const record of records) {
+      const { type, target } = record;
       // A chart that draws itself again and again leaves many elements that nobody needs.
-      const isHere = this.isPatch || contains(this.element, target);
-      if (isHere && !this.isPatch) (editor && contains(editor, target) ? this.edited : this.changed).add(target);
+      if (!this.isPatch && target !== last) {
+        last = target;
+        isHere = contains(this.element, target);
+        if (isHere) (editor && contains(editor, target) ? this.edited : this.changed).add(target);
+      }
       if (type !== "childList") continue;
       if (isHere) this.parents?.set(target, (this.parents.get(target) ?? 0) + 1);
       if (this.isPatch) continue;
-      removedNodes.forEach((n) => {
+      const removed = record.removedNodes;
+      for (let i = 0; i < removed.length; i++) {
+        const n = removed[i];
         this.roots.delete(n as Element);
-        if (contains(this.element, n)) return; // it moved
+        if (contains(this.element, n)) continue; // it moved
         this.taken.add(n);
         this.changed.delete(n);
         this.parents?.delete(n);
-      });
-      addedNodes.forEach((n) => {
-        if (isElement(n)) this.add(n);
+      }
+      const added = record.addedNodes;
+      for (let i = 0; i < added.length; i++) {
+        const n = added[i];
+        if (isElement(n)) {
+          const parent = parentElementOf(n);
+          if (parent === under) this.roots.add(n);
+          else if (this.add(n)) under = parent;
+        }
         // Nobody saw what a script did with it outside the page.
         if (isHere && this.taken.delete(n)) this.back.add(n);
-      });
+      }
     }
     if (!this.isPatch) this.forgetGone();
   }

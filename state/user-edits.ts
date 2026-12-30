@@ -278,8 +278,11 @@ export function userLeaves(field: Field): Decision {
  * Any other value is from someone else, or the app made it of the text. The numbers are
  * the rows of the table in core, docs/plans/update-flow/details/m4b.md.
  */
-export function update(field: Field, u: Update): Decision {
-  if (field.waiting) return stay({ ...field, waiting: [...field.waiting, u] });
+export function update(field: Field, u: Update, say?: (rule: string) => void): Decision {
+  if (field.waiting) {
+    say?.("h3");
+    return stay({ ...field, waiting: [...field.waiting, u] });
+  }
 
   const isThere = !!u.focused || !!u.isNear;
   const f = passBase(takeValue(endSaves(field, u), u), u, isThere);
@@ -304,7 +307,9 @@ export function update(field: Field, u: Update): Decision {
   const waits = !!u.focused && (action ? action.automatic : !!u.noCaret);
   const writeUnlessItWaits = () => (waits ? keep(f, "leave") : write(f));
 
+  // The names of `say` are the rules of list h in core's inspect/stages.json.
   if (u.reset) {
+    say?.("h4");
     if (!action || !f.edit || f.edit.made || f.edit.after < action.n) {
       const written = write(f);
       return save ? written : { ...written, field: { ...written.field, edit: undefined } };
@@ -321,30 +326,47 @@ export function update(field: Field, u: Update): Decision {
 
   // 1
   if (u.from === "connect") {
+    say?.("h5");
     // The value waits already, and nothing is new.
     if (isDraft && !changed && f.kept === "save" && !f.open.length && !f.lost.length) return stay(f);
     const isKnown = accepted || (!f.part && (!!f.edit?.sentBack || (sameValue(f.shown, field.server) && !isBack)));
     const d = firstTree(f, isKnown ? !isDraft || !isIn : isRead(f) && !isIn, changed, !isOld(field.edit, f.server));
     return waits && d.write !== undefined ? keep({ ...f, lost: [] }, "leave") : d;
   }
-  if (f.part && u.focused) return changed ? keep(f, "leave") : stay(f);
+  if (f.part && u.focused) {
+    say?.("h3");
+    return changed ? keep(f, "leave") : stay(f);
+  }
   // 2
   if (isReply && f.clicked === action?.n) {
+    say?.("h6");
     if (isRefused || changed || !f.isUnknown) return write(f);
     return stay({ ...f, clicked: undefined });
   }
   // 3
-  if (!changed) return f.kept === "save" && !f.open.length && canGo && (isSaveReply || !accepted || (isDraft && !isLoss)) ? writeUnlessItWaits() : stay(f);
+  if (!changed) {
+    const shows = f.kept === "save" && !f.open.length && canGo && (isSaveReply || !accepted || (isDraft && !isLoss));
+    say?.(shows ? "h7" : "h8");
+    return shows ? writeUnlessItWaits() : stay(f);
+  }
   // 4. The app possibly kept the text only in its state. The text stays, but the next different value shows.
   // Not for the answer to a save that the app read: there, the app decided it.
-  if (isDraft && isBase && !(isSaveReply && u.read !== false)) return stay({ ...f, kept: undefined });
+  if (isDraft && isBase && !(isSaveReply && u.read !== false)) {
+    say?.("h11");
+    return stay({ ...f, kept: undefined });
+  }
   // 5 and 6. The answer to a refused automatic save decides nothing. Over HTTP it can bring an older text of the user.
   // The answer to a refused Save shows what the app made of it, but not an older text of the user.
   const decides = action?.automatic ? sentText && !isRefused : save ? !(isRefused && f.isOlder) : !(isBase || (hasBase && isThere));
   const isLater = !!action && !!f.edit && action.n > f.edit.after && decides;
-  if (isLater || !(isEdit || (isDraft && isIn && !f.edit!.made))) return writeUnlessItWaits();
+  if (isLater || !(isEdit || (isDraft && isIn && !f.edit!.made))) {
+    say?.(isLater ? "h10" : f.edit ? "h12" : "h9");
+    return writeUnlessItWaits();
+  }
   // 7 and 8
-  return f.open.length || !canGo ? keep(f, "save") : writeUnlessItWaits();
+  const waitsOnServer = f.open.length > 0 || !canGo;
+  say?.(waitsOnServer ? "h11" : "h12");
+  return waitsOnServer ? keep(f, "save") : writeUnlessItWaits();
 }
 
 /**

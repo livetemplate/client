@@ -58,7 +58,7 @@ import { DirectTexts, type TextWrite } from "./state/direct-text";
 import { noteRows } from "./state/note-rows";
 import { PageHooks } from "./state/page-hooks";
 import { NeedsAllRows, PageMemory, patch } from "./state/patch";
-import { fullHTML, render, rowIdsOf } from "./state/render";
+import { fullHTML, render, rowIdsOf, type Rendered } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
 import { fetchInitialState, WebSocketManager } from "./transport/websocket";
@@ -255,6 +255,7 @@ export class LiveTemplateClient {
     },
     writesTicks: (name) => this.ticks.has(name),
     served: () => this.shown && parsePage(this.shown.element, fullHTML(this.shown.tree)),
+    ruleOf: (el) => this.record?.ruleOf(el),
     unknownName: (name) => this.logger.warn(`ctx.ResetField: no field, <details>, dialog or popover has the name or the id "${name}"`),
   });
   /** The next first tree is of a new connection. */
@@ -2849,7 +2850,11 @@ export class LiveTemplateClient {
     const { shown } = this;
     const isAsShown = shown?.element === element && !domBehindState && this.isRight;
     if (!isAsShown) this.texts.forget();
-    const wrote = this.show(element, merged, hooks, watch, rules);
+    const rendered = render(merged.tree, shown?.element === element ? shown.tree : undefined, merged.lists);
+    const wanted = parsePage(element, rendered.html);
+    rules.y = rendered.rules;
+    this.stage = "patch";
+    const wrote = this.show(element, merged, rendered, wanted, hooks, watch, rules);
     if (wrote && isAsShown) this.texts.learn(element, shown.tree, merged.tree, update, wrote);
     else this.texts.forget();
     this.treeRenderer.keep(merged.tree);
@@ -2890,10 +2895,12 @@ export class LiveTemplateClient {
     return true;
   }
 
-  /** Render and Patch. Gives the texts that it wrote, if it wrote nothing else. */
+  /** Patch. Gives the texts that it wrote, if it wrote nothing else. */
   private show(
     element: Element,
     { tree, lists }: Merged,
+    rendered: Rendered,
+    wanted: ReturnType<typeof parsePage>,
     hooks: PageHooks,
     watch: Changes,
     rules: UpdateRules
@@ -2901,11 +2908,6 @@ export class LiveTemplateClient {
     const { changes, memory } = this;
     let wrote: readonly TextWrite[] | undefined;
     const shown = this.shown?.element === element ? this.shown.tree : undefined;
-    const rendered = render(tree, shown, lists);
-    const wanted = parsePage(element, rendered.html);
-    rules.y = rendered.rules;
-
-    this.stage = "patch";
     const parents = changes?.takeParents();
     memory.touch(parents?.keys());
     memory.scriptChanged(changes?.takeChanged() ?? []);

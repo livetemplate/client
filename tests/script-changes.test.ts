@@ -792,3 +792,33 @@ describe("the notes about the changes of scripts", () => {
     changes.stop();
   });
 });
+
+describe("the new elements after many changes by a script", () => {
+  it("are all found, after any moves in one task", () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const next = random(seed);
+      const pick = <T>(of: T[]) => of[next(of.length)];
+      const root = document.body.appendChild(document.createElement("div"));
+      root.innerHTML = "<p><s></s><s></s></p><p><s></s></p><p></p>";
+      const changes = new Changes(root).watch();
+      const added = new Set<Element>();
+      for (let step = 0; step < 12; step++) {
+        const all = Array.from(root.querySelectorAll("*"));
+        const parent = pick([root, ...all]);
+        const movable = all.filter((el) => !el.contains(parent));
+        const what = next(movable.length ? 4 : 2);
+        const el = what < 2 ? document.createElement("s") : pick(movable);
+        if (what === 3) el.remove();
+        else {
+          parent.append(el);
+          added.add(el);
+        }
+      }
+      const found = new Set(changes.find("p, s"));
+      const missed = Array.from(added).filter((el) => root.contains(el) && !found.has(el));
+      expect({ seed, missed: missed.length }).toEqual({ seed, missed: 0 });
+      changes.stop();
+      root.remove();
+    }
+  });
+});

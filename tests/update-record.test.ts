@@ -114,12 +114,13 @@ const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
 (fixtures ? it : it.skip)("the ids of the rules are the ones in core's inspect/stages.json", () => {
   const stages = JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"));
   const lists = stages.find((s: any) => s.ID === "patch").Lists;
-  const ids = lists.filter((l: any) => "yz".includes(l.ID)).flatMap((l: any) => l.Rules.map((r: any) => r.ID));
+  const all = stages.find((s: any) => s.ID === "render").Lists.concat(lists);
+  const ids = all.filter((l: any) => "wyzh".includes(l.ID)).flatMap((l: any) => l.Rules.map((r: any) => r.ID));
   // Each file that decides names its rules as "y1" or "z1".
-  const source = ["livetemplate-client.ts", "state/render.ts"]
+  const source = ["livetemplate-client.ts", "state/render.ts", "state/update-record.ts", "state/user-edits.ts"]
     .map((f) => readFileSync(join(__dirname, "..", f), "utf8"))
     .join();
-  expect([...new Set(source.match(/(?<=")[yz]\d+(?=")/g))].sort()).toEqual(ids.sort());
+  expect([...new Set(source.match(/(?<=")[wyzh]\d+(?=")/g))].sort()).toEqual(ids.sort());
 });
 
 (fixtures ? it : it.skip)("the code of each rule of the client is there", () => {
@@ -151,6 +152,29 @@ describe("with a number, the client sends back what it did", () => {
   it("sends nothing without a number", () => {
     receive({ tree: { s: ["<p>", "</p>"], 0: "a" } });
     expect(sent).toEqual([]);
+  });
+
+  it("the HTML from Render with all rows, and what each slot became", () => {
+    const page = (note: any, list: any) => ({ s: ["<p>", "</p><ul>", "</ul>"], 0: note, 1: list });
+    const said = (list: any[]) => list.map((d: any) => `${d.rule}@${d.at}`);
+    receive({ tree: page("a", listOf("1", "2", "3")), number: after + 1 });
+    const { html, rules } = receive({ tree: { 0: null, 1: [["u", "2", { 1: "new" }]] }, number: after + 2 });
+    expect(html).toBe('<p></p><ul><li data-key="1">text 1</li><li data-key="2">new</li><li data-key="3">text 3</li></ul>');
+    expect(said(rules.w)).toEqual(["w3@0", "w2@1"]);
+    expect(said(rules.h)).toEqual(["h2@0", "h2@1", 'h2@1["2"]']);
+    expect(said(receive({ tree: { 0: "", 1: "" }, number: after + 3 }).rules.w)).toEqual(["w1@0", "w1@1"]);
+    expect(said(receive({ tree: { 0: { s: ["<b>", "</b>"], 0: "x" } }, number: after + 4 }).rules.w)).toEqual(["w5@0", "w6@0.0", "w1@1"]);
+  });
+
+  it("the rules of Patch for the fields, the protected elements and the other elements", () => {
+    const page = (value: string) => ({ s: ['<div lvt-ignore>', '</div><p>', '</p><input name="a[0]" value="', '">'], 0: value, 1: value, 2: value });
+    receive({ tree: page("one"), number: after + 1 });
+    const input = wrapper.querySelector("input")!;
+    input.value = "mine";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const { rules } = receive({ tree: { 0: "two", 1: "two", 2: "two" }, number: after + 2 });
+    expect(rules.h.map((d: any) => `${d.rule} ${d.at}`)).toEqual(["h1 div", "h2 0", "h2 1", "h2 2", "h11 input.a_0_"]);
+    expect(input.value).toBe("mine");
   });
 
   it("the page, the changes and the rules", () => {

@@ -69,6 +69,8 @@ export interface FieldHost {
   writesTicks(name: string): boolean;
   /** The page as the server sent it the last time, without what the user and scripts did. */
   served(): Element | undefined;
+  /** While core records updates: keeps which rule of list h decides for this field. */
+  ruleOf?(el: Element): ((rule: string) => void) | undefined;
 }
 
 interface Save {
@@ -389,7 +391,7 @@ export class UserState implements FieldRule {
       const update: rule.Update = { from, ended, held, value, read: isRead, reset: again.has(k), focused, isNear: k.el === this.last && this.isNear, noCaret: focused && NO_CARET.has(k.el.type) };
       const isOther = rule.isOther(k.field, update);
       for (const el of k.group ?? [k.el]) this.others.set(el, isOther);
-      this.carryOut(k, rule.update(k.field, update));
+      this.carryOut(k, rule.update(k.field, update, this.host.ruleOf?.(k.el)));
     }
   }
 

@@ -255,6 +255,57 @@ describe("rows that a script moved go back if the server refuses the action", ()
     expect(time(9000)).toBeLessThan(40 * Math.max(time(900), 1));
   });
 
+  it.each<[string, () => Promise<void> | void]>([
+    ["over a list that the press is not in", () => {
+      list("b").append(row("2"));
+      list("a").append(row("2"));
+      list("b").append(row("2"));
+    }],
+    ["in a later task than it took it out", async () => {
+      const two = row("2");
+      two.remove();
+      await tick();
+      list("b").append(two);
+    }],
+    ["after it moved the list of the row", () => {
+      wrapper.querySelector("form")!.before(list("a"));
+      list("b").append(row("2"));
+    }],
+  ])("goes back if the script moved the row %s", async (_, script) => {
+    press(row("2"));
+    await script();
+    await tick();
+    on(row("2"), "pointerup");
+    move();
+    answer(refused("move"));
+    expect(both()).toBe("1,2,3|");
+  });
+
+  it("reads no list of nodes for a sort beside the press", () => {
+    // Chrome makes such a list when a script reads it. A sort of 9,000 rows then took 100 ms more.
+    let reads = 0;
+    const at = wrapper.appendChild(document.createElement("button"));
+    const table = wrapper.appendChild(document.createElement("div"));
+    const record = {
+      type: "childList",
+      target: table,
+      get addedNodes() {
+        reads++;
+        return [];
+      },
+      get removedNodes() {
+        reads++;
+        return [];
+      },
+    } as unknown as MutationRecord;
+    const moves = new ScriptMoves(() => {}, () => {});
+    moves.listen();
+    press(at);
+    moves.note([record, record]);
+    moves.reset();
+    expect(reads).toBe(0);
+  });
+
   it("leaves the order of the server if the server changed the rows before the refusal", async () => {
     await drag("3", "a", "1");
     move();
