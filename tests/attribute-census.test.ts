@@ -217,6 +217,7 @@ describe("attribute census", () => {
       "lvt-wait": "query parameter name",
       "lvt-page": "query parameter name (the attribute is data-lvt-page)",
       "lvt-toast-stack": "handler name (the attribute is data-lvt-toast-stack)",
+      "lvt-note": "tag name (dom/lost-note.ts)",
       "lvt-fade-in": "@keyframes name",
       "lvt-slide-in": "@keyframes name",
       "lvt-scale-in": "@keyframes name",
