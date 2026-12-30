@@ -1,7 +1,7 @@
 import type { RedirectBody } from "../state/wire";
 
 const PARAM = "lvt-page";
-/** In each POST, so that core finds the page of an action. */
+/** In each POST, so that core finds the page of an action. In an answer, see `renew`. */
 const HEADER = "X-Lvt-Page";
 /** The number of the action. It says that the client has a WebSocket for the answer. */
 const NUMBER_HEADER = "X-Lvt-N";
@@ -13,6 +13,9 @@ const DONE_HEADER = "X-Lvt-Done";
 const LOCATION_HEADER = "X-Lvt-Location";
 /** The action redirects to this query of its own page. */
 const ADDRESS_HEADER = "X-Lvt-Address";
+
+/** Core did nothing for this request, because the session of the page is over. */
+const ENDED_HEADER = "X-Lvt-Ended";
 
 /** In an answer with the update: its place among the messages of the socket. */
 const PLACE_HEADER = "X-Lvt-Place";
@@ -26,17 +29,28 @@ export const FULL_PAGE_PARAM = "lvt-wait=1";
 /** Core writes this after the name of a page that does not have its slow data yet. */
 export const WAITING_MARK = "~wait";
 
+/** A load of this page can end the session, for example of a sign-out page. */
+const END_MARK = "~end";
+
+/** The name of a page, and the stamp behind it: a hash of the session, and when the page began. */
+const NAME = /^([^.~]*)(?:~([\w-]{11})([\w-]{8})(?=[.~]|$))?/;
+
 /**
  * Says to core which page of which browser sends a request. The name comes with the HTML,
  * and the first message brings `<name>.<id>`. The client gives back what it got last. An
  * older core gives no name, and then the client sends nothing.
+ *
+ * The name also has the time when the page began. If the session ended later, core refuses the
+ * page, because it can have text of a user who signed out.
  */
 export class PageToken {
   private text = "";
 
+  constructor(private readonly onEnded: () => void = () => {}) {}
+
   /** The client connects to a page that is in the document. It keeps the id of the same page. */
   connectTo(name: string | null): void {
-    const nameOf = (text: string) => text.split(/[.~]/)[0]; // core can write a mark after ~
+    const nameOf = (text: string) => NAME.exec(text)?.[1];
     if (nameOf(this.text) !== nameOf(name ?? "")) this.newPage(name);
   }
 
@@ -45,16 +59,50 @@ export class PageToken {
     this.text = name ?? "";
   }
 
-  /** Core gave the page an id. */
-  opened(token: string): void {
+  /** Core gave the page an id. It returns true if this page itself ended its session. */
+  opened(token: string): boolean {
+    const [before, now] = [this.text, token].map((text) => NAME.exec(text));
     this.text = token;
+    return !!before?.[2] && before[2] === now?.[2] && before[3] !== now[3];
+  }
+
+  /**
+   * After the end of its session, only a page with an id loads again. It was connected, so its
+   * new load is young. The others, and a page that ends the session itself, could load without end.
+   */
+  get canLoadAgain(): boolean {
+    return this.text.includes(".") && !this.text.includes(END_MARK);
+  }
+
+  /** The name of a page that has nothing yet. */
+  get emptied(): string | null {
+    const name = NAME.exec(this.text)?.[1];
+    return name ? name + (this.text.includes(END_MARK) ? END_MARK : "") + WAITING_MARK : null;
+  }
+
+  /** Did core refuse this request, because the session of the page is over? */
+  isRefused({ headers }: Response): boolean {
+    const isEnded = headers?.get(ENDED_HEADER) === "1";
+    if (isEnded) this.onEnded();
+    return isEnded;
+  }
+
+  /**
+   * After core looked if the session ended, its answer has the name with a later time. So core
+   * looks one time for each page, and not at each click. sent is the name in the request.
+   */
+  renew(sent: string, { headers }: Response): void {
+    const token = headers?.get(HEADER);
+    if (token && sent === this.text) this.text = token;
+  }
+
+  get sent(): string {
+    return this.text;
   }
 
   /** The other parameters stay as they are. URLSearchParams would write some in a new form. */
   addTo(address: string): string {
-    if (!this.text) return address;
-    const [url, ...hash] = withoutToken(address).split("#"); // a copied link can have one
-    return [`${url}${url.includes("?") ? "&" : "?"}${PARAM}=${this.text}`, ...hash].join("#");
+    return withToken(address, this.text);
   }
 
   /**
@@ -121,6 +169,23 @@ export function otherPage({ status, headers, redirected, url }: Response): strin
 /** The place of the update in this answer, or 0 if the answer belongs to no socket. */
 export function placeOf({ headers }: Response): number {
   return Number(headers?.get(PLACE_HEADER) ?? 0); // some tests give no headers
+}
+
+/** The name of the page with its stamp, or "" for a core without stamps. */
+export function stampedName(name: string | null | undefined): string {
+  const match = NAME.exec(name ?? "");
+  return match?.[2] ? match[0] : "";
+}
+
+/** For the answer to a HEAD request: is the session of the page in its address over? */
+export function saysEnded({ headers }: Response): boolean {
+  return headers.get(ENDED_HEADER) === "1";
+}
+
+export function withToken(address: string, token: string): string {
+  if (!token) return address;
+  const [url, ...hash] = withoutToken(address).split("#"); // a copied link can have one
+  return [`${url}${url.includes("?") ? "&" : "?"}${PARAM}=${token}`, ...hash].join("#");
 }
 
 /** An address as the app knows it. */

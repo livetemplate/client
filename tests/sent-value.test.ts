@@ -20,7 +20,7 @@ describe.each(["a message as JSON", "a multipart message"])("in %s", (kind) => {
   beforeEach(async () => {
     installMockWebSocket();
     installFetchStub();
-    localStorage.clear();
+    sessionStorage.clear();
     history.replaceState(null, "", "/test");
     wrapper = document.createElement("div");
     wrapper.setAttribute("data-lvt-id", "sent-value");

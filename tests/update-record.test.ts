@@ -227,7 +227,7 @@ describe("with a number, the client sends back what it did", () => {
 
   it("never sends the text of a redacted element", () => {
     const secret = "my secret";
-    localStorage.setItem("lvt-redact:w:token", secret);
+    sessionStorage.setItem("lvt-redact:w:token", secret);
     const first = { s: [`<p>`, `</p><span data-lvt-redact="token" class="`, `">`, `</span>`], 0: "1", 1: "a", 2: "" };
     receive({ tree: first, number: after + 1 });
     expect(wrapper.querySelector("span")!.textContent).toBe(secret);
@@ -237,7 +237,7 @@ describe("with a number, the client sends back what it did", () => {
     expect(wrapper.querySelector("span")).toBeNull();
     expect(sent).toHaveLength(4);
     expect(JSON.stringify(sent)).not.toContain(secret);
-    localStorage.clear();
+    sessionStorage.clear();
   });
 
   it.each([
@@ -247,7 +247,7 @@ describe("with a number, the client sends back what it did", () => {
     ["goes with its parent, after another change", { 0: { s: ["<i>", "</i>"], 0: "x" } }],
   ])("never sends the text of an element that %s", (_name, change) => {
     const secret = "my secret";
-    localStorage.setItem("lvt-redact:w:token", secret);
+    sessionStorage.setItem("lvt-redact:w:token", secret);
     const box = { s: [`<span data-lvt-redact="token">`, "</span>"], 0: "hidden" };
     receive({ tree: { s: ["<div>", "</div>"], 0: box }, number: after + 1 });
     expect(wrapper.textContent).toBe(secret);
@@ -255,7 +255,7 @@ describe("with a number, the client sends back what it did", () => {
     expect(wrapper.textContent).not.toContain(secret);
     expect(sent).toHaveLength(2);
     expect(JSON.stringify(sent)).not.toContain(secret);
-    localStorage.clear();
+    sessionStorage.clear();
   });
 
   it("sends no page that is larger than core takes", () => {
