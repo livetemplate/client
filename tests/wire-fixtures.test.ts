@@ -12,7 +12,7 @@ import "./helpers/frozen-merge";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
-import { WIRE } from "../state/decode";
+import { WIRE } from "../state/wire";
 import type { UpdateRules } from "../types";
 
 interface Step {

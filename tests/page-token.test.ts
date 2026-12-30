@@ -4,7 +4,7 @@
  */
 import { LiveTemplateClient } from "../livetemplate-client";
 import { fetchInitialState } from "../transport/websocket";
-import { PageToken, withoutToken } from "../transport/page-token";
+import { PageToken, withBackMark, withoutToken } from "../transport/page-token";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
 
 const NAME = "abcdefgh0123456789_-ABCDEFGHIJ";
@@ -37,6 +37,15 @@ describe("PageToken", () => {
       expect(withoutToken(address)).toBe(address);
     }
     expect(withoutToken(`/a?lvt-page=${ID}&q=1`)).toBe("/a?q=1");
+  });
+
+  it("gets the mark of a page that comes back only behind an id", () => {
+    expect(withBackMark(`/a?lvt-page=${ID}`)).toBe(`/a?lvt-page=${ID}~back`);
+    expect(withBackMark(`/a?q=1.2&lvt-page=${ID}&x=1#a.b`)).toBe(`/a?q=1.2&lvt-page=${ID}~back&x=1#a.b`);
+    for (const address of ["/a?q=1.2", `/a?lvt-page=${NAME}`, `/a?lvt-page=${NAME}~full&q=1.2`, `/a?lvt-page=${ID}~back`]) {
+      expect(withBackMark(address)).toBe(address);
+    }
+    expect(withoutToken(withBackMark(`/a?lvt-page=${ID}`))).toBe("/a");
   });
 
   it("goes in the headers only to the origin of the page", () => {
