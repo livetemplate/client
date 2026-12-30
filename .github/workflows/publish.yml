@@ -39,8 +39,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check out core, whose saved files the tests read
+        uses: ./.github/actions/partner
+        with:
+          repository: livetemplate
+          path: .livetemplate
+
       - name: Run tests
         run: npm test
+        env:
+          LIVETEMPLATE_FIXTURES_DIR: ${{ github.workspace }}/.livetemplate/testdata/wire
 
       - name: Build
         run: npm run build

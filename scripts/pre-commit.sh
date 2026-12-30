@@ -8,10 +8,13 @@ set -e
 echo "🔄 Running pre-commit validation..."
 
 # Step 1: Run linter (if available)
-if npm run lint --if-present 2>/dev/null; then
+if [ "$(npm pkg get scripts.lint)" = "{}" ]; then
+    echo "⚠️  No lint script in package.json, so nothing is linted"
+elif npm run lint; then
     echo "✅ Linting passed"
 else
-    echo "⚠️  Linter not configured (skipping)"
+    echo "❌ Linting failed - commit blocked"
+    exit 1
 fi
 
 # Step 2: Run tests

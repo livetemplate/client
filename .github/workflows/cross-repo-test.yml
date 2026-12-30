@@ -1,5 +1,9 @@
 name: Cross-Repository Tests
 
+# Each job tests the client of this checkout, and takes the branch with the same
+# name from the other repositories. In CI, a missing client or partner is an
+# error, and never a skip or a download of the released client.
+
 on:
   push:
     branches: [main]
@@ -7,135 +11,95 @@ on:
     branches: [main]
 
 jobs:
-  build-client:
+  test-core:
+    name: Test Core with this Client
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: client
 
-      - name: Use Node.js 22.x
-        uses: actions/setup-node@v4
+      - uses: ./client/.github/actions/partner
+        with:
+          repository: livetemplate
+          path: livetemplate
+
+      - uses: actions/setup-node@v4
         with:
           node-version: 22.x
-          cache: "npm"
+          cache: npm
+          cache-dependency-path: client/package-lock.json
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build client
-        run: npm run build
-
-      - name: Upload built client
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-go@v5
         with:
-          name: client-dist
-          path: dist/
-          retention-days: 1
+          go-version: "1.26"
+          cache-dependency-path: |
+            livetemplate/go.sum
+            livetemplate/e2e/inspect/go.sum
+
+      - name: Build this client, and test it and core together, also in Chrome
+        run: livetemplate/scripts/check-pair.sh client
 
   test-lvt:
-    needs: build-client
+    name: Test ${{ matrix.repository }} with this Client
     runs-on: ubuntu-latest
-    services:
-      docker:
-        image: docker:dind
-        options: --privileged
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: lvt
+            folders: lvt
+            tests: -tags=browser ./e2e/...
+          - repository: docs
+            folders: docs lvt
+            tests: ./examples/...
     steps:
-      - name: Download built client
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: client-dist
-          path: client-dist
+          path: client
 
-      - name: Checkout lvt repo
-        uses: actions/checkout@v4
+      - uses: ./client/.github/actions/partner
         with:
-          repository: livetemplate/lvt
+          repository: livetemplate
+          path: livetemplate
+
+      - uses: ./client/.github/actions/partner
+        with:
+          repository: lvt
           path: lvt
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: ./client/.github/actions/partner
+        if: matrix.repository == 'docs'
+        with:
+          repository: docs
+          path: docs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-          cache-dependency-path: lvt/go.sum
+          cache-dependency-path: ${{ matrix.repository }}/go.sum
 
-      - name: Copy built client to lvt testing
+      - name: Build this client
+        working-directory: client
         run: |
-          cp client-dist/livetemplate-client.browser.js lvt/testing/livetemplate-client.browser.js
-          echo "Client copied to lvt/testing/"
-          ls -la lvt/testing/livetemplate-client.browser.js
+          npm ci
+          npm run build
 
-      - name: Pull Chrome Docker image
-        run: docker pull chromedp/headless-shell:latest
+      - name: Make all pages of the tests load this client
+        run: livetemplate/scripts/use-client.sh client ${{ matrix.folders }}
 
-      - name: Run lvt e2e tests
-        working-directory: lvt
-        run: |
-          go test ./e2e/... -v -count=1 -timeout=10m
+      - name: Look in Chrome which client a page loads
+        working-directory: ${{ matrix.repository }}
+        run: go test -v -count=1 ./loadedclient
 
-  test-examples:
-    needs: build-client
-    runs-on: ubuntu-latest
-    # Non-blocking: examples repo may have version mismatches with livetemplate
-    # The primary cross-repo test is test-lvt which embeds the client directly
-    continue-on-error: true
-    services:
-      docker:
-        image: docker:dind
-        options: --privileged
-    steps:
-      - name: Download built client
-        uses: actions/download-artifact@v4
-        with:
-          name: client-dist
-          path: client-dist
-
-      - name: Checkout examples repo
-        uses: actions/checkout@v4
-        with:
-          repository: livetemplate/examples
-          path: examples
-
-      - name: Checkout lvt repo (for testing package)
-        uses: actions/checkout@v4
-        with:
-          repository: livetemplate/lvt
-          path: lvt
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-
-      - name: Copy built client to lvt testing
-        run: |
-          cp client-dist/livetemplate-client.browser.js lvt/testing/livetemplate-client.browser.js
-          echo "Client copied to lvt/testing/"
-          ls -la lvt/testing/livetemplate-client.browser.js
-
-      - name: Pull Chrome Docker image
-        run: docker pull chromedp/headless-shell:latest
-
-      - name: Run examples tests
-        working-directory: examples
-        env:
-          LVT_DEV_MODE: "true"
-        run: |
-          # Use local lvt with updated client for all examples
-          LVT_PATH=$(realpath ../lvt)
-
-          # Test each working example
-          # Note: graceful-shutdown and testing/01_basic were removed from examples repo
-          for example in counter chat todos; do
-            echo "Testing: $example"
-            cd "$example"
-
-            # Add replace directive to use local lvt
-            go mod edit -replace github.com/livetemplate/lvt="$LVT_PATH"
-            go mod tidy
-
-            # Run tests
-            go test -v -count=1 -timeout=5m ./... || exit 1
-
-            cd - > /dev/null
-          done
-
-          echo "All examples tests passed!"
+      - name: Run the browser tests
+        working-directory: ${{ matrix.repository }}
+        run: go test -v -count=1 -timeout=40m ${{ matrix.tests }}

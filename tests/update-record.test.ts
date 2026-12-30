@@ -8,6 +8,7 @@ import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { executeAction } from "../dom/reactive-attributes";
 import type { UpdateRules } from "../types";
+import { itWithCore, readCore } from "./helpers/core";
 
 const LI = ['<li data-key="', '">', "</li>"];
 const rowsOf = (...keys: string[]) => keys.map((k) => ({ 0: k, 1: `text ${k}` }));
@@ -108,11 +109,9 @@ describe("updateDOM returns the rules that decided", () => {
   });
 });
 
-// Core refuses a rule that its list does not have. The tests of the pair set
-// LIVETEMPLATE_FIXTURES_DIR, see wire-fixtures.test.ts.
-const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
-(fixtures ? it : it.skip)("the ids of the rules are the ones in core's inspect/stages.json", () => {
-  const stages = JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"));
+// Core refuses a rule that its list does not have.
+itWithCore("the ids of the rules are the ones in core's inspect/stages.json", () => {
+  const stages = JSON.parse(readCore("inspect/stages.json"));
   const lists = stages.find((s: any) => s.ID === "patch").Lists;
   const all = stages.find((s: any) => s.ID === "render").Lists.concat(lists);
   const ids = all.filter((l: any) => "wyzh".includes(l.ID)).flatMap((l: any) => l.Rules.map((r: any) => r.ID));
@@ -123,10 +122,10 @@ const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
   expect([...new Set(source.match(/(?<=")[wyzh]\d+(?=")/g))].sort()).toEqual(ids.sort());
 });
 
-(fixtures ? it : it.skip)("the code of each rule of the client is there", () => {
+itWithCore("the code of each rule of the client is there", () => {
   const code: { File: string; Func: string }[] = [];
   const read = (file: string) => readFileSync(join(__dirname, "..", file), "utf8");
-  JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"), (_key, value) => {
+  JSON.parse(readCore("inspect/stages.json"), (_key, value) => {
     if (value?.File?.endsWith(".ts")) code.push(value);
     return value;
   });
