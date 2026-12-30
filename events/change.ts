@@ -1,4 +1,5 @@
-import { formElements, queryAll } from "../dom/form-methods";
+import { closest, formElements, queryAll } from "../dom/form-methods";
+import { contains } from "../utils/read-node";
 import { redactedKeys } from "../dom/redact";
 import { DEFAULT_CHANGE_DEBOUNCE_MS } from "../constants";
 import { attr, formOf, has, isChoice, isCustom, isField, isOfBrowser, msOf } from "./forms";
@@ -46,7 +47,13 @@ export class ChangeFields {
   /** Asked at the start of the typing and when the save goes: a script or an update can change the field or its form while the save waits. */
   canSend(field: Element): boolean {
     const form = formOf(field);
-    return !this.isPrivate(field) && !(form && isOfBrowser(form));
+    return !this.isPrivate(field) && !this.isOfScript(field) && !(form && isOfBrowser(form));
+  }
+
+  /** The app gave this part to its script. The app itself can be in such a part of a page. */
+  private isOfScript(field: Element): boolean {
+    const part = closest(field, "[lvt-ignore]");
+    return !!part && part !== this.root && contains(this.root, part);
   }
 
   /** The value stays in the browser. */

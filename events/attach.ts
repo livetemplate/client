@@ -2,12 +2,11 @@ import { isGivingFocus } from "../dom/focus";
 import { elementPath, isCancelled, isCancelledByPage, listenLast } from "../dom/cancelled";
 import { matches, parentElementOf } from "../dom/form-methods";
 import { FormLifecycleManager } from "../state/form-lifecycle-manager";
-import { lvtSelector } from "../utils/lvt-selector";
 import type { Act, Page } from "./act";
 import { ChangeFields } from "./change";
 import { addAttributes, collect, fieldsIn, nameOf, ownValues, valueOf } from "./collect";
 import { prepareDrag, staysInside } from "./drag";
-import { eventNames, fieldOf, find, hasKeyup, isKey, type Named } from "./find";
+import { eventNames, eventSelector, fieldOf, find, hasKeyup, isKey, type Named } from "./find";
 import { attr, has, isChoice, isForBrowser, isPrivate, isSubmit, methodOf, msOf, sentForm, startsAt, submitName, warnPrivate } from "./forms";
 import { Gesture, Gestures, isOfKeyboard, pressedButton } from "./gesture";
 import { isCombo, isTyping, keyFits } from "./keys";
@@ -157,9 +156,9 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   function onWindowEvent(e: Event): void {
     const gesture = isKey(e) ? gestures.of(e) : new Gesture();
     if (isKey(e) && taken.has(e) && !(e.type === "keyup" && gesture.isOfWindow)) return;
-    if (isPress(e) && e.defaultPrevented && !taken.has(e)) return;
+    if (isPress(e) && isCancelledByPage(e)) return;
     const name = `lvt-on:window:${e.type}`;
-    for (const element of Array.from(root.querySelectorAll(lvtSelector(name)))) {
+    for (const element of Array.from(root.querySelectorAll(eventSelector(WINDOW + e.type)))) {
       // A page can have hundreds of shortcuts, and most of them are for another key.
       if (isKey(e) && !keyFits(e, attr(element, "lvt-key"))) continue;
       const action = attr(element, name);
@@ -241,12 +240,9 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
       held.data = held.read();
       held.isLate = true;
       gesture.submit = { ...candidate!, data: held.data, run };
-      taken.add(e);
       return void drop();
     }
-    if (!run()) return;
-    if (form) taken.add(e);
-    drop();
+    if (run()) drop();
   }
 
   function hold(e: Event, named: Named): Held {
@@ -377,8 +373,10 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   gestures.watch(signal);
   for (const type of ["input", "change"]) {
     window.addEventListener(type, (e) => {
-      typed.add(e);
-      if (type === "input") marks.typed(e.target as Element);
+      const field = elementPath(e)[0];
+      if (!field) return; // a script can send an event to the document
+      typed.add(type, field);
+      if (type === "input") marks.typed(field);
     }, { signal, capture: true });
   }
   for (const type of ["pointerdown", "focusin"]) window.addEventListener(type, () => marks.leave(), { signal, capture: true });

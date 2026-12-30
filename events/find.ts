@@ -1,5 +1,6 @@
 import { buttonAction } from "../dom/cancelled";
 import { formElements, matches, parentElementOf } from "../dom/form-methods";
+import { elementsFrom, namesOf } from "../utils/read-node";
 import { actionNamesMatch } from "../utils/action-name";
 import { attr, isBox, isField, sentForm, submitName } from "./forms";
 import { isClickOfEnter, type Gesture } from "./gesture";
@@ -46,7 +47,7 @@ function findForClick(e: Event, path: readonly Element[], gesture: Gesture, aske
   for (const [i, element] of path.entries()) {
     const form = sentForm(element);
     // Enter in a field clicks the first submit button. It is no click of the user.
-    if (form && isClickOfEnter(element, gesture)) return { rule: "e1" };
+    if (form && isClickOfEnter(element, gesture) && !isOnlyAction(element, form, gesture)) return { rule: "e1" };
     const own = asked.includes(element) ? null : attr(element, "lvt-on:click");
     if (own) {
       const waits = waitsForMore(element, path.slice(0, i));
@@ -60,6 +61,12 @@ function findForClick(e: Event, path: readonly Element[], gesture: Gesture, aske
     if (own !== null) break;
   }
   return { rule: "e8" };
+}
+
+/** If no name says what the submit does, Enter runs the action of the button. An action for the `keyup` of the Enter still wins. */
+function isOnlyAction(button: Element, form: HTMLFormElement, { key }: Gesture): boolean {
+  const action = attr(button, "lvt-on:click");
+  return !!action && submitName(form, button) === null && !hasKeyup(key!.target, form, action);
 }
 
 /** Can the browser make a nearer action from this click? `below` are the elements from the target up to this one. */
@@ -139,17 +146,16 @@ export function fieldOf(e: Event, { element }: Named): Element | undefined {
   return isKey(e) && e.key === "Enter" && element === e.target && isField(element) && attr(element, "lvt-key") ? element : undefined;
 }
 
-let names: XPathExpression | undefined;
-
-/** The events that `lvt-on:` names at an element or in it. XPath can look for the start of a name, and gives no form to the script. */
+/** The events that `lvt-on:` names at an element or in it. CSS cannot look for the start of a name, and XPath makes an object for each attribute, which Chrome keeps. */
 export function eventNames(el: Element, isAlone = false): Set<string> {
-  names ??= document.createExpression('descendant-or-self::*/@*[starts-with(name(), "lvt-on:")]');
-  const found = isAlone
-    ? Array.from(el.attributes).filter((a) => a.name.startsWith("lvt-on:"))
-    : snapshot(names.evaluate(el, XPathResult.UNORDERED_NODE_SNAPSHOT_TYPE));
-  return new Set(found.map((a) => a.name.slice("lvt-on:".length)));
+  const found = new Set<string>();
+  for (const one of isAlone ? [el] : elementsFrom(el)) {
+    for (const name of namesOf(one)) if (name.startsWith("lvt-on:")) found.add(name.slice("lvt-on:".length));
+  }
+  return found;
 }
 
-const snapshot = (found: XPathResult): Attr[] => Array.from({ length: found.snapshotLength }, (_, i) => found.snapshotItem(i) as Attr);
+/** The elements that name an action for this event. The name can have each mark that HTML permits, such as a dot. */
+export const eventSelector = (name: string): string => `[lvt-on\\:${name.replace(/[^\w-]/g, "\\$&")}]`;
 
 export const isKey = (e: Event): e is KeyboardEvent => e.type === "keydown" || e.type === "keyup";

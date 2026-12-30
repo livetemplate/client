@@ -3764,3 +3764,144 @@ describe("duties of the client of before", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("the sixth attack", () => {
+  const done = { success: true, errors: {} };
+
+  it.each([
+    ["outside a form", (button: string) => button],
+    ["in a form", (button: string) => `<form name="buy">${button}</form>`],
+  ])("a button with disable-with %s keeps the text that the server wrote in the meantime", (_name, around) => {
+    page(around(`<button name="pay" lvt-form:disable-with="Wait">Pay (1)</button>`), waits);
+    click($("button"));
+    expect($("button").textContent).toBe("Wait");
+    $("button").firstChild!.nodeValue = "Pay (2)";
+    events.end(sent[0].id, done);
+    expect($("button").textContent).toBe("Pay (2)");
+    click($("button"));
+    events.end(sent[1].id, done);
+    expect($("button").textContent).toBe("Pay (2)");
+  });
+
+  describe("Enter in a form that names no action, with an action at its button", () => {
+    const button = (attrs = "") => `<button lvt-on:click="add" ${attrs}>x</button>`;
+
+    it.each([
+      ["runs the action of the button", `<form><input name="t">${button()}</form>`, ["add"]],
+      ["the name of the button names the submit", `<form><input name="t">${button('name="save"')}</form>`, ["save"]],
+      ["the name of the form names the submit", `<form name="save"><input name="t">${button()}</form>`, ["save"]],
+      ["lvt-on:submit names the submit", `<form lvt-on:submit="save"><input name="t">${button()}</form>`, ["save"]],
+      ["the field names the Enter", `<form><input name="t" lvt-on:keydown="find" lvt-key="Enter">${button()}</form>`, ["find"]],
+      ["the field names the keyup of the Enter", `<form><input name="t" lvt-on:keyup="find" lvt-key="Enter">${button()}</form>`, ["find"]],
+      ["an empty lvt-on:click names nothing", `<form><input name="t"><button lvt-on:click="">x</button></form>`, ["submit"]],
+      ["a row around the form gets nothing", `<p lvt-on:click="open"><form><input name="t">${button()}</form></p>`, ["add"]],
+    ])("%s", (_name, html, expected) => {
+      page(html);
+      type($("input"), "milk");
+      press($("input"), "Enter");
+      wait(0);
+      expect([actions(), posted]).toEqual([expected, []]);
+    });
+
+    it("a held Enter runs it one time", () => {
+      page(`<form><input name="t">${button()}</form>`);
+      press($("input"), "Enter", { times: 4 });
+      wait(0);
+      expect([actions(), posted]).toEqual([["add"], []]);
+    });
+
+    it("a question comes one time, and No stops all", () => {
+      page(`<form><input name="t">${button('data-confirm="Sure?"')}</form>`);
+      press($("input"), "Enter");
+      expect([actions(), confirm.mock.calls.length]).toEqual([["add"], 1]);
+      answer(false);
+      press($("input"), "Enter");
+      expect([actions(), posted, confirm.mock.calls.length]).toEqual([["add"], [], 2]);
+    });
+
+    it("with method=dialog the dialog also closes, as with the mouse", () => {
+      page(`<dialog open><form method="dialog"><input name="t">${button()}</form></dialog>`);
+      press($("input"), "Enter");
+      const byKey = [actions(), posted];
+      [sent, posted] = [[], []];
+      click($("button"));
+      expect(byKey).toEqual([actions(), posted]);
+      expect(actions()).toEqual(["add"]);
+    });
+  });
+
+  describe("Change() and lvt-ignore", () => {
+    it.each([
+      ["a field in it", `<div lvt-ignore><p><input name="a"></p></div>`, 0],
+      ["the field itself", `<input name="a" lvt-ignore>`, 0],
+      ["a field with lvt-ignore-attrs", `<input name="a" lvt-ignore-attrs>`, 1],
+      ["a field beside it", `<div lvt-ignore></div><input name="a">`, 1],
+    ])("%s", (_name, html, count) => {
+      page(html, withChange);
+      type($("input"), "x");
+      wait(300);
+      expect(sent.length).toBe(count);
+    });
+
+    it("a script puts the field in it while the save waits", () => {
+      page(`<div lvt-ignore></div><input name="a">`, withChange);
+      type($("input"), "x");
+      $("div[lvt-ignore]").append($("input"));
+      wait(300);
+      expect(sent).toEqual([]);
+    });
+
+    it("the page around the app has it: the app still saves", () => {
+      document.body.innerHTML = `<div lvt-ignore><div data-lvt-id="page"></div></div>`;
+      root = $("[data-lvt-id]");
+      root.setAttribute("lvt-ignore", "");
+      page(`<input name="a">`, withChange);
+      type($("input"), "x");
+      wait(300);
+      expect(data()).toEqual([{ a: "x" }]);
+    });
+
+    it("the submit of the form still has the field", () => {
+      page(`<form name="save"><div lvt-ignore><input name="a" value="x"></div><button>s</button></form>`, withChange);
+      click($("button"));
+      expect(data()).toEqual([{ a: "x" }]);
+    });
+  });
+
+  it("lvt-on:window:click also gets a click on a link that the client opens, and not one that the page stops", () => {
+    page(`<i lvt-on:window:click="close"></i><a href="/x" id="a">x</a><a href="/x" id="b">y</a>`);
+    $("#b").addEventListener("click", (e) => e.preventDefault());
+    const remove = listenLast("click", (e) => isCancelled(e) || e.preventDefault()); // as dom/link-interceptor.ts
+    click($("#a"));
+    expect(actions()).toEqual(["close"]);
+    click($("#b"));
+    remove();
+    expect(actions()).toEqual(["close"]);
+  });
+
+  it("an event that a script sends to the document or the window gives no error", () => {
+    const errors: unknown[] = [];
+    window.addEventListener("error", (e) => (e.preventDefault(), errors.push(e.error)), { signal: end.signal });
+    page(`<form name="save"><input name="a"></form>`, withChange);
+    for (const target of [document, window]) {
+      for (const name of ["input", "change", "click", "submit", "search", "focusin", "focus", "blur", "pointerdown", "dragstart", "drop", "scroll"]) {
+        target.dispatchEvent(new Event(name, { bubbles: true, cancelable: true }));
+      }
+      for (const name of ["keydown", "keypress", "keyup"]) target.dispatchEvent(new KeyboardEvent(name, { key: "Enter", bubbles: true }));
+      target.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+      wait(300);
+    }
+    expect([errors, sent]).toEqual([[], []]);
+  });
+
+  it("a text about an attribute gives no listener, and an attribute with a mark in its name does", () => {
+    const add = jest.spyOn(document, "addEventListener");
+    page(`<p title="lvt-on:wheel">lvt-on:touchmove</p><b lvt-on:sl.hide="hide" lvt-on:window:app.idle="idle"></b>`);
+    const types = add.mock.calls.map(([name]) => name);
+    expect(types).not.toContain("wheel");
+    expect(types).not.toContain("touchmove");
+    $("b").dispatchEvent(new CustomEvent("sl.hide", { bubbles: true }));
+    window.dispatchEvent(new CustomEvent("app.idle"));
+    expect(actions()).toEqual(["hide", "idle"]);
+  });
+});

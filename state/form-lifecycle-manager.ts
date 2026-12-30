@@ -13,6 +13,8 @@ interface Submission {
   fieldset: HTMLFieldSetElement | null;
   button: HTMLButtonElement | null;
   originalButtonText: string | null;
+  /** What the button shows while it waits. */
+  waitingText?: string | null;
   /** The number of its action is this one or a higher one. */
   first: number;
   /** It waits for the answer to its own HTTP request, and takes no other reply. */
@@ -156,6 +158,7 @@ export class FormLifecycleManager {
       fieldset,
       button,
       originalButtonText,
+      waitingText: button?.textContent,
       isLocked: true,
     });
 
@@ -250,7 +253,7 @@ export class FormLifecycleManager {
     }
   }
 
-  private unlock({ form, fieldset: locked, button, originalButtonText }: Submission): void {
+  private unlock({ form, fieldset: locked, button, originalButtonText, waitingText }: Submission): void {
     if (this.submissions.size === 0) {
       (form ?? button)?.ownerDocument.removeEventListener("lvt:disconnected", this.onDisconnected, true);
     }
@@ -273,7 +276,8 @@ export class FormLifecycleManager {
       if (!releaseAttr(button, "disabled")) {
         button.disabled = false;
       }
-      button.textContent = originalButtonText;
+      // An update can have written a newer text of the server.
+      if (button.textContent === waitingText) button.textContent = originalButtonText;
     }
     this.user.unlocked();
   }

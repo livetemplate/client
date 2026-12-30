@@ -107,6 +107,11 @@ export class LinkInterceptor {
       if (isCancelled(e)) return;
 
       if (this.shouldSkip(target, e as MouseEvent)) return;
+      if (target.origin !== window.location.origin) {
+        // The browser opens it. A mailto: link leaves the page here, and a different link can still wait.
+        if (/^https?:$/.test(target.protocol)) this.start();
+        return;
+      }
 
       const isHere = target.pathname === window.location.pathname && target.search === window.location.search;
       if (target.hasAttribute("lvt-nav:no-intercept")) return isHere ? undefined : this.leave(e, target.href);
@@ -115,6 +120,7 @@ export class LinkInterceptor {
         const isOwn = target.pathname === window.location.pathname && target.search !== new URL(this.currentHref).search;
         if (isOwn && this.context.canSendNavigate() && this.context.sendNavigate(target.href)) {
           e.preventDefault();
+          this.start();
           this.currentHref = target.href;
         } else if (!isHere) this.leave(e, target.href);
         return;
@@ -155,10 +161,18 @@ export class LinkInterceptor {
    * for the page, so the browser waits for its answer. Else the page can have the old text.
    */
   private leave(e: Event, href: string): void {
+    const signal = this.start();
     const saved = this.context.leaving?.();
     if (!saved) return;
     e.preventDefault();
-    void saved.then(() => window.location.assign(href));
+    void saved.then(() => signal.aborted || window.location.assign(href));
+  }
+
+  /** The last link wins, so one that waits or loads ends. */
+  private start(): AbortSignal {
+    this.abortController?.abort();
+    this.abortController = new AbortController();
+    return this.abortController.signal;
   }
 
   private get ownsPage(): boolean {
@@ -168,8 +182,6 @@ export class LinkInterceptor {
   private shouldSkip(link: HTMLAnchorElement, click: MouseEvent): boolean {
     // A new tab, a new window or a download
     if (click.button || click.ctrlKey || click.metaKey || click.shiftKey || click.altKey) return true;
-    // External links
-    if (link.origin !== window.location.origin) return true;
     // target="_blank" or other targets
     if (link.target && link.target !== "_self") return true;
     // Download links
@@ -259,8 +271,7 @@ export class LinkInterceptor {
     }
 
     // Cancel any in-flight navigation fetch
-    this.abortController?.abort();
-    const { signal } = (this.abortController = new AbortController());
+    const signal = this.start();
     const saved = this.context.leaving?.();
     if (saved) await saved;
     if (signal.aborted) return;

@@ -59,6 +59,8 @@ export const htmlOf = reader<string, Element>(element, "innerHTML");
 export const getAttribute = method<[string], string | null, Element>(element, "getAttribute");
 export const hasAttribute = method<[string], boolean, Element>(element, "hasAttribute");
 const hasAttributes = method<[], boolean, Element>(element, "hasAttributes");
+/** The names of the attributes. `attributes` makes an object for each, and Chrome keeps it as long as the element. */
+export const namesOf = method<[], string[], Element>(element, "getAttributeNames");
 export const closest = method<[string], Element | null, Element>(element, "closest");
 export const matches = method<[string], boolean, Element>(element, "matches");
 export const findAll = method<[string], NodeListOf<Element>, Element>(element, "querySelectorAll");
@@ -79,6 +81,9 @@ export function findFrom(el: Element, selector: string): Element[] {
   // Most elements are leaves, which need no query.
   return firstElementOf(el) ? found.concat(Array.from(findAll(el, selector))) : found;
 }
+
+/** The element itself and all in it. */
+export const elementsFrom = (el: Element): Element[] => (firstElementOf(el) ? [el, ...Array.from(findAll(el, "*"))] : [el]);
 
 /** The elements directly in an element. */
 export function elementsIn(parent: Element): Element[] {

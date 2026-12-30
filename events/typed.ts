@@ -12,8 +12,7 @@ export class Typed {
   constructor(private readonly root: Element) {}
 
   /** The browser sends the `change` of a text when the user leaves the field, and the text can be out already. */
-  add({ type, target }: Event): void {
-    const field = target as Element;
+  add(type: string, field: Element): void {
     const shown = shownBy(field);
     if (type === "change" && this.shown.get(field) === shown) return;
     this.shown.set(field, shown);

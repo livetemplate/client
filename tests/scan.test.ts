@@ -497,6 +497,7 @@ describe("the automatic change action", () => {
     receive(client, { 1: "2" });
     home.append(field);
     receive(client, { 1: "3" });
+    home.removeAttribute("lvt-ignore"); // a field in it does not go to Change()
     expect(await typing(client, field)).toEqual(["title"]);
   });
 
