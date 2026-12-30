@@ -3,7 +3,8 @@
  * request. The transport must not change what the page sees.
  */
 import { LiveTemplateClient } from "../livetemplate-client";
-import { decode, WIRE } from "../state/decode";
+import { decode } from "../state/decode";
+import { WIRE } from "../state/wire";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
 
 const FIRST = { tree: { s: ["<p>", "</p>"], 0: "one" }, meta: { success: true, errors: {} }, wire: WIRE };
@@ -86,7 +87,6 @@ describe("the page sees the same", () => {
     ["a pong", { pong: true }, [], "one"],
     ["the progress of an upload", { type: "upload_progress", upload_name: "photo", progress: 5 }, ["progress"], "one"],
     ["the start of an upload", START, ["start"], "one"],
-    ["the end of an upload", { upload_name: "photo", success: true }, [], "one"],
     ["a cancelled upload", { type: "upload_cancelled", entry_id: "e1", success: true }, [], "one"],
     ["a cancelled upload of an older core", { entry_id: "e1", success: true }, [], "one"],
     ["an error without a code", { type: "error" }, [], "one"],

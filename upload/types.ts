@@ -104,12 +104,6 @@ export interface CompletedEntryMeta {
   ref: string;
 }
 
-export interface UploadCompleteResponse {
-  upload_name: string;
-  success: boolean;
-  error?: string;
-}
-
 export interface CancelUploadMessage {
   action: "cancel_upload";
   entry_id: string;

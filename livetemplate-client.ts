@@ -9,7 +9,8 @@ import { warnDuplicateKeys } from "./dom/duplicate-keys";
 import { NodeKeys } from "./utils/node-key";
 import { rememberRows } from "./utils/chosen-files";
 import { parsePage } from "./utils/parse-page";
-import { decode, IS_PAGE, WIRE, type ErrorMessage, type Message, type PageMessage, type ResultMessage, type UploadMessage } from "./state/decode";
+import { decode, IS_PAGE, type ErrorMessage, type Message, type PageMessage, type ResultMessage, type UploadMessage } from "./state/decode";
+import { WIRE } from "./state/wire";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
 import { LinkInterceptor } from "./dom/link-interceptor";
@@ -1214,13 +1215,6 @@ export class LiveTemplateClient {
         this.uploadHandler
           .handleUploadStartResponse(message.reply)
           .catch((error) => this.logger.error("The upload did not start:", error));
-        return;
-      case "complete":
-        if (message.reply.success) {
-          this.logger.info(`Upload complete: ${message.reply.upload_name}`);
-        } else {
-          this.logger.error(`Upload failed: ${message.reply.upload_name}`, message.reply.error);
-        }
     }
   }
 

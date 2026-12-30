@@ -1,4 +1,5 @@
 import { actionNamesMatch } from "../utils/action-name";
+import { scrollBehaviorOf } from "./directives";
 import { formElements, parentElementOf } from "./form-methods";
 
 /** What `ctx.Push` sends: an event for the element with this id. */
@@ -56,12 +57,7 @@ export function scrollToAdded(rows: Iterable<Element>, action: string): void {
     for (let el = parentElementOf(row); el && !seen.has(el); el = parentElementOf(el)) {
       seen.add(el);
       if (!scrollsAfter(el, action)) continue;
-      const behavior = getComputedStyle(el).getPropertyValue("--lvt-scroll-behavior").trim();
-      scrollIntoView(row, {
-        block: "nearest",
-        inline: "nearest",
-        behavior: behavior === "smooth" || behavior === "instant" ? behavior : "auto",
-      });
+      scrollIntoView(row, { block: "nearest", inline: "nearest", behavior: scrollBehaviorOf(getComputedStyle(el)) });
     }
   }
 }

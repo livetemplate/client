@@ -4,8 +4,25 @@ import { UploadHandler } from "../upload/upload-handler";
 import type { UploadHandlerOptions } from "../upload/types";
 import { choose, chosen } from "./helpers/choose-file";
 
-/** The time for an upload over the WebSocket, which reads the file. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+const pass = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The files that an upload over the WebSocket reads now. */
+let reading = 0;
+const { readAsDataURL } = FileReader.prototype;
+beforeAll(() => {
+  FileReader.prototype.readAsDataURL = function (file) {
+    reading++;
+    this.addEventListener("loadend", () => reading--);
+    readAsDataURL.call(this, file);
+  };
+});
+afterAll(() => void (FileReader.prototype.readAsDataURL = readAsDataURL));
+
+/** The time for an upload. On a busy computer, the reading of a file can take longer. */
+const settle = async () => {
+  await pass(100);
+  while (reading) await pass(10);
+};
 
 const named = (name: string, text: string) => new File([text], name);
 

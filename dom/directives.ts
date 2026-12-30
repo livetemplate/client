@@ -112,9 +112,7 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
       break;
     }
     case "scroll": {
-      const rawBehavior = computed.getPropertyValue("--lvt-scroll-behavior").trim();
-      const behavior: ScrollBehavior = VALID_SCROLL_BEHAVIORS.has(rawBehavior)
-        ? (rawBehavior as ScrollBehavior) : "auto";
+      const behavior = scrollBehaviorOf(computed);
       const threshold = parseInt(
         computed.getPropertyValue("--lvt-scroll-threshold").trim() || "100", 10
       );
@@ -216,6 +214,12 @@ function applyFxEffect(htmlElement: HTMLElement, effect: "scroll" | "highlight" 
  *   --lvt-scroll-threshold: <number> (default: 100)
  */
 const VALID_SCROLL_BEHAVIORS = new Set(["auto", "smooth", "instant"]);
+
+/** The `--lvt-scroll-behavior` of an element, from its computed style. */
+export function scrollBehaviorOf(style: CSSStyleDeclaration): ScrollBehavior {
+  const behavior = style.getPropertyValue("--lvt-scroll-behavior").trim();
+  return VALID_SCROLL_BEHAVIORS.has(behavior) ? (behavior as ScrollBehavior) : "auto";
+}
 
 // stickyFollow records, per bottom-sticky element, whether renders should
 // keep it at the bottom, and the threshold its last render read.
