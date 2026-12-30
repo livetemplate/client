@@ -17,12 +17,15 @@ import {
   isInPage,
   moveNode,
   nameOf,
+  nearest,
   nextOf,
   parentElementOf,
   parentOf,
   previousOf,
+  rectOf,
   removeNode,
   sameAttributes,
+  scrollTopOf,
   setAttribute,
   textOf,
   typeOf,
@@ -99,7 +102,6 @@ export function patch(
   memory: PageMemory,
   rendered?: Rendered
 ): readonly TextWrite[] | undefined {
-  endOfHold?.();
   // It throws NeedsAllRows before it changes something, so the page is not broken then.
   const page = new PageBefore(live, hooks, memory);
   const plan = new Plan(live, to, page, rendered);
@@ -108,11 +110,10 @@ export function patch(
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
     if (plan.takesElementsAway) hooks.fields.leaving(live);
-    const scrolled = scrolledAround(plan.sorted);
+    holdScroll(plan.sorted);
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
-    holdScroll(scrolled.filter(({ seen }) => seen.some(isSorted)).map(({ el }) => el));
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
     if (change.isOnlyTexts && !plan.changesDrawn) wrote = change.texts;
@@ -121,67 +122,78 @@ export function patch(
   return wrote;
 }
 
-interface Scrolled {
-  el: Element;
-  /** In each list in it, the rows down to the one that the user sees at the top. */
-  seen: Element[][];
-}
-
-/** Lets the browser follow the row at the top again. */
-let endOfHold: (() => void) | undefined;
+/** Elements that keep their scroll position until the next frame. */
+let hold: { readonly els: ReadonlySet<Element>; end(): void } | undefined;
 
 /**
  * These elements keep their scroll position when the browser makes the next layout. To read or
- * write the position now makes that layout at once, and in a long list it takes most of the time.
- * An animation, because it changes no attribute that the page or the client watches.
+ * write the position after the change makes that layout at once, and in a long list it takes most
+ * of the time. It starts before the change, because a script of the page can read the layout during
+ * the change. An animation, because it changes no attribute that the page or the client watches.
  */
-function holdScroll(els: Element[]): void {
-  const holds = els.flatMap((el) => el.animate?.({ overflowAnchor: ["none", "none"] }, { duration: 1e9 }) ?? []);
-  if (holds.length === 0) return;
-  const frame = requestAnimationFrame(() => endOfHold?.());
-  endOfHold = () => {
-    endOfHold = undefined;
-    cancelAnimationFrame(frame);
-    for (const el of els) void el.scrollTop; // the layout, which comes now in any case
-    for (const hold of holds) hold.finish();
+function holdScroll(sorted: Plan["sorted"]): void {
+  // Nobody saw the page since the last sort. To look where its rows are now needs a layout.
+  if (sorted.length > 0 && sorted.every(({ live }) => hold && nearest(live, hold.els))) return;
+  hold?.end();
+  const els = scrolledAround(sorted);
+  // A field of a form can have the name `animate`.
+  const { animate } = Element.prototype;
+  if (els.size === 0 || !animate) return;
+  const holds = Array.from(els, (el) => animate.call(el, { overflowAnchor: ["none", "none"] }, { duration: 1e9 }));
+  const frame = requestAnimationFrame(() => hold?.end());
+  hold = {
+    els,
+    end() {
+      hold = undefined;
+      cancelAnimationFrame(frame);
+      els.forEach(scrollTopOf); // the layout, which comes now in any case
+      for (const one of holds) one.finish();
+    },
   };
 }
 
 /**
- * What the user scrolled around these lists. When a row comes above the user, the browser
- * keeps the row at the top where it is. After a sort it does so too, and then the page
- * jumps to the place where this row went.
+ * What the user scrolled around these lists, if a row above the user comes below. When a row
+ * comes above the user, the browser keeps the row at the top where it is. After a sort it does
+ * so too, and then the page jumps to the place where this row went.
  */
-function scrolledAround(lists: Element[]): Scrolled[] {
-  const found = new Map<Element, Scrolled>();
-  for (const list of lists) {
-    for (let el: Element | null = list; el; el = parentElementOf(el)) {
-      let scrolled = found.get(el);
-      if (!scrolled) {
-        if (el.scrollTop <= 0) continue;
-        found.set(el, (scrolled = { el, seen: [] }));
-      }
-      const edge = el === documentOf(el).scrollingElement ? 0 : el.getBoundingClientRect().top;
-      scrolled.seen.push(rowsDownTo(list, edge));
+function scrolledAround(sorted: Plan["sorted"]): Set<Element> {
+  const found = new Set<Element>();
+  for (const { live, places } of sorted) {
+    for (let el: Element | null = live; el; el = parentElementOf(el)) {
+      // The position in a box with `column-reverse` is below zero.
+      if (!found.has(el) && scrollTopOf(el) !== 0 && isSorted(rowsDownTo(live, el), places)) found.add(el);
     }
   }
-  return [...found.values()];
+  return found;
 }
 
-/** Whether a row that was above the last one is now below it. */
-function isSorted(rows: Element[]): boolean {
-  const last = rows[rows.length - 1];
-  if (!last || !isInPage(last)) return false;
-  return rows.some((row) => isInPage(row) && (last.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+/** Whether one of the rows comes after the last one. */
+function isSorted(rows: Element[], places: Place[]): boolean {
+  const last = rows.pop();
+  const above = new Set(rows);
+  let isPast = false;
+  for (const { run, live } of places) {
+    for (const el of run ?? [live]) {
+      if (!el) continue;
+      if (isPast && above.has(el)) return true;
+      isPast ||= el === last;
+    }
+  }
+  return false;
 }
 
-/** The children from the first one to the one at the edge. They come from the top to the bottom. */
-function rowsDownTo(list: Element, edge: number): Element[] {
+/** The children from the first one to the one at the edge of the box: its top, or its bottom if the list goes up. */
+function rowsDownTo(list: Element, box: Element): Element[] {
   const rows = elementsIn(list);
+  const isPage = box === documentOf(box).scrollingElement;
+  const goesUp = getComputedStyle(list).flexDirection === "column-reverse";
+  const edge = goesUp ? (isPage ? box.clientHeight : rectOf(box).bottom) : isPage ? 0 : rectOf(box).top;
   let [from, to] = [0, rows.length];
   while (from < to) {
     const middle = (from + to) >> 1;
-    if (rows[middle].getBoundingClientRect().bottom > edge) to = middle;
+    const { top, bottom } = rectOf(rows[middle]);
+    if (goesUp ? top < edge : bottom > edge) to = middle;
     else from = middle + 1;
   }
   return rows.slice(0, from + 1);

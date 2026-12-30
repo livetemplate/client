@@ -277,7 +277,7 @@ export class Plan {
   readonly listsIn = new Map<Element, Element[]>();
   private readonly visited = new Set<Element>();
   /** The elements whose children change places. */
-  readonly sorted: Element[] = [];
+  readonly sorted: { live: Element; places: Place[] }[] = [];
 
   /** How often the page or the new HTML has the key of a field. */
   private fields: Map<string, number> | undefined;
@@ -589,7 +589,7 @@ export class Plan {
       drag!.owe();
     }
     let last = -1;
-    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push(live);
+    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push({ live, places });
     return { live, to, texts: [], plans: [], places, end: texts, gone };
   }
 
