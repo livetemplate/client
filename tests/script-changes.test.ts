@@ -793,6 +793,50 @@ describe("the notes about the changes of scripts", () => {
   });
 });
 
+describe("an update with many changes", () => {
+  /** Whether the client still watches after so many changes. */
+  const watches = (script: (root: Element) => void) => {
+    const root = document.body.appendChild(document.createElement("div"));
+    root.innerHTML = "<p></p><p></p><s></s>";
+    const changes = new Changes(root).watch(true);
+    script(root);
+    changes.flush();
+    changes.patch();
+    changes.many();
+    const watched = changes.patched() !== undefined;
+    changes.stop();
+    root.remove();
+    return watched;
+  };
+  const gone = document.createElement("i");
+
+  it.each<[string, boolean, (root: Element) => void]>([
+    ["nothing", false, () => {}],
+    ["one row", false, (root) => root.append(root.firstElementChild!)],
+    ["all rows at one time", false, (root) => root.append(...Array.from(root.children).reverse())],
+    ["an element into another one", false, (root) => root.lastElementChild!.append(root.firstElementChild!)],
+    ["an element that is new", true, (root) => { root.append(gone); root.prepend(gone); }],
+    ["a row into a new element", true, (root) => { root.append(gone); gone.append(root.firstElementChild!); }],
+    ["a row into a new element that is not in the page yet", true, (root) => { gone.append(root.firstElementChild!); root.append(gone); }],
+  ])("does not stop to watch only if a script added something. The script moved %s", (_, watched, script) => {
+    expect(watches(script)).toBe(watched);
+  });
+
+  it("an element that the update removed gets no handler", () => {
+    const root = document.body.appendChild(document.createElement("div"));
+    root.innerHTML = "<p></p><p></p>";
+    const changes = new Changes(root).watch(true);
+    const row = root.firstElementChild!;
+    root.append(row);
+    changes.flush();
+    changes.patch();
+    row.remove();
+    changes.patched();
+    expect(changes.places()).toEqual([]);
+    root.remove();
+  });
+});
+
 describe("the new elements after many changes by a script", () => {
   it("are all found, after any moves in one task", () => {
     for (let seed = 1; seed <= 200; seed++) {

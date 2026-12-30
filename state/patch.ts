@@ -99,6 +99,7 @@ export function patch(
   memory: PageMemory,
   rendered?: Rendered
 ): readonly TextWrite[] | undefined {
+  endOfHold?.();
   // It throws NeedsAllRows before it changes something, so the page is not broken then.
   const page = new PageBefore(live, hooks, memory);
   const plan = new Plan(live, to, page, rendered);
@@ -111,9 +112,7 @@ export function patch(
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
-    for (const { el, top, seen } of scrolled) {
-      if (seen.some(isSorted) && el.scrollTop !== top) el.scrollTo({ top, behavior: "instant" });
-    }
+    holdScroll(scrolled.filter(({ seen }) => seen.some(isSorted)).map(({ el }) => el));
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
     if (change.isOnlyTexts && !plan.changesDrawn) wrote = change.texts;
@@ -124,9 +123,28 @@ export function patch(
 
 interface Scrolled {
   el: Element;
-  top: number;
   /** In each list in it, the rows down to the one that the user sees at the top. */
   seen: Element[][];
+}
+
+/** Lets the browser follow the row at the top again. */
+let endOfHold: (() => void) | undefined;
+
+/**
+ * These elements keep their scroll position when the browser makes the next layout. To read or
+ * write the position now makes that layout at once, and in a long list it takes most of the time.
+ * An animation, because it changes no attribute that the page or the client watches.
+ */
+function holdScroll(els: Element[]): void {
+  const holds = els.flatMap((el) => el.animate?.({ overflowAnchor: ["none", "none"] }, { duration: 1e9 }) ?? []);
+  if (holds.length === 0) return;
+  const frame = requestAnimationFrame(() => endOfHold?.());
+  endOfHold = () => {
+    endOfHold = undefined;
+    cancelAnimationFrame(frame);
+    for (const el of els) void el.scrollTop; // the layout, which comes now in any case
+    for (const hold of holds) hold.finish();
+  };
 }
 
 /**
@@ -140,9 +158,8 @@ function scrolledAround(lists: Element[]): Scrolled[] {
     for (let el: Element | null = list; el; el = parentElementOf(el)) {
       let scrolled = found.get(el);
       if (!scrolled) {
-        const top = el.scrollTop;
-        if (top <= 0) continue;
-        found.set(el, (scrolled = { el, top, seen: [] }));
+        if (el.scrollTop <= 0) continue;
+        found.set(el, (scrolled = { el, seen: [] }));
       }
       const edge = el === documentOf(el).scrollingElement ? 0 : el.getBoundingClientRect().top;
       scrolled.seen.push(rowsDownTo(list, edge));

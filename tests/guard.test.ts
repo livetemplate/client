@@ -162,6 +162,71 @@ describe("lvt-guard", () => {
     });
   });
 
+  describe("on a text editor and on each of its rows", () => {
+    /** As in an editor that keeps the lines of the user until the server has them. */
+    const line = (key: string, text: string, isLocal = false) => ({ 0: key, 1: isLocal ? " local" : "", 2: text });
+    const editor = (...rows: unknown[]) => ({
+      s: [`<h2>`, `</h2><div class="code" contenteditable="plaintext-only" lvt-guard data-ack="`, `">`, `</div>`],
+      0: "a file",
+      1: "0",
+      2: {
+        s: [`<div class="line-row`, `" data-key="`, `" lvt-guard><span class="gutter" contenteditable="false"></span><span class="content">`, `</span></div>`],
+        d: rows.map((row: any) => ({ 0: row[1], 1: row[0], 2: row[2] })),
+        m: { idKey: "1" },
+      },
+    });
+    const host = () => wrapper.querySelector(".code")!;
+    const linesOf = (el: Element) =>
+      Array.from(el.querySelectorAll(":scope > .line-row"), (row) => `${row.getAttribute("data-key")}=${row.querySelector(":scope > .content")!.textContent}`);
+    let whole: string[][];
+    let conflicts: string[];
+    let typed: Map<string, string>;
+
+    beforeEach(() => {
+      [whole, conflicts, typed] = [[], [], new Map()];
+      client.updateDOM(wrapper, editor(line("l1", "one"), line("l2", "two"), line("l3", "three"), line("l4", "four")));
+      const known = new Map(linesOf(host()).map((l) => l.split("=") as [string, string]));
+      wrapper.addEventListener("lvt:before-update", (e) => {
+        const from = e.target as Element;
+        const { to } = (e as CustomEvent).detail;
+        if (from === host()) return void whole.push(linesOf(to));
+        const key = from.getAttribute("data-key")!;
+        const text = to.querySelector(":scope > .content").textContent;
+        if (typed.has(key) && typed.get(key) !== text) {
+          if (text !== known.get(key)) conflicts.push(key);
+          e.preventDefault();
+        }
+        known.set(key, text);
+      });
+    });
+    const type = (key: string, text: string) => {
+      typed.set(key, text);
+      wrapper.querySelector(`[data-key="${key}"] .content`)!.textContent = text;
+    };
+
+    it("the listener gets all rows with their text, also those that did not change", () => {
+      client.updateDOM(wrapper, { 1: "1", 2: [["u", "l3", { 2: "THREE" }]] });
+      client.updateDOM(wrapper, { 1: "2" });
+      client.updateDOM(wrapper, { 1: "3", 2: [["i", "l1", { 0: "", 1: "l5", 2: "five" }], ["r", "l4"]] });
+      expect(whole).toEqual([
+        ["l1=one", "l2=two", "l3=THREE", "l4=four"],
+        ["l1=one", "l2=two", "l3=THREE", "l4=four"],
+        ["l1=one", "l5=five", "l2=two", "l3=THREE"],
+      ]);
+      expect(linesOf(host())).toEqual(whole[2]);
+    });
+
+    it("a row with text of the user has a conflict only if the server changed this row", () => {
+      type("l2", "two of the user");
+      client.updateDOM(wrapper, { 1: "1", 2: [["u", "l3", { 2: "THREE" }]] });
+      client.updateDOM(wrapper, { 0: "a new name" });
+      expect(conflicts).toEqual([]);
+      client.updateDOM(wrapper, { 1: "2", 2: [["u", "l2", { 2: "two of the server" }]] });
+      expect(conflicts).toEqual(["l2"]);
+      expect(linesOf(host())).toEqual(["l1=one", "l2=two of the user", "l3=THREE", "l4=four"]);
+    });
+  });
+
   describe("on a keyed row", () => {
     const rows = {
       s: [`<div class="rows">`, `</div>`],

@@ -538,6 +538,19 @@ describe("the focus after the user sent a form with a click", () => {
     expect(document.activeElement).toBe(find("[name=all]"));
   });
 
+  it("stays in an iframe, such as an editor, if the answer brings a new element with autofocus or the field again", () => {
+    page("", FORM.replace("</form>", `<iframe title="editor"></iframe></form>`));
+    const frame = find<HTMLIFrameElement>("iframe");
+    click(1);
+    // The user goes into the editor. The page sees no press there, only the new focus.
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+    page("an answer", FORM.replace("</form>", `<iframe title="editor"></iframe><input name="next" autofocus></form>`));
+    client.user.saveEnds({ n: 1, result: "accepted" });
+    client.user.focus.unlocked();
+    expect(document.activeElement).toBe(frame);
+  });
+
   it("goes to the first one if two new elements have autofocus", () => {
     click(1, find<HTMLButtonElement>("#out"));
     show(`<button id="out" type="button">Out</button><p><input name="title" autofocus></p><p><input name="text" autofocus></p>`);

@@ -132,6 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The caret stays with its word** when the server changes the text of the field. The scroll position of a `<textarea>` stays too.
 - **The server can change an attribute that `lvt-el:setAttr` or `lvt-el:toggleAttr` set.** The value of the client stayed for good.
 - **A page with a `<script>` in it is read as the browser reads it.** After an update, a `<table>` after an open `<p>` was in that `<p>`, and a `<noscript>` with `&amp;` had the wrong text.
+- **The page keeps its scroll position after a sort.** Before, the browser could follow one row to its new place, so the page jumped. This is also so for a box with a scrollbar.
 - **A row that moves keeps its scroll position and the page in its `<iframe>`.** This needs a browser with `moveBefore`, such as Chrome 133.
 - **Rows without an end tag stay correct.** If the rows of a list have no `</li>` or `</tr>`, an update could write the text after the list two times, or lose it. This is legal HTML, so it now works as other lists do.
 - **A `<select>` keeps the option that the user chose when a list changes.** The choice could go to a different option when rows moved, or when the option went to a different place.
