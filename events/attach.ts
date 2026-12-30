@@ -100,7 +100,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
   function saveOf(field: Element, at: string): Held {
     const event = at === "input" ? "input" : "change"; // the client knows the value of these two
     const act = { action: "change", event, element: field, field, automatic: true };
-    const read = () => ({ [attr(field, "name")!]: hasNoValue(field) ? undefined : valueOf(field, root) });
+    const read = () => ({ [attr(field, "name")!]: hasNoValue(field) ? undefined : valueOf(field, root, (box) => !fields.isOfScript(box)) });
     return { act, type: "Change()", own: {}, read, fields: () => typed.of(field, field) };
   }
 
@@ -411,7 +411,7 @@ function hasNoValue(field: Element): boolean {
 function lockOnly(): Forms {
   const forms = new FormLifecycleManager();
   return {
-    setActiveSubmission: (form, button, text) => forms.setActiveSubmission(form, button, text),
+    setActiveSubmission: (form, button, label) => forms.setActiveSubmission(form, button, label),
     handleResponse: (meta, submission) => forms.handleResponse(meta, submission),
     release: (submission) => forms.release(submission),
   };

@@ -30,7 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A button with `lvt-form:disable-with` keeps the text that the server wrote while it waited.** After the answer, the client put the old text back. So a button "Pay (2)" showed "Pay (1)".
+- **A button with `lvt-form:disable-with` keeps the text that the server wrote while it waited.** After the answer, the client put the old text back. So a button "Pay (2)" showed "Pay (1)". It keeps this text also if it is the same as the one of `lvt-form:disable-with`.
+- **A button with an icon and `lvt-form:disable-with` has its icon again after the wait.** The client gave only the text back.
+- **The title of the tab changes also if a form on the page has the name `title`.**
 - A script can set an `lvt-` attribute on an element with `lvt-ignore` that is in the page already. The client finds it at the next update. Before, it found such an attribute only at the first update.
 - **A client that ends leaves nothing in the page.** After `disconnect()`, a click on a link or Back still ran its code.
 - **`lvt-el:toggleClass:on:success` runs one time.** After a link to another page of the app, or with two apps on one page, it ran two times and so changed nothing. This applies to each `lvt-el:` with a state of an action.
@@ -172,14 +174,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **One act of the user sends one action.** The element nearest to the click or the key wins. Before, a click could send two actions. **If your page needs both, do the work of both in one method.** Examples:
   - A click on Delete in a row with `lvt-on:click` sends only `delete`. A click on a label sends its action one time.
-  - A submit button with its own `lvt-on:click` sends this action, and the form does not go out. Enter in a field still sends the form, if the form or the button has a name for its action. If not, Enter runs the action of the button, as a click on it does.
+  - A submit button with its own `lvt-on:click` sends this action, and the form does not go out. Enter in a field still sends the form, if one of these is true: the form or this button has a name for its action, or the form has another submit button without `lvt-on:click`. If not, Enter runs the action of the button, as a click on it does.
   - A field with `lvt-on:input` or `lvt-on:change` does not also call `Change()`. **If your `Change()` reads such a field, call the same code from both methods.**
   - A held Enter sends a form one time. Enter while the user composes a character sends nothing.
   - An app inside another app gets its own clicks, and the outer one does not.
 - **`Change()` gets each named field that has no `lvt-on:input` or `lvt-on:change` of its own.** It never gets a password, a file or a private field, and nothing from a form with `lvt-form:no-intercept`. `lvt-mod:debounce` sets its pause.
   - It also gets nothing from an element with `lvt-ignore`, because this part belongs to your script. Before, it got a select there, and a field whose value the template wrote. Such a field still goes with its form, and a script can send its value with an `lvt-on:input` on the field.
-- **A save that waits for a pause goes out before the click that comes after it.** So the text goes into its own record, also if the click opens another one. Before, it went last, or got lost. A link to another page waits for the answer to the save, for at most one second. So the next page shows the text. If the user clicks another link in this time, only the last link opens.
-- **`lvt-on:window:click` and `lvt-on:window:submit` also get a click or a submit that the client takes itself,** for example a link to a page of the app, or a button with an action. Before, a menu that closes with `lvt-on:window:click` stayed open. An event that a script of the page stops still gives nothing.
+- **A save that waits for a pause goes out before the click that comes after it.** So the text goes into its own record, also if the click opens another one. Before, it went last, or got lost. A link to another page waits for the answer to the save, for at most one second. So the next page shows the text. If the user clicks another link in this time, only the last link opens. If the user presses Back in this time, the browser can go one page further back than before.
+- **`lvt-on:window:click` and `lvt-on:window:submit` also get a click or a submit that the client takes itself,** for example a link to a page of the app, or a button with an action. Before, `lvt-on:window:click` never ran, also for a click on a plain text. An event that a script of the page stops still gives nothing.
+  - **Put the listener inside the `{{if}}` that shows the menu.** If it is always in the page, the click that opens the menu also closes it:
+
+    ```html
+    <button name="open">Menu</button>
+    {{if .IsOpen}}<ul lvt-on:window:click="close"><li>...</li></ul>{{end}}
+    ```
+- **A page script that replaces `liveTemplateClient.send` and drops a message must not use `lvt-form:disable-with` for this message.** No answer comes, so the button stays locked, and a form with a `<fieldset>` stays locked too. This now also applies to a button outside a form.
 - **`lvt-on:` works with each event name,** for example `dblclick`, `paste`, `focus` or an event of your own script. A name that was not in a list did nothing. `delegatedEvents` of `registerAttribute` has no effect any more.
 - **A `<select multiple>` and several fields with one name arrive as a list.** A checkbox with `lvt-on:change` sends its value, and `false` without the tick. An element with `lvt-on:change` around a field sends the name and the value of the field.
 - **A throttled field sends its last value too.** A slider with `lvt-mod:throttle` stopped at an old value.

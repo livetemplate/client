@@ -63,11 +63,18 @@ function findForClick(e: Event, path: readonly Element[], gesture: Gesture, aske
   return { rule: "e8" };
 }
 
-/** If no name says what the submit does, Enter runs the action of the button. An action for the `keyup` of the Enter still wins. */
+/**
+ * If no name and no other button says what the submit does, Enter runs the action of the button. An action for the `keyup`
+ * of the Enter still wins.
+ */
 function isOnlyAction(button: Element, form: HTMLFormElement, { key }: Gesture): boolean {
   const action = attr(button, "lvt-on:click");
-  return !!action && submitName(form, button) === null && !hasKeyup(key!.target, form, action);
+  return !!action && submitName(form, button) === null && !hasPlainSubmit(form) && !hasKeyup(key!.target, form, action);
 }
+
+/** Has the form a button that only submits it? It can be outside the form, with the attribute `form`. */
+const hasPlainSubmit = (form: HTMLFormElement): boolean =>
+  Array.from(formElements(form)).some((el) => sentForm(el) === form && !matches(el, ":disabled") && !attr(el, "lvt-on:click"));
 
 /** Can the browser make a nearer action from this click? `below` are the elements from the target up to this one. */
 function waitsForMore(element: Element, below: Element[]): "nearer" | "never" | undefined {

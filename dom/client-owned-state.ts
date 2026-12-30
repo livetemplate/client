@@ -314,3 +314,36 @@ function reapplyHeldAttrs(fromEl: Element, toEl: Element): void {
     setAttribute(toEl, name, entry.value);
   }
 }
+
+/** What a button has while it shows a text of the client. */
+interface HeldContent {
+  /** What it showed before. A script can hold a part of it. */
+  nodes: Node[];
+  label: Text;
+  text: string;
+}
+
+const heldContent = new WeakMap<Element, HeldContent>();
+
+/** Shows a text of the client in the button until `releaseContent`. */
+export function holdContent(button: HTMLButtonElement, text: string): void {
+  const nodes = heldContent.get(button)?.nodes ?? Array.from(button.childNodes);
+  const label = new Text(text);
+  heldContent.set(button, { nodes, label, text });
+  button.replaceChildren(label);
+}
+
+/** An update gives the button its content, also if this is the same text as the one of the client. */
+export function updateContent(element: Element): void {
+  heldContent.delete(element);
+}
+
+/** Gives the button back what it showed before, but not if an update or a script wrote in it. */
+export function releaseContent(button: HTMLButtonElement): void {
+  const held = heldContent.get(button);
+  if (!held) return;
+  heldContent.delete(button);
+  const { nodes, label, text } = held;
+  const isAsHeld = button.firstChild === label && button.lastChild === label && label.data === text;
+  if (isAsHeld) button.replaceChildren(...nodes);
+}

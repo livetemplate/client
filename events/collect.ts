@@ -160,8 +160,8 @@ function choiceOf(boxes: HTMLInputElement[]): string[] | string | boolean {
   return box.checked && has(box, "value") ? box.value : box.checked;
 }
 
-/** `element` names the action, or it is the root for Change(). */
-export function valueOf(field: Element, element: Element): unknown {
+/** `element` names the action, or it is the root for Change(). `isOurs`: whether a checkbox can be in a list with this field. */
+export function valueOf(field: Element, element: Element, isOurs = (_box: Element): boolean => true): unknown {
   if (field instanceof HTMLSelectElement && field.multiple) return chosenIn(field).map((option) => option.value);
   if (!isCheckbox(field)) {
     const checked = get(field as HTMLInputElement, "checked");
@@ -171,7 +171,7 @@ export function valueOf(field: Element, element: Element): unknown {
   }
   // With an action of its own, its value says which entry the user clicked, also without its tick.
   if (field === element && has(field, "value")) return field.value;
-  return choiceOf(groupOf(field, element));
+  return choiceOf(groupOf(field, element).filter((box) => box === field || isOurs(box)));
 }
 
 /** The checkboxes that are one list with this one. One without a value stands for itself, for example in a row. */

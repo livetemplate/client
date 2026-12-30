@@ -15,7 +15,7 @@
 import { LiveTemplateClient } from "../livetemplate-client";
 import { FormDisabler } from "../dom/form-disabler";
 import { FormLifecycleManager } from "../state/form-lifecycle-manager";
-import { holdAttr, releaseAttr } from "../dom/client-owned-state";
+import { releaseAttr } from "../dom/client-owned-state";
 
 type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement;
 
@@ -187,12 +187,10 @@ describe("submit lock survives morphdom", () => {
 
   describe("lvt-form:disable-with button", () => {
     it("stays disabled across a mid-submit render and re-enables on the response", () => {
-      // The delegated submit handler holds the button, then calls setActiveSubmission. This
-      // test stands in for the handler; tests/event-delegation.test.ts covers the handler itself.
+      // This test stands in for the submit handler; tests/event-delegation.test.ts covers the handler itself.
       const manager = new FormLifecycleManager();
       const submit = button();
-      holdAttr(submit, "disabled", "");
-      manager.setActiveSubmission(form(), submit, "Save");
+      manager.setActiveSubmission(form(), submit, "Saving...");
 
       client.updateDOM(wrapper, { 0: "b" });
       expect(button()).toBe(submit);
@@ -211,14 +209,7 @@ describe("submit lock survives morphdom", () => {
     it("keeps the button locked and restores its first label", () => {
       const manager = new FormLifecycleManager();
       const submit = button();
-      // What the delegated submit handler does on each submit: read the label, hold the
-      // button, relabel it, then call setActiveSubmission.
-      const submitOnce = () => {
-        const original = submit.textContent;
-        holdAttr(submit, "disabled", "");
-        submit.textContent = "Saving...";
-        manager.setActiveSubmission(form(), submit, original);
-      };
+      const submitOnce = () => manager.setActiveSubmission(form(), submit, "Saving...");
 
       submitOnce();
       submitOnce(); // e.g. form.requestSubmit() while the first is still in flight
@@ -240,9 +231,7 @@ describe("submit lock survives morphdom", () => {
     it("unlocks the form, and a later render leaves it unlocked", () => {
       const manager = new FormLifecycleManager();
       const submit = button();
-      holdAttr(submit, "disabled", "");
-      submit.textContent = "Saving...";
-      manager.setActiveSubmission(form(), submit, "Save");
+      manager.setActiveSubmission(form(), submit, "Saving...");
 
       // Exactly what the client dispatches from its onDisconnected callback.
       wrapper.dispatchEvent(new Event("lvt:disconnected"));
@@ -293,6 +282,75 @@ describe("submit lock survives morphdom", () => {
       client.updateDOM(wrapper, { s: statics({ disabledInput: true }), 0: "b" });
       expect(releaseAttr(titleInput(), "disabled")).toBe(false);
       expect(titleInput().disabled).toBe(true);
+    });
+  });
+});
+
+describe("a button with disable-with and an update during the wait", () => {
+  const icon = "<svg></svg> ";
+  let client: LiveTemplateClient;
+  let wrapper: HTMLElement;
+  let manager: FormLifecycleManager;
+  const button = () => wrapper.querySelector("button")!;
+
+  describe.each([
+    ["in a form", "<form>", "</form>"],
+    ["outside a form", "<p>", "</p>"],
+  ])("%s", (_name, before, after) => {
+    /** Slot 0 is the content of the button, and slot 1 is a text beside it. */
+    beforeEach(() => {
+      client = new LiveTemplateClient({ logLevel: "silent" });
+      wrapper = document.createElement("div");
+      wrapper.setAttribute("data-lvt-id", "test-button-content");
+      document.body.replaceChildren(wrapper);
+      const s = [`${before}<button lvt-form:disable-with="Working" `, `>`, `</button>${after}<i>`, `</i>`];
+      client.updateDOM(wrapper, { s, 0: "", 1: `${icon}Start`, 2: "a" });
+      manager = new FormLifecycleManager();
+      manager.setActiveSubmission(wrapper.querySelector("form"), button(), "Working");
+      expect(button().innerHTML).toBe("Working");
+    });
+
+    const answer = () => manager.handleResponse({ success: true, errors: {} });
+
+    it("the server writes the same text as disable-with: it stays after the answer", () => {
+      client.updateDOM(wrapper, { 1: "Working" });
+      answer();
+      expect([button().innerHTML, button().disabled]).toEqual(["Working", false]);
+    });
+
+    it("the server writes a different content: it stays after the answer", () => {
+      client.updateDOM(wrapper, { 1: `${icon}Stop` });
+      expect(button().disabled).toBe(true);
+      answer();
+      expect([button().innerHTML, button().disabled]).toEqual([`${icon}Stop`, false]);
+    });
+
+    it("the server writes only beside it: it has its icon after the answer", () => {
+      client.updateDOM(wrapper, { 2: "b" });
+      answer();
+      expect(button().innerHTML).toBe(`${icon}Start`);
+    });
+
+    it.each([
+      ["a refused action", () => manager.handleResponse({ success: false, errors: { a: "no" } })],
+      ["a lost action", () => manager.release(manager.waiting)],
+      ["the end of the connection", () => wrapper.dispatchEvent(new Event("lvt:disconnected"))],
+    ])("%s gives the same nodes back", (_what, end) => {
+      manager.release(manager.waiting);
+      const nodes = Array.from(button().childNodes);
+      manager.setActiveSubmission(wrapper.querySelector("form"), button(), "Working");
+      end();
+      expect(Array.from(button().childNodes)).toEqual(nodes);
+      expect(button().firstChild).toBe(nodes[0]);
+    });
+
+    it("with lvt-ignore no update writes in it, so it has its icon after the answer", () => {
+      manager.release(manager.waiting);
+      client.updateDOM(wrapper, { 0: "lvt-ignore" });
+      manager.setActiveSubmission(wrapper.querySelector("form"), button(), "Working");
+      client.updateDOM(wrapper, { 1: "Stop" });
+      answer();
+      expect(button().innerHTML).toBe(`${icon}Start`);
     });
   });
 });

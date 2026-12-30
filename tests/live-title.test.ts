@@ -49,6 +49,19 @@ describe("LiveTemplateClient live title", () => {
     expect(document.title).toBe("(3) Inbox");
   });
 
+  it("sets it also if a form has the name title, which hides document.title", async () => {
+    await connected();
+    const title = () => Object.getOwnPropertyDescriptor(Document.prototype, "title")!.get!.call(document);
+    // The browser does this, and jsdom does not.
+    Object.defineProperty(document, "title", { value: document.createElement("form"), configurable: true });
+    try {
+      receive({ title: "(3) Inbox" });
+    } finally {
+      delete (document as any).title;
+    }
+    expect(title()).toBe("(3) Inbox");
+  });
+
   it("leaves the title alone when an update carries none", async () => {
     await connected();
     receive({ title: "(3) Inbox" });

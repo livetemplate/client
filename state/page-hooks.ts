@@ -1,4 +1,4 @@
-import { preserveOneShotGuards, reapplyClientOwnedState, recordedIn } from "../dom/client-owned-state";
+import { preserveOneShotGuards, reapplyClientOwnedState, recordedIn, updateContent } from "../dom/client-owned-state";
 import type { UserState } from "../dom/user-state";
 import {
   attributesOf,
@@ -75,7 +75,10 @@ export class PageHooks implements PatchHooks {
       keepAttributes(live, to);
       written = true;
     }
-    if (!this.skip(live)) visitElement(live);
+    if (!this.skip(live)) {
+      visitElement(live);
+      updateContent(live);
+    }
     return written;
   }
 

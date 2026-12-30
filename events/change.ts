@@ -51,7 +51,7 @@ export class ChangeFields {
   }
 
   /** The app gave this part to its script. The app itself can be in such a part of a page. */
-  private isOfScript(field: Element): boolean {
+  isOfScript(field: Element): boolean {
     const part = closest(field, "[lvt-ignore]");
     return !!part && part !== this.root && contains(this.root, part);
   }

@@ -180,7 +180,7 @@ describe("EventDelegator", () => {
     expect(context.setActiveSubmission).toHaveBeenCalledWith(
       form,
       submitButton,
-      "Save"
+      "Saving..."
     );
 
     expect(submitButton.disabled).toBe(true);

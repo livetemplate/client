@@ -1,5 +1,5 @@
 import type { ResponseMetadata } from "../types";
-import { holdAttr, releaseAttr } from "../dom/client-owned-state";
+import { holdAttr, holdContent, releaseAttr, releaseContent } from "../dom/client-owned-state";
 import type { ActionEvent } from "../dom/reactive-attributes";
 import { closest, formElements, resetControl, resetForm } from "../dom/form-methods";
 import { contains, dispatch, documentOf, findOne, get, hasAttribute, isInPage, removeAttribute } from "../utils/read-node";
@@ -12,9 +12,8 @@ interface Submission {
   controls: Element[];
   fieldset: HTMLFieldSetElement | null;
   button: HTMLButtonElement | null;
-  originalButtonText: string | null;
-  /** What the button shows while it waits. */
-  waitingText?: string | null;
+  /** What the button shows while it waits. Null: the button stays as it is. */
+  label: string | null;
   /** The number of its action is this one or a higher one. */
   first: number;
   /** It waits for the answer to its own HTTP request, and takes no other reply. */
@@ -121,7 +120,7 @@ export class FormLifecycleManager {
       controls: [],
       fieldset: null,
       button: null,
-      originalButtonText: null,
+      label: null,
       first: this.user.newest() + 1,
     });
     return this.last;
@@ -132,20 +131,15 @@ export class FormLifecycleManager {
     n: number,
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
-    originalButtonText: string | null
+    label: string | null
   ): number {
     const submission = this.submissions.get(n);
     if (!submission) return n;
     for (const [m, earlier] of this.submissions) {
       if (m >= n || (!(form && form === earlier.form) && !(button && button === earlier.button))) continue;
       // The same lvt-form:disable-with button submitted again while its earlier submission is
-      // still tracked. The caller has already locked and relabelled it, so the restore below
-      // must leave it alone, and the text to restore later is the earlier original — what the
-      // caller read off the button this time is the disable-with label.
-      if (button === earlier.button && originalButtonText !== null && earlier.originalButtonText !== null) {
-        originalButtonText = earlier.originalButtonText;
-        earlier.button = null;
-      }
+      // still tracked. It stays locked, so the release of the earlier one leaves it alone.
+      if (button === earlier.button && label !== null && earlier.label !== null) earlier.button = null;
       // The later submission takes the place of the earlier one. Unlock that one first: its
       // holds would otherwise never be released, and a hold outlives every later render.
       this.release(m);
@@ -157,8 +151,7 @@ export class FormLifecycleManager {
       controls: form ? Array.from(formElements(form)) : [],
       fieldset,
       button,
-      originalButtonText,
-      waitingText: button?.textContent,
+      label,
       isLocked: true,
     });
 
@@ -166,6 +159,10 @@ export class FormLifecycleManager {
     if (form) {
       holdAttr(form, "aria-busy", "true");
       if (fieldset) holdAttr(fieldset, "disabled", "");
+    }
+    if (button && label !== null) {
+      holdAttr(button, "disabled", "");
+      holdContent(button, label);
     }
     const inPage = form ?? button;
     if (inPage) documentOf(inPage).addEventListener("lvt:disconnected", this.onDisconnected, true);
@@ -176,9 +173,9 @@ export class FormLifecycleManager {
   setActiveSubmission(
     form: HTMLFormElement | null,
     button: HTMLButtonElement | null,
-    originalButtonText: string | null
+    label: string | null
   ): number {
-    return this.lock(this.open(form), form, button, originalButtonText);
+    return this.lock(this.open(form), form, button, label);
   }
 
   /** Opens the form of the submission, if no later one took its place. */
@@ -253,7 +250,7 @@ export class FormLifecycleManager {
     }
   }
 
-  private unlock({ form, fieldset: locked, button, originalButtonText, waitingText }: Submission): void {
+  private unlock({ form, fieldset: locked, button, label }: Submission): void {
     if (this.submissions.size === 0) {
       const inPage = form ?? button;
       if (inPage) documentOf(inPage).removeEventListener("lvt:disconnected", this.onDisconnected, true);
@@ -273,12 +270,11 @@ export class FormLifecycleManager {
       }
     }
 
-    if (button && originalButtonText !== null) {
+    if (button && label !== null) {
       if (!releaseAttr(button, "disabled")) {
         button.disabled = false;
       }
-      // An update can have written a newer text of the server.
-      if (button.textContent === waitingText) button.textContent = originalButtonText;
+      releaseContent(button);
     }
     this.user.unlocked();
   }

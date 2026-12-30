@@ -3794,6 +3794,12 @@ describe("the sixth attack", () => {
       ["the field names the Enter", `<form><input name="t" lvt-on:keydown="find" lvt-key="Enter">${button()}</form>`, ["find"]],
       ["the field names the keyup of the Enter", `<form><input name="t" lvt-on:keyup="find" lvt-key="Enter">${button()}</form>`, ["find"]],
       ["an empty lvt-on:click names nothing", `<form><input name="t"><button lvt-on:click="">x</button></form>`, ["submit"]],
+      ["with a Save button the form goes", `<form><input name="t">${button()}<button>Save</button></form>`, ["submit"]],
+      ["also with one outside the form", `<form id="f"><input name="t">${button()}</form><button form="f">Save</button>`, ["submit"]],
+      ["also with an <input> as this button", `<form><input name="t">${button()}<input type="submit"></form>`, ["submit"]],
+      ["a disabled Save button does not count", `<form><input name="t">${button()}<button disabled>Save</button></form>`, ["add"]],
+      ["a button that sends nothing does not count", `<form><input name="t">${button()}<button type="button">y</button></form>`, ["add"]],
+      ["a second button with an action does not count", `<form><input name="t">${button()}${button('name="save"')}</form>`, ["add"]],
       ["a row around the form gets nothing", `<p lvt-on:click="open"><form><input name="t">${button()}</form></p>`, ["add"]],
     ])("%s", (_name, html, expected) => {
       page(html);
@@ -3843,6 +3849,14 @@ describe("the sixth attack", () => {
       expect(sent.length).toBe(count);
     });
 
+    it.each([["outside a form", "", ""], ["in a form", "<form>", "</form>"]])("a list %s has no box from it", (_name, before, after) => {
+      const box = (value: string) => `<input type="checkbox" name="opt" value="${value}">`;
+      page(`${before}${box("a")}${box("b")}<div lvt-ignore><input type="checkbox" name="opt" value="script" checked></div>${after}`, withChange);
+      click($("input"));
+      wait(0);
+      expect(data()).toEqual([{ opt: ["a"] }]);
+    });
+
     it("a script puts the field in it while the save waits", () => {
       page(`<div lvt-ignore></div><input name="a">`, withChange);
       type($("input"), "x");
@@ -3859,6 +3873,19 @@ describe("the sixth attack", () => {
       type($("input"), "x");
       wait(300);
       expect(data()).toEqual([{ a: "x" }]);
+    });
+
+    it("a field with the text of a password saves itself, but not with data-lvt-redact", () => {
+      const both = (attrs = "") => `<input type="password" name="password"><input name="password_text" ${attrs}>`;
+      page(both(), withChange);
+      type($("[name=password_text]"), "secret");
+      wait(300);
+      expect(data()).toEqual([{ password_text: "secret" }]);
+      sent = [];
+      page(both(`data-lvt-redact="password_text"`), withChange);
+      type($("[name=password_text]"), "secret");
+      wait(300);
+      expect(sent).toEqual([]);
     });
 
     it("the submit of the form still has the field", () => {

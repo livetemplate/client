@@ -1965,8 +1965,8 @@ export class LiveTemplateClient {
 
   /** `send` opened the entry of the form, and the events code locks it then. */
   private readonly lockedForms: Forms = {
-    setActiveSubmission: (form, button, text, act) =>
-      this.formLifecycleManager.lock(this.submissionOf.get(act) ?? this.formLifecycleManager.open(form), form, button, text),
+    setActiveSubmission: (form, button, label, act) =>
+      this.formLifecycleManager.lock(this.submissionOf.get(act) ?? this.formLifecycleManager.open(form), form, button, label),
     handleResponse: (meta, submission) => this.formLifecycleManager.handleResponse(meta, submission),
     release: (submission) => this.formLifecycleManager.release(submission),
   };
@@ -2771,7 +2771,7 @@ export class LiveTemplateClient {
   }
 
   private setDocumentTitle(title: string): void {
-    if (this.ownsPage) document.title = title;
+    if (this.ownsPage) Reflect.set(Document.prototype, "title", title, document); // a form with the name "title" hides document.title
   }
 
   /**

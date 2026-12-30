@@ -6,7 +6,7 @@ import type { Logger } from "../../utils/logger";
 export interface DelegationContext extends EventDelegationContext {
   send(message: any, submission?: number): void;
   sendHTTPMultipart(form: HTMLFormElement, action: string, data: FormData, submission?: number, dialog?: boolean): void;
-  setActiveSubmission(form: HTMLFormElement | null, button: HTMLButtonElement | null, text: string | null): number | void;
+  setActiveSubmission(form: HTMLFormElement | null, button: HTMLButtonElement | null, label: string | null): number | void;
   triggerPendingUploads(name: string, input: HTMLInputElement): void;
   hasTransport(): boolean;
 }
@@ -26,9 +26,9 @@ export class Delegation extends EventDelegator {
     client.uploadHandler.triggerPendingUploads = (name: string, input: HTMLInputElement) => mocks.triggerPendingUploads(name, input);
     const forms = client.formLifecycleManager;
     const lock = forms.lock.bind(forms);
-    forms.lock = (n: number, form: HTMLFormElement | null, button: HTMLButtonElement | null, text: string | null) => {
-      mocks.setActiveSubmission(form, button, text);
-      return lock(n, form, button, text);
+    forms.lock = (n: number, form: HTMLFormElement | null, button: HTMLButtonElement | null, label: string | null) => {
+      mocks.setActiveSubmission(form, button, label);
+      return lock(n, form, button, label);
     };
     Object.defineProperty(client, "transportChosen", { get: () => mocks.hasTransport() });
   }
