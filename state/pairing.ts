@@ -73,10 +73,7 @@ export class Pairing {
       const places = new Map<string, Element[]>();
       for (const el of live) {
         const k = what(el);
-        if (k === undefined) continue;
-        const same = places.get(k);
-        if (same) same.push(el);
-        else places.set(k, [el]);
+        if (k !== undefined) push(places, k, el);
       }
       left = left.filter((el) => {
         const k = what(el);
@@ -171,10 +168,7 @@ export class Pairing {
     const places = new Map<string, number[]>();
     left.forEach((el, j) => {
       if (keys[j] === undefined && n * m <= MOST) return;
-      const k = `${nameOf(el)} ${keys[j] ?? ""}`;
-      const same = places.get(k);
-      if (same) same.push(j);
-      else places.set(k, [j]);
+      push(places, `${nameOf(el)} ${keys[j] ?? ""}`, j);
     });
     for (let i = start; places.size > 0 && i < end; i++) {
       if (found[i]) continue;
@@ -217,4 +211,11 @@ export function heaviestRun(order: number[], weight: (i: number) => number): Set
   const run = new Set<number>();
   for (let i = last; i >= 0; i = before[i]) run.add(i);
   return run;
+}
+
+/** Adds a value to the list of a key. */
+export function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const values = map.get(key);
+  if (values) values.push(value);
+  else map.set(key, [value]);
 }

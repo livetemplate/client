@@ -143,6 +143,12 @@ export function childAround(parent: Element, n: Node): Element | null {
   return child as Element | null;
 }
 
+/** The node itself, or the nearest one around it, that is one of these. */
+export function nearest<T extends Node>(n: Node, nodes: { has(n: T): boolean }): T | undefined {
+  for (let at: Node | null = n; at; at = parentOf(at)) if (nodes.has(at as T)) return at as T;
+  return undefined;
+}
+
 /** Whether two elements have the same attributes, in the same order. */
 export function sameAttributes(a: Element, b: Element): boolean {
   if (!hasAttributes(a) && !hasAttributes(b)) return true;
