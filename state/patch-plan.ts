@@ -26,6 +26,7 @@ import {
   matches,
   nameOf,
   namespaceOf,
+  nearest,
   nextElementOf,
   nextOf,
   nodesIn,
@@ -40,7 +41,7 @@ import {
 import { takeMarks, type Marks, type Part, type RowsPart } from "./marks";
 import { rowKey } from "./merge";
 import type { PageMemory } from "./page-memory";
-import { Pairing, type Wanted } from "./pairing";
+import { Pairing, push, type Wanted } from "./pairing";
 import type { PatchHooks } from "./patch";
 import { fullHTML, type Rendered, type RowPlan } from "./render";
 import type { RowForm } from "./row-element";
@@ -98,9 +99,7 @@ export class PageBefore {
   /** Whether a script took this element out of the page and put it back, alone or with those around it. */
   isBack(el: Element): boolean {
     const { back } = this.memory;
-    if (back.size === 0) return false;
-    for (let n: Node | null = el; n; n = parentOf(n)) if (back.has(n)) return true;
-    return false;
+    return back.size > 0 && !!nearest(el, back);
   }
 
   /** Whether an equal element can still need a write. */
@@ -124,9 +123,7 @@ export class PageBefore {
 
   /** Whether the content of an element can be older than the old tree. */
   isUnsure(el: Element): boolean {
-    if (this.refused.size === 0) return false;
-    for (let n: Node | null = el; n; n = parentOf(n)) if (this.refused.has(n as Element)) return true;
-    return false;
+    return this.refused.size > 0 && !!nearest(el, this.refused);
   }
 }
 
@@ -219,6 +216,13 @@ interface Fit extends Found {
   placeTells: boolean;
 }
 
+/** The page has them all, and a script moved some. */
+interface Moved extends Found {
+  /** The place of each row in the page. */
+  places: Int32Array;
+  others: Element[];
+}
+
 interface Pairs {
   /** The elements of the page, by those of the new HTML. */
   pairs: Map<Element, Element>;
@@ -277,7 +281,7 @@ export class Plan {
   readonly listsIn = new Map<Element, Element[]>();
   private readonly visited = new Set<Element>();
   /** The elements whose children change places. */
-  readonly sorted: Element[] = [];
+  readonly sorted: { live: Element; places: Place[] }[] = [];
 
   /** How often the page or the new HTML has the key of a field. */
   private fields: Map<string, number> | undefined;
@@ -472,8 +476,7 @@ export class Plan {
   }
 
   private isInRow(to: Element): boolean {
-    for (let n: Node | null = to; n; n = parentOf(n)) if (this.marks?.rows.has(n as Element)) return true;
-    return false;
+    return !!this.marks && !!nearest(to, this.marks.rows);
   }
 
   private look(els: Iterable<Element>): void {
@@ -590,7 +593,7 @@ export class Plan {
       drag!.owe();
     }
     let last = -1;
-    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push(live);
+    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push({ live, places });
     return { live, to, texts: [], plans: [], places, end: texts, gone };
   }
 
@@ -727,14 +730,14 @@ export class Plan {
    * The usual case after a drag: the page has all rows of one list, and a script moved some.
    * The rows are known, or each of them has its own key. It looks at each element one time.
    */
-  private sortedRows(live: Element, units: Unit[], lists: KnownRows): (Found & { places: Int32Array; others: Element[] }) | undefined {
+  private sortedRows(live: Element, units: Unit[], lists: KnownRows): Moved | undefined {
     const [unit] = units;
     if (units.length !== 1 || unit.kind !== "list" || this.adoptedLive.size > 0) return undefined;
     const known = lists.get(unit.list);
     return known ? this.rowsByElement(live, known) : this.rowsByKey(live, this.lists[unit.list]);
   }
 
-  private rowsByElement(live: Element, known: (Element | undefined)[]): (Found & { places: Int32Array; others: Element[] }) | undefined {
+  private rowsByElement(live: Element, known: (Element | undefined)[]): Moved | undefined {
     const { places, others } = walkRows(live, known, (el) => el);
     for (let i = places.indexOf(-1); i >= 0; i = places.indexOf(-1, i + 1)) {
       const row = known[i];
@@ -746,7 +749,7 @@ export class Plan {
     return { before: [known], keysTell: true, places, others: [...others.keys()] };
   }
 
-  private rowsByKey(live: Element, plan: RowPlan): (Found & { places: Int32Array; others: Element[] }) | undefined {
+  private rowsByKey(live: Element, plan: RowPlan): Moved | undefined {
     const { old, key, form } = plan;
     if (!old || !key || this.memory.hadRows(live)) return undefined;
     const keys = old.d.map((_: unknown, i: number) => this.keyThen(plan, i));
@@ -1046,8 +1049,9 @@ export class Plan {
   /**
    * Whether the update puts back what a script changed in the rows of this list. Only a
    * list whose rows are known by a data-key, with no list in them and no text between them,
-   * is left alone, and only if the update itself says which of its rows changed. Page scripts depend on both: a button that says
-   * "Adding..." goes back, and a translated row stays when a new one comes.
+   * is left alone, and only if the update itself says which of its rows changed. Page scripts
+   * depend on both: a button that says "Adding..." goes back, and a translated row stays when
+   * a new one comes.
    */
   private comparesRows(plan: RowPlan, live: Element): boolean {
     let compares = this.compares.get(plan);
@@ -1185,10 +1189,7 @@ export class Plan {
         for (const el of findFrom(top, this.pairing.keyed)) {
           const key = this.pairing.keyOf(el);
           if (key === undefined || CHOICES.has(nameOf(el))) continue;
-          const k = `${namespaceOf(el)} ${nameOf(el)} ${key}`;
-          const same = into.get(k);
-          if (same) same.push(el);
-          else into.set(k, [el]);
+          push(into, `${namespaceOf(el)} ${nameOf(el)} ${key}`, el);
         }
       }
     };
@@ -1274,10 +1275,7 @@ export class Plan {
 
   /** The new part that an element of the new HTML comes with. */
   private topOf(el: Element): Element | undefined {
-    for (let n: Node | null = el; n; n = parentOf(n)) {
-      if (this.fresh.has(n as Element)) return n as Element;
-    }
-    return undefined;
+    return nearest(el, this.fresh);
   }
 }
 
@@ -1348,12 +1346,6 @@ class PageRows {
 }
 
 const statics = (to: Element): Part[] => elementsIn(to).map((el) => ({ kind: "static", el }));
-
-function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const values = map.get(key);
-  if (values) values.push(value);
-  else map.set(key, [value]);
-}
 
 /** Adds a node and those around it, up to `root`. */
 function addPath(paths: Set<Node>, from: Node | null, root: Node): void {

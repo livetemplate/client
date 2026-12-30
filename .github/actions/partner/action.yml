@@ -1,0 +1,31 @@
+name: Check out a partner
+description: >
+  Checks out another repository of LiveTemplate, on the branch with the same
+  name as the one under test if it has one, and else on its default branch.
+inputs:
+  repository:
+    description: livetemplate, lvt or docs
+    required: true
+  path:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: livetemplate/${{ inputs.repository }}
+        path: ${{ inputs.path }}
+
+    - shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        REF: refs/heads/${{ github.head_ref || github.ref_name }}
+      run: |
+        code=0
+        git ls-remote --exit-code origin "$REF" || code=$?
+        case $code in
+          0) git fetch --depth=1 origin "$REF" && git checkout --detach FETCH_HEAD ;;
+          2) echo "no $REF here, so this is the default branch" ;; # ls-remote found nothing
+          *) exit "$code" ;;
+        esac
+        git log -1 --oneline

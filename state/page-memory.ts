@@ -1,6 +1,6 @@
 import type { TreeNode } from "../types";
 import type { NodeKeys } from "../utils/node-key";
-import { contains, isInPage, parentOf } from "../utils/read-node";
+import { contains, isInPage, nearest } from "../utils/read-node";
 
 /** What Patch remembers of one page. */
 export class PageMemory {
@@ -76,11 +76,7 @@ export class PageMemory {
   /** Scripts changed the children of these elements. Without a list, they can have changed any. */
   touch(parents: Iterable<Node> | undefined): void {
     if (!parents) this.seen = new WeakSet();
-    else {
-      for (const parent of parents) {
-        this.touched.add(parent);
-      }
-    }
+    else for (const parent of parents) this.touched.add(parent);
   }
 
   /** The next compare gives these elements the order of the server, also where a script sorted them. */
@@ -110,12 +106,8 @@ export class PageMemory {
 
   /** An update compared what is in `root`, but not what is in these rows. */
   compared(root: Element, without: Set<Node>): void {
-    const isIn = (n: Node): boolean => {
-      for (let at: Node | null = n; at; at = parentOf(at)) if (without.has(at)) return true;
-      return false;
-    };
     this.serverOrder.clear();
-    for (const n of this.changed) if (without.size === 0 || (contains(root, n) ? !isIn(n) : !isInPage(n))) this.changed.delete(n);
+    for (const n of this.changed) if (without.size === 0 || (contains(root, n) ? !nearest(n, without) : !isInPage(n))) this.changed.delete(n);
     for (const n of this.back) {
       if (![...without].some((row) => contains(n, row) || contains(row, n))) this.back.delete(n);
     }

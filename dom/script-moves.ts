@@ -26,8 +26,8 @@ export class ScriptMoves {
   private readonly owed = new Set<Node>();
   private keys: EventTarget | undefined;
   private isDown = false;
-  /** A drag of the browser cancels the pointer while the button is still down. */
-  private isNative = false;
+  /** The start of a drag of the browser. If the page permits it, the pointer is cancelled while the button is still down. */
+  private native: Event | undefined;
   private stop: (() => void) | undefined;
   /** While the client itself moves elements. */
   paused = false;
@@ -51,8 +51,9 @@ export class ScriptMoves {
     };
     const on: [string, (e: Event) => void][] = [
       ["pointerdown", (e) => {
-        this.isDown = true;
-        this.isNative = false;
+        // A menu of the browser can take the release of the right button.
+        this.isDown = (e as PointerEvent).button === 0;
+        this.native = undefined;
         this.keys = undefined;
         start(e);
       }],
@@ -64,9 +65,9 @@ export class ScriptMoves {
         start(e);
       }],
       ["pointerup", release],
-      ["pointercancel", () => this.isNative || release()],
+      ["pointercancel", () => (this.native && !this.native.defaultPrevented) || release()],
       ["dragstart", (e) => {
-        this.isNative = true;
+        this.native = e;
         // An update can take the row out of the page, and then the window does not hear of the end.
         if (e.target) call(e.target, "addEventListener", "dragend", release, { once: true });
       }],

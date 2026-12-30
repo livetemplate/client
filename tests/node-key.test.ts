@@ -2,17 +2,12 @@
  * Which elements have a key: any element with a data-key, and a row whose list has
  * the id as its key. Core and the client must find the same key.
  */
-import { existsSync, readFileSync } from "fs";
-import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { KEY_ATTRIBUTES, keyAttribute } from "../utils/node-key";
+import { itWithCore, readCore } from "./helpers/core";
 
-const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
-const saved = fixtures && join(fixtures, "..", "key-attributes.json");
-const required = process.env.LIVETEMPLATE_FIXTURES_REQUIRED === "1";
-
-(required || (saved && existsSync(saved)) ? it : it.skip)("has the key attributes of core", () => {
-  expect(JSON.parse(readFileSync(saved!, "utf8"))).toEqual(KEY_ATTRIBUTES);
+itWithCore("has the key attributes of core", () => {
+  expect(JSON.parse(readCore("testdata/key-attributes.json"))).toEqual(KEY_ATTRIBUTES);
 });
 
 describe("keyAttribute", () => {

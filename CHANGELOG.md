@@ -13,10 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A click right after a phone or a laptop wakes up is not lost.** It waits until the client has a new transport, and then it goes over HTTP, while the WebSocket opens. Before, a click in the first moment got an error.
 - **If the first request without a WebSocket fails, a page with "Loading" does not stay.** The client asks again after 1, 2 and 4 seconds, and then with longer pauses of at most 30 seconds. The page and the typed text stay until a good answer. The browser loads the page again for an error that stays: a 4xx at once, and a 500 after the third try. A 502, 503 or 504 gets five tries, which is about half a minute. This is only for a page whose `Mount` calls `Async`, in a core that supports it.
 - **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 if an action calls `ctx.EndSession()`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
+  - A tab that slept or had no network at the sign-out does the same when it wakes. Core refuses it, with the code 4001 or with the status 410 and the header `X-Lvt-Ended`. The client then empties the page at once. It drops the saves that wait, the chosen files and the events with `lvt-mod:debounce`.
+  - The page that signs out itself stays. The client drops the typed text and the chosen files there.
   - It never sends a form again, and it does not stop a page load that already runs.
-  - An app inside a page that it does not own, with `embedded: true`, connects again and does not load that page.
+  - An app inside a page that it does not own, with `embedded: true`, empties itself and connects again. It does not load that page.
   - Older clients connect again after up to 20 seconds, or at the next click. Then a field with the cursor can keep its text.
   - `lvt:disconnected` and `onDisconnect` come as after each other close. All other close codes work as before, also 4000 of `LiveHandler.Close`.
+
+### Security
+
+- **The value of a `data-lvt-redact` field no longer shows for the next person.** The client kept it in `localStorage`, for all tabs and without an end. So the next person at the same browser saw it, also in a new tab.
+  - Now it is in `sessionStorage`. It goes away when the tab closes, and after `ctx.EndSession()` in a core that supports it.
+  - A second tab no longer shows the value, and the user must type it there again. It stays after a reload.
+  - At the start, the client removes the values that an older client left in `localStorage`.
+  - After a sign-out without `ctx.EndSession()`, the value stays until the tab closes.
 
 ### Fixed
 
@@ -137,6 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The caret stays with its word** when the server changes the text of the field. The scroll position of a `<textarea>` stays too.
 - **The server can change an attribute that `lvt-el:setAttr` or `lvt-el:toggleAttr` set.** The value of the client stayed for good.
 - **A page with a `<script>` in it is read as the browser reads it.** After an update, a `<table>` after an open `<p>` was in that `<p>`, and a `<noscript>` with `&amp;` had the wrong text.
+- **The page keeps its scroll position after a sort.** Before, the browser could follow one row to its new place, so the page jumped. This is also so for a box with a scrollbar. It is also so for a box with `flex-direction: column-reverse`, and if a script of the page reads the layout during the update.
 - **A row that moves keeps its scroll position and the page in its `<iframe>`.** This needs a browser with `moveBefore`, such as Chrome 133.
 - **Rows without an end tag stay correct.** If the rows of a list have no `</li>` or `</tr>`, an update could write the text after the list two times, or lose it. This is legal HTML, so it now works as other lists do.
 - **A `<select>` keeps the option that the user chose when a list changes.** The choice could go to a different option when rows moved, or when the option went to a different place.
@@ -192,6 +203,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The client compares the page with its own code, and no longer with morphdom.** So the npm package has no dependencies. An element with a `data-key`, or a row whose list has an `id` as its key, stays the same one if the key is the same. Any other element stays if it comes from the same place in the template. A new row with a `data-key` is always a new element. Before, it could get the element and the typed text of a row that went.
 - **An open popover changes at once.** Before, the client left all of it as it was until the popover closed, apart from the rows of a list. It stays open while its content changes. To keep the content of an open popover as it is, put `lvt-guard` on it and cancel `lvt:before-update`.
 - **The list of the server wins over rows that a script of the page added.** Such a row now goes with the next update that changes the page. To keep it, put `lvt-ignore` on the element around the list, or `lvt-guard` with a listener that cancels `lvt:before-update`. If a script moved the rows of the server, for example in a drag, the next update puts them in the sequence of the server. This also applies to a card that a script moved to a different list.
+- **A listener of `lvt:before-update` must not change the page.** The client plans the update before it changes the page, and the event comes in this plan. If a listener removes or empties a row, the text that the user typed there can go away. If it writes a text, this text can stay. Before, the update repaired both. Cancel the event, or write in `event.detail.to`, which is the new element. To change the page after an update, listen for `lvt:updated`.
 - **An update takes back what a script changed on the page, as before.** For example, the text "Adding..." of a button goes, and a script that formats prices after each update always gets the text of the server.
   - As before, a row with a `data-key` keeps the change while an update only changes other rows of its list. A row that is known by its `id` does not keep it.
   - **As before, a row can stay as the script left it.** Its list must be directly in the template of the page, its rows must have a key and no list inside, and the update must change only rows of lists. So a translated row stays when a new row comes.

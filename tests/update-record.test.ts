@@ -9,6 +9,7 @@ import { join } from "path";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { executeAction } from "../dom/reactive-attributes";
 import type { UpdateRules } from "../types";
+import { itWithCore, readCore } from "./helpers/core";
 
 const LI = ['<li data-key="', '">', "</li>"];
 const rowsOf = (...keys: string[]) => keys.map((k) => ({ 0: k, 1: `text ${k}` }));
@@ -109,11 +110,9 @@ describe("updateDOM returns the rules that decided", () => {
   });
 });
 
-// Core refuses a rule that its list does not have. The tests of the pair set
-// LIVETEMPLATE_FIXTURES_DIR, see wire-fixtures.test.ts.
-const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
-(fixtures ? it : it.skip)("the ids of the rules are the ones in core's inspect/stages.json", () => {
-  const stages = JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"));
+// Core refuses a rule that its list does not have.
+itWithCore("the ids of the rules are the ones in core's inspect/stages.json", () => {
+  const stages = JSON.parse(readCore("inspect/stages.json"));
   const lists = stages.find((s: any) => s.ID === "patch").Lists;
   const all = stages.find((s: any) => s.ID === "render").Lists.concat(lists);
   const ids = all.filter((l: any) => "wyzh".includes(l.ID)).flatMap((l: any) => l.Rules.map((r: any) => r.ID));
@@ -124,10 +123,10 @@ const fixtures = process.env.LIVETEMPLATE_FIXTURES_DIR;
   expect([...new Set(source.match(/(?<=")[wyzh]\d+(?=")/g))].sort()).toEqual(ids.sort());
 });
 
-(fixtures ? it : it.skip)("the code of each rule of the client is there", () => {
+itWithCore("the code of each rule of the client is there", () => {
   const code: { File: string; Func: string }[] = [];
   const read = (file: string) => readFileSync(join(__dirname, "..", file), "utf8");
-  JSON.parse(readFileSync(join(fixtures!, "../../inspect/stages.json"), "utf8"), (_key, value) => {
+  JSON.parse(readCore("inspect/stages.json"), (_key, value) => {
     if (value?.File?.endsWith(".ts")) code.push(value);
     return value;
   });
@@ -228,7 +227,7 @@ describe("with a number, the client sends back what it did", () => {
 
   it("never sends the text of a redacted element", () => {
     const secret = "my secret";
-    localStorage.setItem("lvt-redact:w:token", secret);
+    sessionStorage.setItem("lvt-redact:w:token", secret);
     const first = { s: [`<p>`, `</p><span data-lvt-redact="token" class="`, `">`, `</span>`], 0: "1", 1: "a", 2: "" };
     receive({ tree: first, number: after + 1 });
     expect(wrapper.querySelector("span")!.textContent).toBe(secret);
@@ -238,7 +237,7 @@ describe("with a number, the client sends back what it did", () => {
     expect(wrapper.querySelector("span")).toBeNull();
     expect(sent).toHaveLength(4);
     expect(JSON.stringify(sent)).not.toContain(secret);
-    localStorage.clear();
+    sessionStorage.clear();
   });
 
   it.each([
@@ -248,7 +247,7 @@ describe("with a number, the client sends back what it did", () => {
     ["goes with its parent, after another change", { 0: { s: ["<i>", "</i>"], 0: "x" } }],
   ])("never sends the text of an element that %s", (_name, change) => {
     const secret = "my secret";
-    localStorage.setItem("lvt-redact:w:token", secret);
+    sessionStorage.setItem("lvt-redact:w:token", secret);
     const box = { s: [`<span data-lvt-redact="token">`, "</span>"], 0: "hidden" };
     receive({ tree: { s: ["<div>", "</div>"], 0: box }, number: after + 1 });
     expect(wrapper.textContent).toBe(secret);
@@ -256,7 +255,7 @@ describe("with a number, the client sends back what it did", () => {
     expect(wrapper.textContent).not.toContain(secret);
     expect(sent).toHaveLength(2);
     expect(JSON.stringify(sent)).not.toContain(secret);
-    localStorage.clear();
+    sessionStorage.clear();
   });
 
   it("sends no page that is larger than core takes", () => {

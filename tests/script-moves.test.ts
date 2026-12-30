@@ -383,6 +383,28 @@ describe("rows that a script moved go back if the server refuses the action", ()
 
     beforeEach(() => push({ 1: rows("6", "7") }));
 
+    it("is not held after a press of the right button, whose release a menu can take", async () => {
+      on(row("2"), "pointerdown", { button: 2 });
+      list("b").append(row("2"));
+      await tick();
+      push({ 1: rows("6", "7", "8") });
+      expect(both()).toBe("1,2,3|6,7,8");
+    });
+
+    it.each([
+      ["held after the browser started a drag", false, "1,3|6,7,2,8"],
+      ["not held if the page cancelled the drag of the browser", true, "1,2,3|6,7,8"],
+    ])("is %s, when the pointer is cancelled", async (_, isCancelled, want) => {
+      if (isCancelled) row("2").addEventListener("dragstart", (e) => e.preventDefault());
+      press(row("2"));
+      on(row("2"), "dragstart");
+      list("b").append(row("2"));
+      await tick();
+      on(row("2"), "pointercancel");
+      push({ 1: rows("6", "7", "8") });
+      expect(both()).toBe(want);
+    });
+
     it.each([
       ["its new list gets a row", { 1: rows("6", "7", "8") }, "1,3|6,2,7,8"],
       ["its new list loses a row", { 1: rows("7") }, "1,3|2,7"],

@@ -20,12 +20,15 @@ import {
   isInPage,
   moveNode,
   nameOf,
+  nearest,
   nextOf,
   parentElementOf,
   parentOf,
   previousOf,
+  rectOf,
   removeNode,
   sameAttributes,
+  scrollTopOf,
   set,
   setAttribute,
   textOf,
@@ -111,13 +114,10 @@ export function patch(
     const children = plan.planChildren(live, to, false, page.isUnsure(live));
     plan.acrossParents();
     if (plan.takesElementsAway) hooks.fields.leaving(live);
-    const scrolled = scrolledAround(plan.sorted);
+    holdScroll(plan.sorted);
     const change = new Change(plan, page);
     if (children) change.children(children);
     change.finish();
-    for (const { el, top, seen } of scrolled) {
-      if (seen.some(isSorted) && get(el, "scrollTop") !== top) call(el, "scrollTo", { top, behavior: "instant" });
-    }
     memory.compared(live, page.kept);
     if (!rendered || rendered.marks + rendered.lists.length === 0) memory.sawAll();
     if (change.isOnlyTexts && !plan.changesDrawn) wrote = change.texts;
@@ -126,49 +126,76 @@ export function patch(
   return wrote;
 }
 
-interface Scrolled {
-  el: Element;
-  top: number;
-  /** In each list in it, the rows down to the one that the user sees at the top. */
-  seen: Element[][];
+/** Elements that keep their scroll position until the next frame. */
+let hold: { readonly els: ReadonlySet<Element>; end(): void } | undefined;
+
+/**
+ * These elements keep their scroll position when the browser makes the next layout. To read or
+ * write the position after the change makes that layout at once, and in a long list it takes most
+ * of the time. It starts before the change, because a script of the page can read the layout during
+ * the change. An animation, because it changes no attribute that the page or the client watches.
+ */
+function holdScroll(sorted: Plan["sorted"]): void {
+  // Nobody saw the page since the last sort. To look where its rows are now needs a layout.
+  if (sorted.length > 0 && sorted.every(({ live }) => hold && nearest(live, hold.els))) return;
+  hold?.end();
+  const els = scrolledAround(sorted);
+  if (els.size === 0 || !("animate" in Element.prototype)) return;
+  const holds = Array.from(els, (el) => call(el, "animate", { overflowAnchor: ["none", "none"] }, { duration: 1e9 }));
+  const frame = requestAnimationFrame(() => hold?.end());
+  hold = {
+    els,
+    end() {
+      hold = undefined;
+      cancelAnimationFrame(frame);
+      els.forEach(scrollTopOf); // the layout, which comes now in any case
+      for (const one of holds) one.finish();
+    },
+  };
 }
 
 /**
- * What the user scrolled around these lists. When a row comes above the user, the browser
- * keeps the row at the top where it is. After a sort it does so too, and then the page
- * jumps to the place where this row went.
+ * What the user scrolled around these lists, if a row above the user comes below. When a row
+ * comes above the user, the browser keeps the row at the top where it is. After a sort it does
+ * so too, and then the page jumps to the place where this row went.
  */
-function scrolledAround(lists: Element[]): Scrolled[] {
-  const found = new Map<Element, Scrolled>();
-  for (const list of lists) {
-    for (let el: Element | null = list; el; el = parentElementOf(el)) {
-      let scrolled = found.get(el);
-      if (!scrolled) {
-        const top = get(el, "scrollTop");
-        if (top <= 0) continue;
-        found.set(el, (scrolled = { el, top, seen: [] }));
-      }
-      const edge = el === documentOf(el).scrollingElement ? 0 : call(el, "getBoundingClientRect").top;
-      scrolled.seen.push(rowsDownTo(list, edge));
+function scrolledAround(sorted: Plan["sorted"]): Set<Element> {
+  const found = new Set<Element>();
+  for (const { live, places } of sorted) {
+    for (let el: Element | null = live; el; el = parentElementOf(el)) {
+      // The position in a box with `column-reverse` is below zero.
+      if (!found.has(el) && scrollTopOf(el) !== 0 && isSorted(rowsDownTo(live, el), places)) found.add(el);
     }
   }
-  return [...found.values()];
+  return found;
 }
 
-/** Whether a row that was above the last one is now below it. */
-function isSorted(rows: Element[]): boolean {
-  const last = rows[rows.length - 1];
-  if (!last || !isInPage(last)) return false;
-  return rows.some((row) => isInPage(row) && (call(last, "compareDocumentPosition", row) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+/** Whether one of the rows comes after the last one. */
+function isSorted(rows: Element[], places: Place[]): boolean {
+  const last = rows.pop();
+  const above = new Set(rows);
+  let isPast = false;
+  for (const { run, live } of places) {
+    for (const el of run ?? [live]) {
+      if (!el) continue;
+      if (isPast && above.has(el)) return true;
+      isPast ||= el === last;
+    }
+  }
+  return false;
 }
 
-/** The children from the first one to the one at the edge. They come from the top to the bottom. */
-function rowsDownTo(list: Element, edge: number): Element[] {
+/** The children from the first one to the one at the edge of the box: its top, or its bottom if the list goes up. */
+function rowsDownTo(list: Element, box: Element): Element[] {
   const rows = elementsIn(list);
+  const isPage = box === documentOf(box).scrollingElement;
+  const goesUp = getComputedStyle(list).flexDirection === "column-reverse";
+  const edge = goesUp ? (isPage ? get(box, "clientHeight") : rectOf(box).bottom) : isPage ? 0 : rectOf(box).top;
   let [from, to] = [0, rows.length];
   while (from < to) {
     const middle = (from + to) >> 1;
-    if (call(rows[middle], "getBoundingClientRect").bottom > edge) to = middle;
+    const { top, bottom } = rectOf(rows[middle]);
+    if (goesUp ? top < edge : bottom > edge) to = middle;
     else from = middle + 1;
   }
   return rows.slice(0, from + 1);
@@ -176,10 +203,11 @@ function rowsDownTo(list: Element, edge: number): Element[] {
 
 /** Writes one element as the hooks permit. True if it wrote attributes, or if the page refused it. `inside` changes its content, if there is something to change. */
 function writeElement(
-  { live, to, refused, differs, field, draws }: ElementPlan,
+  plan: ElementPlan,
   { hooks, memory }: PageBefore,
   inside?: (redrawn: boolean) => void
 ): boolean {
+  const { live, to, refused, differs, field } = plan;
   if (refused) {
     memory.refuse(live, refused);
     return true;
@@ -187,7 +215,7 @@ function writeElement(
   const newAttributes = differs && !sameAttributes(live, to);
   if (newAttributes) hooks.before(live, to);
   const write = (): void => {
-    const redrawn = newAttributes && copyTo(live, to, draws);
+    const redrawn = newAttributes && copyTo(plan);
     inside?.(redrawn);
   };
   if (field) hooks.fields.update(live, to, write);
@@ -195,17 +223,39 @@ function writeElement(
   return newAttributes;
 }
 
-/** Gives `live` the attributes of `to`. True if this made a custom element change its own content. */
-function copyTo(live: Element, to: Element, draws: boolean): boolean {
+/**
+ * Gives an element the attributes of the new HTML. True if this made a custom element change its own
+ * content in a way that the plan does not know. An attribute or a text that the plan writes too gets
+ * the value of the plan after this.
+ */
+function copyTo(plan: ElementPlan): boolean {
+  const { live, to, draws } = plan;
   const beside = [previousOf(live), nextOf(live)];
   const copy = (): void => {
     copyAttributes(live, to);
     if (previousOf(live) !== beside[0] || nextOf(live) !== beside[1]) drawsBeside(live);
   };
-  if (draws && firstElementOf(live)) return changesBy(live, copy).some(({ type, target }) => type !== "attributes" || target !== live);
+  if (draws && firstElementOf(live)) {
+    const changes = changesBy(live, copy).filter(({ type, target }) => type !== "attributes" || target !== live);
+    if (changes.length === 0 || changes.some(({ type }) => type === "childList")) return changes.length > 0;
+    const planned = new Set<Node>();
+    notePlanned(plan.inside, planned);
+    return changes.some(({ target }) => !planned.has(target));
+  }
   const text = draws ? textOf(live) : null;
   copy();
   return draws && (firstElementOf(live) !== null || textOf(live) !== text);
+}
+
+/** The elements and the texts that a plan writes. */
+function notePlanned(plan: ChildrenPlan | undefined, into: Set<Node>): void {
+  if (!plan) return;
+  for (const [text] of plan.texts) into.add(text);
+  for (const one of plan.places?.map((place) => place.plan) ?? plan.plans) {
+    if (!one || one.refused) continue;
+    if (one.differs && !one.field) into.add(one.live);
+    notePlanned(one.inside, into);
+  }
 }
 
 /** Carries out a plan. A script of the page can run here, and move or remove elements. */

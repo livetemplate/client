@@ -1,5 +1,3 @@
-import { existsSync, readdirSync, readFileSync } from "fs";
-import { join } from "path";
 import { decode } from "../state/decode";
 import { mark } from "../state/marks";
 import { merge, type Merged } from "../state/merge";
@@ -8,6 +6,7 @@ import { CONTENT, scan } from "../state/html-scanner";
 import { rowForm } from "../state/row-element";
 import { TreeRenderer } from "../state/tree-renderer";
 import type { TreeNode } from "../types";
+import { needSavedUpdates, savedUpdates } from "./helpers/core";
 
 const TOKEN = /\[(\w+):/.exec(mark(0, ""))![1];
 const NUMBER = new RegExp(` data-lvt-row="${TOKEN}:(\\d+):(\\d+):(\\d+)"`, "g");
@@ -207,16 +206,10 @@ const step = (tree: TreeNode, message: TreeNode) => {
 const htmlsOf = ({ slots }: Rendered): string[] => slots.map(({ html }) => html);
 const count = (html: string, pattern: RegExp): number => [...html.matchAll(pattern)].length;
 
-const dir = process.env.LIVETEMPLATE_FIXTURES_DIR;
-const fixtures = dir && existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).sort() : [];
-if (fixtures.length === 0) {
-  (process.env.LIVETEMPLATE_FIXTURES_REQUIRED === "1" ? it : it.skip)("has the saved updates of core", () => {
-    throw new Error(`no saved updates in LIVETEMPLATE_FIXTURES_DIR (${dir})`);
-  });
-}
-for (const file of fixtures) it(`the updates of core: ${file}`, () => {
+needSavedUpdates();
+for (const { file, saved } of savedUpdates) it(`the updates of core: ${file}`, () => {
   let tree: TreeNode = {};
-  JSON.parse(readFileSync(join(dir!, file), "utf8")).steps.forEach(({ message }: any, i: number) => {
+  saved.steps.forEach(({ message }: any, i: number) => {
     const decoded = decode(message);
     if (decoded.kind !== "page") throw new Error("no page");
     const { tree: next, lists } = merge(tree, decoded.update.tree);

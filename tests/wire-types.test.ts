@@ -3,21 +3,15 @@
  * testdata/wire.ts, and state/wire.ts is a copy.
  *
  *   LIVETEMPLATE_FIXTURES_DIR=<core>/testdata/wire npx jest wire-types
- *
- * Without the folder the tests of the saved files skip. With
- * LIVETEMPLATE_FIXTURES_REQUIRED=1 they fail.
  */
-import { existsSync, readdirSync, readFileSync } from "fs";
+import { readFileSync } from "fs";
 import { join } from "path";
 import * as ts from "typescript";
 import { WIRE } from "../state/wire";
 import type { BrowserMessage, ServerMessage } from "../state/wire";
 import { decode } from "../state/decode";
 import { locationIn } from "../transport/page-token";
-
-const dir = process.env.LIVETEMPLATE_FIXTURES_DIR;
-const required = process.env.LIVETEMPLATE_FIXTURES_REQUIRED === "1";
-const withCore = required || (dir && existsSync(join(dir, "..", "wire.ts"))) ? it : it.skip;
+import { itWithCore, readCore, savedUpdates } from "./helpers/core";
 
 /** The errors of the compiler for one file beside state/wire.ts. */
 function errorsIn(source: string): string[] {
@@ -37,19 +31,15 @@ const typed = (messages: string[]) =>
   errorsIn(`import type { ServerMessage } from "./wire";\n` +
     `export const messages: ServerMessage[] = [\n${messages.join(",\n")}\n];`);
 
-withCore("state/wire.ts is the file of core", () => {
-  expect(readFileSync(join(__dirname, "../state/wire.ts"), "utf8")).toBe(
-    readFileSync(join(dir!, "..", "wire.ts"), "utf8")
-  );
+itWithCore("state/wire.ts is the file of core", () => {
+  expect(readFileSync(join(__dirname, "../state/wire.ts"), "utf8")).toBe(readCore("testdata/wire.ts"));
 });
 
-const read = (...path: string[]) => JSON.parse(readFileSync(join(dir!, ...path), "utf8"));
+const otherMessages = () => JSON.parse(readCore("testdata/messages.json"));
 
-withCore("the saved messages of core have the types", () => {
-  const updates = readdirSync(dir!)
-    .filter((f) => f.endsWith(".json"))
-    .flatMap((f) => read(f).steps);
-  const others = read("..", "messages.json");
+itWithCore("the saved messages of core have the types", () => {
+  const updates = savedUpdates.flatMap(({ saved }) => saved.steps);
+  const others = otherMessages();
   expect(updates.length).toBeGreaterThan(0);
   expect(others.length).toBeGreaterThan(0);
   expect(typed([...updates, ...others].map(({ message }) => message))).toEqual([]);
@@ -58,8 +48,8 @@ withCore("the saved messages of core have the types", () => {
 /** What the client reads in a message. The redirect is no message of a page, so a different function reads it. */
 const readKind = (text: string) => (locationIn(text, "https://app.example/") ? "redirect" : decode(text).kind);
 
-withCore("the client reads the saved messages of core", () => {
-  const kinds = read("..", "messages.json").map(({ name, message }: Record<string, string>) => `${readKind(message)}: ${name}`);
+itWithCore("the client reads the saved messages of core", () => {
+  const kinds = otherMessages().map(({ name, message }: Record<string, string>) => `${readKind(message)}: ${name}`);
   expect(kinds).toEqual([
     "error: a topic that the user cannot have",
     "pong: a pong",

@@ -15,6 +15,8 @@ export class Changes {
   readonly named = new Set<Element>();
   /** The new elements, without those inside another new one. */
   private readonly roots = new Set<Element>();
+  /** One of them came from outside the page, and did not only move in it. */
+  private hasNew = false;
   /** How often the children of each element changed. Undefined if it did not watch all the time. */
   private parents: Map<Node, number> | undefined;
   /** The nodes that a script changed: the children, an attribute or the text. */
@@ -91,11 +93,11 @@ export class Changes {
   }
 
   /**
-   * A patch comes, and it calls add itself. If a script added an element, all changes
+   * A patch comes, and it calls add itself. If a script added a new element, all changes
    * are noted, because the patch can move a field out of it.
    */
   patch(): void {
-    this.isPatch = this.roots.size === 0;
+    this.isPatch = !this.hasNew;
     this.parents = new Map();
     this.watch();
   }
@@ -145,6 +147,7 @@ export class Changes {
    */
   places(): Element[] {
     this.note(this.observer.takeRecords());
+    for (const el of this.roots) if (!isInPage(el)) this.roots.delete(el); // a patch does not note what it removes
     const crowded = new Map<Element | null, number>();
     for (const el of this.roots) {
       const parent = parentElementOf(el);
@@ -181,6 +184,7 @@ export class Changes {
     let isHere = this.isPatch;
     /** The last parent of a new element that has no new one around it. */
     let under: Element | null | undefined;
+    const moved = new Set<Node>();
     for (const record of records) {
       const { type, target } = record;
       // A chart that draws itself again and again leaves many elements that nobody needs.
@@ -197,7 +201,10 @@ export class Changes {
       for (let i = 0; i < removed.length; i++) {
         const n = removed[i];
         this.roots.delete(n as Element);
-        if (contains(this.element, n)) continue; // it moved
+        if (contains(this.element, n)) {
+          moved.add(n);
+          continue;
+        }
         this.taken.add(n);
         this.changed.delete(n);
         this.parents?.delete(n);
@@ -206,6 +213,7 @@ export class Changes {
       for (let i = 0; i < added.length; i++) {
         const n = added[i];
         if (isElement(n)) {
+          this.hasNew ||= !moved.has(n);
           const parent = parentElementOf(n);
           if (parent === under) this.roots.add(n);
           else if (this.add(n)) under = parent;

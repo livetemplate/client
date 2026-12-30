@@ -1,7 +1,8 @@
 import type { LiveTemplateClientOptions } from "../types";
 import { decode, type Message } from "../state/decode";
 import type { Logger } from "../utils/logger";
-import { type PageToken, withoutToken } from "./page-token";
+import { forgetRedacted, redactedSince } from "../dom/redact";
+import { type PageToken, saysEnded, withoutToken, withToken } from "./page-token";
 
 /** The close code of core after `ctx.EndSession()`: a different tab signed out. */
 export const SESSION_ENDED = 4001;
@@ -147,7 +148,7 @@ export interface WebSocketManagerConfig {
   options: LiveTemplateClientOptions;
   pageToken?: PageToken;
   onConnected: () => void;
-  onDisconnected: () => void;
+  onDisconnected: (isSessionOver: boolean) => void;
   /** After onDisconnected. The transport does not connect again itself. */
   onSessionEnded?: () => void;
   onMessage: (text: string) => void;
@@ -189,10 +190,7 @@ export class WebSocketManager {
   async connect(onTransport?: () => void): Promise<WebSocketConnectResult> {
     const liveUrl = this.getLiveUrl();
 
-    const wsAvailable = await checkWebSocketAvailability(
-      liveUrl,
-      this.config.logger
-    );
+    const wsAvailable = await checkWebSocketAvailability(liveUrl, this.config.logger, redactedSince());
     if (!wsAvailable) {
       const initialState = await fetchInitialState(liveUrl, this.config.logger, this.config.pageToken);
       return { usingWebSocket: false, initialState, reason: "unavailable" };
@@ -266,8 +264,9 @@ export class WebSocketManager {
         //     with a descriptive Error. onDisconnected is NOT fired
         //     because we were never "connected" from the client's POV.
         if (hasConnected) {
-          this.config.onDisconnected();
-          if (event.code === SESSION_ENDED) this.config.onSessionEnded?.();
+          const isSessionOver = event.code === SESSION_ENDED;
+          this.config.onDisconnected(isSessionOver);
+          if (isSessionOver) this.config.onSessionEnded?.();
         } else {
           settleOpen(new Error("WebSocket closed before it opened"));
         }
@@ -342,14 +341,17 @@ export class WebSocketManager {
   }
 }
 
+/** With redacted values of the page `since`, it also asks if the session of this page is over. */
 export async function checkWebSocketAvailability(
   liveUrl: string,
-  logger?: Logger
+  logger?: Logger,
+  since = ""
 ): Promise<boolean> {
   try {
-    const response = await fetch(liveUrl, {
+    const response = await fetch(withToken(liveUrl, since), {
       method: "HEAD",
     });
+    if (since && saysEnded(response)) forgetRedacted();
 
     const wsHeader = response.headers.get("X-LiveTemplate-WebSocket");
     if (wsHeader) {
@@ -385,6 +387,7 @@ export async function fetchInitialState(
       },
     });
 
+    if (pageToken?.isRefused(response)) return null;
     if (!response.ok) {
       // A server that does not know the page name refuses it with a 4xx.
       retryUnnamed = others.length > 0 && response.status >= 400 && response.status < 500;

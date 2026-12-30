@@ -11,7 +11,7 @@
  * Two halves make the round-trip work:
  *
  *   1. Outgoing: before an action payload is sent, the raw value is written to
- *      localStorage and replaced with a redact sentinel `{ redacted: true, field }`.
+ *      sessionStorage and replaced with a redact sentinel `{ redacted: true, field }`.
  *      The server learns the field was provided (so it can keep structural state /
  *      validate presence) but never sees the value. The client's senders apply
  *      it, so no caller has to: `redactOutgoingMessage` in `send()` for every
@@ -20,23 +20,30 @@
  *      element, so `lvt:pending` already carries the sentinel.
  *
  *   2. Incoming (hydrateRedactedTokens): after each DOM patch, real values are
- *      filled back into `[data-lvt-redact]` elements from localStorage — `.value`
+ *      filled back into `[data-lvt-redact]` elements from sessionStorage — `.value`
  *      for inputs, `textContent` for the <span> the Go `lvt.Redact` helper emits.
  *      Substitution is scoped to the attribute, never a free text scan, so
  *      user-posted content cannot trigger it.
  *
  * Values are namespaced by the page's `data-lvt-id` scope so two LiveTemplate
  * pages in the same origin don't collide.
+ *
+ * A value belongs to one tab and to one session. It goes away with ctx.EndSession: a page
+ * that is open hears of the end, and the next page of the tab asks before it shows a value
+ * (`redactedSince`).
  */
 
+import { PAGE_ATTRIBUTE, stampedName } from "../transport/page-token";
 import { formElements } from "./form-methods";
 import { call, documentOf, findAll, getAttribute, hasAttribute, set } from "../utils/read-node";
 
 const STORAGE_PREFIX = "lvt-redact";
+/** With the scope: the name and the stamp of the first page that has a value here. */
+const SINCE_PREFIX = "lvt-redact-since";
 const NAVIGATE_ACTION = "__navigate__";
 
 export interface RedactOptions {
-  /** Storage backend; defaults to window.localStorage. Injectable for tests. */
+  /** Storage backend; defaults to window.sessionStorage. Injectable for tests. */
   storage?: Storage;
   /** Namespace for stored values; defaults to the page's data-lvt-id. */
   scope?: string;
@@ -62,16 +69,53 @@ function resolveDocument(ownerDocument: Document | null | undefined): Document |
  * before the wrapper is wired (no value collides with a real scope).
  */
 function resolveScope(ownerDocument: Document | null | undefined): string {
-  const wrapper = resolveDocument(ownerDocument)?.querySelector?.("[data-lvt-id]");
+  const wrapper = wrapperOf(ownerDocument);
   return (wrapper && getAttribute(wrapper, "data-lvt-id")) || "lvt-unknown";
+}
+
+function wrapperOf(ownerDocument: Document | null | undefined): Element | null | undefined {
+  return resolveDocument(ownerDocument)?.querySelector?.("[data-lvt-id]");
+}
+
+/** The page of the first redacted value in this tab, or "" without a value. */
+export function redactedSince(): string {
+  try {
+    return getStorage()?.getItem(`${SINCE_PREFIX}:${resolveScope(null)}`) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** The session of the values is over. */
+export function forgetRedacted(): void {
+  const scope = resolveScope(null);
+  removeKeys(getStorage(), `${STORAGE_PREFIX}:${scope}:`);
+  removeKeys(getStorage(), `${SINCE_PREFIX}:${scope}`);
+}
+
+/** Older clients kept the values for all tabs, without an end. */
+export function removeOldRedacted(): void {
+  try {
+    removeKeys(localStorage, `${STORAGE_PREFIX}:`);
+  } catch {
+    // no storage, see getStorage
+  }
+}
+
+function removeKeys(storage: Storage | null, prefix: string): void {
+  try {
+    for (const key of Object.keys(storage ?? {})) if (key.startsWith(prefix)) storage!.removeItem(key);
+  } catch {
+    // no storage, see getStorage
+  }
 }
 
 function getStorage(opts?: RedactOptions): Storage | null {
   if (opts?.storage) return opts.storage;
   try {
-    return typeof localStorage !== "undefined" ? localStorage : null;
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
   } catch {
-    // localStorage can throw (disabled cookies, sandboxed iframe). Treat as
+    // sessionStorage can throw (disabled cookies, sandboxed iframe). Treat as
     // absent — redaction degrades to a no-op rather than breaking the app.
     return null;
   }
@@ -168,7 +212,7 @@ function dataKeyState(data: Record<string, unknown>, key: string): KeyState {
  *
  * Redaction is fail-closed: the sentinel is ALWAYS written, regardless of
  * whether persistence is possible. Persistence is the best-effort part — if
- * localStorage is entirely unavailable (disabled / sandboxed iframe) or setItem
+ * sessionStorage is entirely unavailable (disabled / sandboxed iframe) or setItem
  * throws (quota), the raw value is still dropped from the payload so it never
  * reaches the server. The security guarantee (never leak) takes priority over
  * the UX (being able to restore the value later).
@@ -189,6 +233,8 @@ function applyOutgoingRedaction(
 
   const storage = getStorage(opts);
   const scope = storage ? (opts?.scope ?? resolveScope(doc)) : null;
+  const wrapper = wrapperOf(doc);
+  const since = stampedName(wrapper && getAttribute(wrapper, PAGE_ATTRIBUTE));
 
   for (const el of candidates) {
     if (!hasValue(el) || (!redactField(el) && !own.has(el))) continue;
@@ -203,6 +249,8 @@ function applyOutgoingRedaction(
       // through to the sentinel write below — never to leaking the raw value.
       if (!persisted && storage && scope) {
         try {
+          const sinceKey = `${SINCE_PREFIX}:${scope}`;
+          if (since && !storage.getItem(sinceKey)) storage.setItem(sinceKey, since);
           storage.setItem(storageKey(scope, field), el.value);
         } catch {
           // Quota exceeded — value not persisted, but still redacted below.
@@ -215,7 +263,7 @@ function applyOutgoingRedaction(
 }
 
 /**
- * Persist redacted values to localStorage and replace them in the outgoing
+ * Persist redacted values to sessionStorage and replace them in the outgoing
  * JSON action payload with a sentinel. Mutates `data` in place. Used by event
  * delegation on the payload it builds, before `lvt:pending` fires.
  */
@@ -303,7 +351,7 @@ export function redactFormData(
 }
 
 /**
- * Fill every `[data-lvt-redact]` element from localStorage. Call on the LIVE
+ * Fill every `[data-lvt-redact]` element from sessionStorage. Call on the LIVE
  * element after the patch commits. Substitution is scoped to elements carrying
  * the attribute — never a free text scan — so user-posted content can't trigger
  * it. Value elements (input/textarea/select) get `.value`; others (the <span>

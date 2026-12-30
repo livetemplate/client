@@ -4,6 +4,7 @@
  * it if its list says itself which rows changed, and if its rows are known by a data-key,
  * with no list in them and no text between them. The released client did the same.
  */
+import { Plan } from "../state/patch-plan";
 import { LiveTemplateClient } from "../livetemplate-client";
 import { Changes } from "../state/changes";
 import { installFetchStub, installMockWebSocket, mockSockets } from "./helpers/mock-connect";
@@ -488,6 +489,45 @@ describe("a custom element that draws itself from its attributes", () => {
     }
   });
 
+  describe("and changes the elements around another one", () => {
+    const page = (v: string, text = v, inner = v) => ({ s: ['<x-outer v="', '"><i>', '</i><x-inner v="', '"><b class="b">t</b><x-price v="', '"></x-price></x-inner></x-outer>'], 0: v, 1: text, 2: inner, 3: inner });
+    beforeAll(() => {
+      define("x-inner", (el, v) => void (el.className = `s${v}`));
+      define("x-outer", (el, v) => {
+        el.querySelector("i")?.setAttribute("title", v);
+        el.querySelector("i")?.firstChild && (el.querySelector("i")!.firstChild!.nodeValue += "!");
+        if (v === "3") el.querySelector("b")?.setAttribute("class", "c");
+      });
+    });
+
+    it("the page has what the new HTML has", () => {
+      send(page("1"));
+      const all = [...wrapper.querySelectorAll("*")];
+      // With "3", the code changes a <b> that the server does not change. In the page, it adds one more "!" if the text stays.
+      for (const [v, text, inner] of [["2", "2", "2"], ["3", "3", "3"], ["4", "4", "4"], ["5", "4", "4"], ["3", "4", "4"], ["6", "6", "4"]]) {
+        send(page(v, text, inner));
+        expect(wrapper.innerHTML).toBe(
+          `<x-outer v="${v}"><i title="${v}">${text}!</i><x-inner v="${inner}" class="s${inner}"><b class="${v === "3" ? "c" : "b"}">t</b><x-price v="${inner}">$${inner}</x-price></x-inner></x-outer>`
+        );
+      }
+      expect([...wrapper.querySelectorAll("*")]).toEqual(all);
+    });
+
+    it("the client plans the content again only if the update does not write all of it", () => {
+      send(page("1"));
+      const plans = jest.spyOn(Plan.prototype, "planChildren");
+      const isOnce = (tree: any) => {
+        plans.mockClear();
+        send(tree);
+        const planned = plans.mock.calls.map(([el]) => el);
+        return new Set(planned).size === planned.length;
+      };
+      expect(isOnce(page("2"))).toBe(true);
+      expect(isOnce(page("4", "2", "2"))).toBe(false); // the code adds a "!" to a text that stays
+      plans.mockRestore();
+    });
+  });
+
   /** Nothing outside of the list changes, so nothing else tells the client to look at the page. */
   describe("if only a list changes", () => {
     const price = (v: string) => ({ s: ['<x-price v="', '"></x-price>'], 0: v });
@@ -790,6 +830,50 @@ describe("the notes about the changes of scripts", () => {
     expect(edited.size).toBeGreaterThan(0);
     expect(edited.size).toBeLessThanOrEqual(200);
     changes.stop();
+  });
+});
+
+describe("an update with many changes", () => {
+  /** Whether the client still watches after so many changes. */
+  const watches = (script: (root: Element) => void) => {
+    const root = document.body.appendChild(document.createElement("div"));
+    root.innerHTML = "<p></p><p></p><s></s>";
+    const changes = new Changes(root).watch(true);
+    script(root);
+    changes.flush();
+    changes.patch();
+    changes.many();
+    const watched = changes.patched() !== undefined;
+    changes.stop();
+    root.remove();
+    return watched;
+  };
+  const gone = document.createElement("i");
+
+  it.each<[string, boolean, (root: Element) => void]>([
+    ["nothing", false, () => {}],
+    ["one row", false, (root) => root.append(root.firstElementChild!)],
+    ["all rows at one time", false, (root) => root.append(...Array.from(root.children).reverse())],
+    ["an element into another one", false, (root) => root.lastElementChild!.append(root.firstElementChild!)],
+    ["an element that is new", true, (root) => { root.append(gone); root.prepend(gone); }],
+    ["a row into a new element", true, (root) => { root.append(gone); gone.append(root.firstElementChild!); }],
+    ["a row into a new element that is not in the page yet", true, (root) => { gone.append(root.firstElementChild!); root.append(gone); }],
+  ])("does not stop to watch only if a script added something. The script moved %s", (_, watched, script) => {
+    expect(watches(script)).toBe(watched);
+  });
+
+  it("an element that the update removed gets no handler", () => {
+    const root = document.body.appendChild(document.createElement("div"));
+    root.innerHTML = "<p></p><p></p>";
+    const changes = new Changes(root).watch(true);
+    const row = root.firstElementChild!;
+    root.append(row);
+    changes.flush();
+    changes.patch();
+    row.remove();
+    changes.patched();
+    expect(changes.places()).toEqual([]);
+    root.remove();
   });
 });
 

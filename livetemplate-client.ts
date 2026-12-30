@@ -21,7 +21,7 @@ import { FormDisabler } from "./dom/form-disabler";
 import { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 import { setupInvokerPolyfill } from "./dom/invoker-polyfill";
 import { setupHashLink, teardownHashLink, openFromHash } from "./dom/hash-link";
-import { hydrateRedactedTokens, redactFormData, redactOutgoingMessage } from "./dom/redact";
+import { forgetRedacted, hydrateRedactedTokens, redactedSince, redactFormData, redactOutgoingMessage, removeOldRedacted } from "./dom/redact";
 import {
   attachRegistryRoot,
   detachRegistryRoot,
@@ -62,8 +62,8 @@ import { NeedsAllRows, PageMemory, patch } from "./state/patch";
 import { fullHTML, render, rowIdsOf, type Rendered } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
-import { fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
+import { checkWebSocketAvailability, fetchInitialState, WebSocketManager } from "./transport/websocket";
+import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, stampedName, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -78,7 +78,7 @@ import type {
   UpdateRules,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
-import { call, cloneOf, dispatch, get, getAttribute, hasAttribute, isInPage, nodesIn, removeAttribute, setAttribute } from "./utils/read-node";
+import { call, cloneOf, dispatch, findAll, get, getAttribute, hasAttribute, isInPage, nodesIn, removeAttribute, setAttribute } from "./utils/read-node";
 export { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 
 // The public attribute-handler API. `registerAttribute` MUST be a module-level
@@ -121,6 +121,10 @@ function hasPlace(message: Message): message is PlacedMessage {
 function canBeAtCore(error: unknown): boolean {
   const status = (error as { status?: number }).status;
   return status === undefined || (status >= 502 && status <= 504);
+}
+
+function wrapperSelector(wrapper: Element | null): string {
+  return `[data-lvt-id="${(wrapper && getAttribute(wrapper, "data-lvt-id"))?.replace(/[\\"]/g, "\\$&")}"]`;
 }
 
 /** An answer after a redirect. Another page of the app can also answer with JSON, which is no message. */
@@ -281,7 +285,7 @@ export class LiveTemplateClient {
   private readonly logger: Logger;
 
   // Transport properties
-  private readonly pageToken = new PageToken();
+  private readonly pageToken = new PageToken(() => this.sessionEnded());
   private webSocketManager: WebSocketManager;
   public ws: WebSocket | null = null;
   private wrapperElement: Element | null = null;
@@ -642,12 +646,13 @@ export class LiveTemplateClient {
         // no-op unless the app opted in via data-lvt-heartbeat-ms.
         this.startHeartbeat();
       },
-      onDisconnected: () => {
+      onDisconnected: (isSessionOver) => {
         this.questions.forEach((end) => end(false));
         this.sequence.close();
         this.ws = null;
-        // The saves that wait go out now, into the page that the user still sees.
-        this.events?.flush();
+        // The saves that wait go out now, into the page that the user still sees. After a sign-out,
+        // they would go out as the next user.
+        if (!isSessionOver) this.events?.flush();
         this.repair.closed();
         this.actions.socketClosed();
         this.uploadHandler.connectionLost();
@@ -945,8 +950,11 @@ export class LiveTemplateClient {
       // fired before server content existed in the DOM.
       if (this.ownsPage) openFromHash();
     }
-    if (update.page) this.pageToken.opened(update.page);
     const element = this.wrapperElement;
+    if (update.page && this.pageToken.opened(update.page)) {
+      this.forgetUser();
+      if (element) setAttribute(element, PAGE_ATTRIBUTE, stampedName(update.page));
+    }
     if (!element) return;
     const reply = this.replyIn(message, from);
     const before = this.getTreeState();
@@ -1230,6 +1238,7 @@ export class LiveTemplateClient {
       );
     }
 
+    removeOldRedacted();
     this.pageTags ??= new PageTags(this.wrapperElement);
     this.pageToken.connectTo(getAttribute(this.wrapperElement, PAGE_ATTRIBUTE));
     this.user.attach(this.wrapperElement);
@@ -1525,16 +1534,37 @@ export class LiveTemplateClient {
   }
 
   /**
-   * A different tab ended the session, so this page can show data of a user who signed out.
-   * It waits one second, because that tab must first get the answer with the new cookie.
+   * The session of this page is over, so all that the page has is of a user who signed out. The
+   * next user must not see it, and nothing of it may go out with the cookies of the next user.
+   * The page then loads again, or connects as a new page if it cannot load. It waits one second
+   * for this, because the tab of the sign-out must first get the answer with the new cookie.
    */
   private sessionEnded(): void {
+    const wrapper = this.wrapperElement;
+    if (!wrapper) return;
+    const loads = this.ownsPage && this.pageToken.canLoadAgain;
+    this.forgetUser();
+    this.disconnect();
     const { page } = this;
+    if (!this.isLeaving) call(wrapper, "replaceChildren");
     setTimeout(() => {
       if (page !== this.page) return; // a link brought a different page, or the app disconnected
-      if (this.canLoadAgain) this.loadAgain();
-      else if (this.webSocketManager.getReadyState() !== 1) void this.performVisibilityReconnect();
+      if (loads && !this.isLeaving) {
+        this.loadAgain();
+        return;
+      }
+      call(wrapper, "replaceChildren");
+      this.goToPage(this.pageToken.emptied);
+      this.connect(wrapperSelector(wrapper)).catch((error) => this.logger.error("The page after a sign-out has no connection:", error));
     }, LiveTemplateClient.SESSION_ENDED_MS);
+  }
+
+  /** Nothing that the user typed, chose or kept in this page goes to the next user. */
+  private forgetUser(): void {
+    this.events?.forgetAll();
+    this.uploadHandler.forgetAll();
+    forgetRedacted();
+    if (this.wrapperElement) findAll(this.wrapperElement, "input, select, textarea").forEach((el) => this.user.reset(el));
   }
 
   /**
@@ -1552,7 +1582,11 @@ export class LiveTemplateClient {
    * browser sends itself is on its way to its answer: a new load would stop it.
    */
   private get canLoadAgain(): boolean {
-    return this.ownsPage && Date.now() - this.leftAt >= LiveTemplateClient.LEAVE_MS;
+    return this.ownsPage && !this.isLeaving;
+  }
+
+  private get isLeaving(): boolean {
+    return Date.now() - this.leftAt < LiveTemplateClient.LEAVE_MS;
   }
 
   /** Core gave the page before its slow data, and marks its name. */
@@ -2240,8 +2274,7 @@ export class LiveTemplateClient {
     this.events?.flush();
     this.disconnect();
     this.goToPage(name?.split(".")[0] ?? null);
-    const id = (this.wrapperElement && getAttribute(this.wrapperElement, "data-lvt-id"))?.replace(/[\\"]/g, "\\$&");
-    this.connect(`[data-lvt-id="${id}"]`).catch((error) => {
+    this.connect(wrapperSelector(this.wrapperElement)).catch((error) => {
       if (epoch !== this.navigationEpoch) return;
       this.logger.error("The page after a redirect has no connection:", error);
       window.location.reload();
@@ -2298,6 +2331,7 @@ export class LiveTemplateClient {
   ): Promise<Response> {
     const url = this.getLiveUrl();
     const isOpen = !this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN;
+    const page = this.pageToken.sent;
     const response = await fetch(url, {
       method: "POST",
       credentials: "include", // Include cookies for session
@@ -2305,6 +2339,7 @@ export class LiveTemplateClient {
       body,
       signal,
     });
+    if (!this.pageToken.isRefused(response)) this.pageToken.renew(page, response);
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
       throw Object.assign(new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`), { status: response.status });
@@ -2676,6 +2711,8 @@ export class LiveTemplateClient {
           this.logger.error("Cross-handler reconnect failed:", err);
           window.location.reload();
         });
+      } else if (redactedSince()) {
+        void checkWebSocketAvailability(newLiveUrl, this.logger, redactedSince());
       }
       return;
     }
@@ -2942,7 +2979,7 @@ export class LiveTemplateClient {
 
   /** What the page needs after its elements changed. */
   private afterChange(element: Element): void {
-    // Preview-mode hydration: fill [data-lvt-redact] elements from localStorage
+    // Preview-mode hydration: fill [data-lvt-redact] elements from sessionStorage
     // (.value for inputs, textContent for spans). Runs on the LIVE element AFTER
     // Patch (not the detached new HTML before it): a redacted element is
     // static, so it's never re-walked in an update patch — the committed DOM is

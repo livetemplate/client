@@ -1,17 +1,11 @@
 /**
- * Core saves messages in parts in testdata/parts.json, see tests/wire-types.test.ts
- * for the two variables.
+ * Core saves messages in parts in testdata/parts.json.
  */
-import { existsSync, readFileSync } from "fs";
-import { join } from "path";
 import { Parts } from "../transport/parts";
+import { itWithCore, readCore } from "./helpers/core";
 
-const dir = process.env.LIVETEMPLATE_FIXTURES_DIR;
-const saved = dir && join(dir, "..", "parts.json");
-const required = process.env.LIVETEMPLATE_FIXTURES_REQUIRED === "1";
-
-(required || (saved && existsSync(saved)) ? it : it.skip)("joins the parts of core", () => {
-  const cases: { text: string; times: number; parts: string[] }[] = JSON.parse(readFileSync(saved!, "utf8"));
+itWithCore("joins the parts of core", () => {
+  const cases: { text: string; times: number; parts: string[] }[] = JSON.parse(readCore("testdata/parts.json"));
   expect(cases.map(({ parts }) => parts.length)).toEqual([1, 3]);
   const joiner = new Parts();
   for (const { text, times, parts } of cases) {

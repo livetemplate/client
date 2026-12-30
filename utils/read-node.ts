@@ -89,6 +89,8 @@ export const classesOf = reader<DOMTokenList, Element>(element, "classList");
 export const attributesOf = reader<NamedNodeMap, Element>(element, "attributes");
 export const namespaceOf = reader<string | null, Element>(element, "namespaceURI");
 export const shadowOf = reader<ShadowRoot | null, Element>(element, "shadowRoot");
+export const scrollTopOf = reader<number, Element>(element, "scrollTop");
+export const rectOf = method<[], DOMRect, Element>(element, "getBoundingClientRect");
 export const htmlOf = reader<string, Element>(element, "innerHTML");
 export const outerHTMLOf = reader<string, Element>(element, "outerHTML");
 export const getAttribute = method<[string], string | null, Element>(element, "getAttribute");
@@ -188,6 +190,12 @@ export function childAround(parent: Element, n: Node): Element | null {
   let child: Node | null = n;
   while (child && parentOf(child) !== parent) child = parentOf(child);
   return child as Element | null;
+}
+
+/** The node itself, or the nearest one around it, that is one of these. */
+export function nearest<T extends Node>(n: Node, nodes: { has(n: T): boolean }): T | undefined {
+  for (let at: Node | null = n; at; at = parentOf(at)) if (nodes.has(at as T)) return at as T;
+  return undefined;
 }
 
 /** Whether two elements have the same attributes, in the same order. */

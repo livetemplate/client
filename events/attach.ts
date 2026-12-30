@@ -27,6 +27,8 @@ export interface Events {
   update(run: () => void): void;
   /** Drops the save of a field that shows the value of the server now. */
   forget(field: Element): void;
+  /** The session is over, so nothing that waits goes out. */
+  forgetAll(): void;
   /** Change() saves the field one more time, for a save that got no answer. */
   repeat(field: Element): void;
   /** The answer to an act for which `send` returned true. */
@@ -356,6 +358,7 @@ export function attachEvents(root: Element, page: Page, forms: Forms = lockOnly(
     flush: () => void line.flush(),
     update: (run) => line.update(run),
     forget: (field) => line.forget(field),
+    forgetAll: () => line.clear(),
     repeat(field) {
       const save = saveOf(field, isChoice(field) ? "change" : "input");
       line.replace(save); // it has the newer value of the field
