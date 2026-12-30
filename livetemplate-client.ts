@@ -2335,11 +2335,10 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Post an upload_complete handshake over HTTP (WebSocket-disabled Direct, #448)
-   * and apply the server's tree response. The client re-sends the entry metadata
-   * + the ref it uploaded to so the server can reconstruct the completed entry
-   * (its per-request registry no longer holds the presigned entry) and run the
-   * upload_<field>_complete action.
+   * Post an upload_complete handshake over HTTP (Direct without the WebSocket of
+   * its start, #448) and apply the server's tree response. The message has the
+   * sealed file of the start, so the server can run the upload_<field>_complete
+   * action.
    */
   private async postUploadCompleteHTTP(
     message: UploadCompleteHTTPMessage,

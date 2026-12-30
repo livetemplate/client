@@ -322,6 +322,7 @@ export class UploadHandler {
   /** The WebSocket closed, so no answer comes for the starts sent over it. */
   connectionLost(): void {
     this.waiting().forEach((entry) => (entry.isLost = true));
+    this.entries.forEach((entry) => (entry.overHTTP = true));
     this.starts
       .filter((start) => !start.overHTTP)
       .forEach((start) => this.failStart(start, "the connection closed before the upload started"));
@@ -412,6 +413,8 @@ export class UploadHandler {
         // dispatch then only ever sees a concrete mode.
         mode: info.mode ?? (info.external ? "direct" : "volume"),
         external: info.external,
+        sealed: info.sealed,
+        overHTTP: start.overHTTP,
         chunkSize,
         sourceInput,
         isShown: start.isShown,
@@ -461,25 +464,14 @@ export class UploadHandler {
         throw new Error(`Unknown uploader: ${meta.uploader}`);
       }
 
-      // Snapshot the transport BEFORE the (potentially slow) PUT, so the
-      // completion uses the same transport the upload_start handshake did — the
-      // side that holds the entry. If we re-checked after the PUT, a WS that
-      // dropped or reconnected mid-upload could make the two disagree: a WS-start
-      // entry completed over HTTP (or vice-versa) targets a registry that never
-      // had it. Volume likewise picks its transport up front, at dispatch time
-      // (a mid-transfer drop within either path is out of scope here).
-      const connected = this.connected();
-
       // Start external upload with progress callback
       await uploader.upload(entry, meta, this.onProgress);
 
-      // Notify the server of completion. Over WebSocket the server still holds
-      // the presigned entry, so an entry_ids ack suffices. With the socket down
-      // the per-request registry is gone, so re-send the entry metadata + the
-      // ref we uploaded to and let the server reconstruct the entry (#448).
-      if (!connected) {
+      // The connection of the start knows the file. Any other request brings back what the
+      // server said about it (#448).
+      if (entry.overHTTP || !this.connected()) {
         if (!this.postUploadComplete) {
-          // The bytes are already on the CDN, but a sendMessage over the dead
+          // The bytes are in the storage, but a sendMessage over the dead
           // socket would silently drop the completion — surface it instead.
           this.fail(
             entry,
@@ -490,14 +482,7 @@ export class UploadHandler {
         const httpComplete: UploadCompleteHTTPMessage = {
           action: "upload_complete",
           upload_name: entry.uploadName,
-          entries: [
-            {
-              client_name: entry.file.name,
-              type: entry.file.type,
-              size: entry.file.size,
-              ref: meta.url,
-            },
-          ],
+          entries: [{ client_name: entry.file.name, sealed: entry.sealed ?? "" }],
         };
         await this.postUploadComplete(httpComplete, entry.abortController?.signal);
       } else {

@@ -97,6 +97,7 @@ const fromServer: ServerMessage[] = [
         auto_upload: false,
         mode: "direct",
         external: { uploader: "s3", url: "https://files.example/b", fields: null, headers: { "Content-Type": "image/png" } },
+        sealed: "text",
       },
       { entry_id: "e3", client_name: "c.exe", valid: false, error: "is not an image", auto_upload: false, mode: "" },
     ],
@@ -120,7 +121,7 @@ export const fromBrowser: BrowserMessage[] = [
   { action: "upload_start", upload_name: "photos", files: [{ name: "a.png", type: "image/png", size: 200 }] },
   { action: "upload_chunk", entry_id: "e1", chunk_base64: "QQ==", offset: 0, total: 200 },
   { action: "upload_complete", upload_name: "photos", entry_ids: ["e1"], n: 9 },
-  { action: "upload_complete", upload_name: "photos", entries: [{ client_name: "b.png", size: 3, ref: "https://files.example/b" }] },
+  { action: "upload_complete", upload_name: "photos", entries: [{ client_name: "b.png", sealed: "text" }] },
   { action: "cancel_upload", entry_id: "e1" },
 ];
 

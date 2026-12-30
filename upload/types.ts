@@ -35,6 +35,8 @@ export interface UploadEntryInfo {
   auto_upload: boolean;
   mode?: UploadMode;
   external?: ExternalUploadMeta;
+  /** The file, for the end of a direct upload over HTTP. Only the server can read it. */
+  sealed?: string;
 }
 
 export interface ExternalUploadMeta {
@@ -86,10 +88,9 @@ export interface UploadCompleteMessage {
 }
 
 /**
- * WebSocket-disabled Direct completion (issue #448). Over WebSocket the server
- * holds the presigned entry from upload_start; over stateless HTTP that entry is
- * gone by completion time, so the client re-sends the entry metadata (and the
- * ref it uploaded to) for the server to reconstruct the completed entry.
+ * The end of a Direct upload over HTTP (issue #448). The WebSocket of the start keeps
+ * the entry. A different request does not have it, so the client sends back what the
+ * server gave it at the start.
  */
 export interface UploadCompleteHTTPMessage {
   action: "upload_complete";
@@ -99,9 +100,7 @@ export interface UploadCompleteHTTPMessage {
 
 export interface CompletedEntryMeta {
   client_name: string;
-  type: string;
-  size: number;
-  ref: string;
+  sealed: string;
 }
 
 export interface CancelUploadMessage {
@@ -129,6 +128,10 @@ export interface UploadEntry {
   error?: string;
   mode?: UploadMode;
   external?: ExternalUploadMeta;
+  /** UploadEntryInfo.sealed */
+  sealed?: string;
+  /** The open WebSocket does not know this entry: its start went over HTTP, or over a connection that closed. */
+  overHTTP?: boolean;
   // Chunk size in bytes the server asked for in the upload_start response.
   // Unset means the handler's default.
   chunkSize?: number;
@@ -177,10 +180,9 @@ export interface UploadHandlerOptions {
   ) => Promise<UploadStartResponse>;
   /**
    * Posts an upload_complete handshake over HTTP and applies the server's tree
-   * response. Used when the WebSocket is down so a Direct upload's completion
-   * action runs without a persistent registry (#448): the client re-sends the
-   * entry metadata + ref. Injected by the LiveTemplate client; rejects on a
-   * non-2xx response.
+   * response. Used when the WebSocket of the start is gone, so a Direct upload's
+   * completion action runs without a persistent registry (#448). Injected by the
+   * LiveTemplate client; rejects on a non-2xx response.
    */
   postUploadComplete?: (
     message: UploadCompleteHTTPMessage,

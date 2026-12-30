@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A Direct upload arrives also if the connection breaks during it.** The storage had the file, but the server did not hear about it if the WebSocket closed and opened again. Now the client ends such an upload over HTTP. It needs a core of the same release.
+  - The client sends back an encrypted text that core gave it at the start, in place of the address, the type and the size. So with a new core and an older client, a Direct upload without a WebSocket gives "upload the file again".
 - **`lvt-el:reset` on `success`, `done` or `error` keeps what the user typed after the send.** It also keeps it in a second form that the attribute resets. This is the rule of a successful form. A reset on a click or on a different DOM event removes all text, as before.
 - **A form with a file uses the data of its open page.** The client sends such a form over HTTP, also if the page has a WebSocket. It now also sends the name of the page and the number of the action. So core runs the action on this page, and its answer has only what changed. Before, the action ran on a new page, and the next click could write old values over its change. It needs the core release that knows `X-Lvt-Page`. With an older core, all works as before.
   - The client sends `lvt-page` in the address of the WebSocket and of the JSON request for the first page. A `POST` has the header `X-Lvt-Page`, and with a WebSocket also `X-Lvt-N`. A request to a different origin does not have them.

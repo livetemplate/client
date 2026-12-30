@@ -676,7 +676,7 @@ describe("UploadHandler", () => {
       expect(postMultipart).toHaveBeenCalledTimes(1);
     });
 
-    it("completes a disconnected Direct upload over HTTP, re-sending the ref (#448)", async () => {
+    it("completes a disconnected Direct upload over HTTP, sending the sealed file back (#448)", async () => {
       const postUploadStart = jest.fn().mockResolvedValue({
         upload_name: "avatar",
         entries: [
@@ -687,6 +687,7 @@ describe("UploadHandler", () => {
             auto_upload: true,
             mode: "direct",
             external: { uploader: "mock", url: "https://cdn.example/avatar.png" },
+            sealed: "S",
           },
         ],
       });
@@ -703,14 +704,16 @@ describe("UploadHandler", () => {
       await directHandler.startUpload("avatar", [file]);
       await jest.runAllTimersAsync();
 
-      // The browser PUT ran, then completion went over HTTP carrying the entry
-      // metadata + the ref it uploaded to — not the WebSocket entry_ids ack.
+      // The browser PUT ran, then completion went over HTTP with the sealed file,
+      // and not as the WebSocket entry_ids ack.
       expect(mockUploader.upload).toHaveBeenCalledTimes(1);
       expect(postUploadComplete).toHaveBeenCalledTimes(1);
       const msg = postUploadComplete.mock.calls[0][0];
-      expect(msg.upload_name).toBe("avatar");
-      expect(msg.entries[0].ref).toBe("https://cdn.example/avatar.png");
-      expect(msg.entries[0].client_name).toBe("avatar.png");
+      expect(msg).toEqual({
+        action: "upload_complete",
+        upload_name: "avatar",
+        entries: [{ client_name: "avatar.png", sealed: "S" }],
+      });
       expect(mockSendMessage).not.toHaveBeenCalledWith(
         expect.objectContaining({ action: "upload_complete" })
       );
@@ -728,6 +731,7 @@ describe("UploadHandler", () => {
             auto_upload: true,
             mode: "direct",
             external: { uploader: "mock", url: "https://cdn.example/avatar.png" },
+            sealed: "S",
           },
         ],
       });
@@ -749,13 +753,60 @@ describe("UploadHandler", () => {
       await directHandler.startUpload("avatar", [file]);
       await jest.runAllTimersAsync();
 
-      // The transport was snapshotted before the PUT (disconnected), so completion
-      // stays on HTTP even though the socket came back up during the upload — the
-      // HTTP-start entry only exists in the HTTP completion path.
+      // The start went over HTTP, so the end does too, even though the socket came
+      // up during the upload: the server has no entry there.
       expect(postUploadComplete).toHaveBeenCalledTimes(1);
       expect(mockSendMessage).not.toHaveBeenCalledWith(
         expect.objectContaining({ action: "upload_complete" })
       );
+    });
+
+    it.each([
+      ["and a new one opened", true],
+      ["and none opened", false],
+    ])("sends the sealed file over HTTP if the connection of the start closed %s", async (_, reconnects) => {
+      let connected = true;
+      const postUploadComplete = jest.fn().mockResolvedValue(undefined);
+      const handler: UploadHandler = new UploadHandler(mockSendMessage, { isConnected: () => connected, postUploadComplete });
+      handler.registerUploader("mock", {
+        upload: async () => {
+          connected = false;
+          handler.connectionLost();
+          connected = reconnects;
+        },
+      });
+      const started = handler.startUpload("avatar", [createMockFile("avatar.png", "imgdata", "image/png")]);
+      await handler.handleUploadStartResponse({
+        upload_name: "avatar",
+        entries: [{ entry_id: "entry-1", client_name: "avatar.png", valid: true, auto_upload: true, mode: "direct", external: { uploader: "mock", url: "https://cdn.example/a" }, sealed: "S" }],
+      });
+      await started;
+      await jest.runAllTimersAsync();
+
+      expect(postUploadComplete).toHaveBeenCalledTimes(1);
+      expect(postUploadComplete.mock.calls[0][0].entries).toEqual([{ client_name: "avatar.png", sealed: "S" }]);
+      expect(mockSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "upload_complete" }));
+    });
+
+    // Core reads at most 1 MB of a message, and the sealed file of a long address has 2 KB and more.
+    it("sends one end for each file, so many files are not too much for one message", async () => {
+      const count = 600;
+      const names = Array.from({ length: count }, (_, i) => `${i}.png`);
+      const sealed = (name: string) => name + "s".repeat(2300);
+      const postUploadComplete = jest.fn().mockResolvedValue(undefined);
+      const handler = new UploadHandler(mockSendMessage, {
+        isConnected: () => false,
+        postUploadStart: jest.fn().mockResolvedValue({
+          upload_name: "photos",
+          entries: names.map((name) => ({ entry_id: name, client_name: name, valid: true, auto_upload: true, mode: "direct", external: { uploader: "mock", url: "https://cdn.example/" }, sealed: sealed(name) })),
+        }),
+        postUploadComplete,
+      });
+      handler.registerUploader("mock", { upload: async () => {} });
+      await handler.startUpload("photos", names.map((name) => createMockFile(name, "x", "image/png")));
+      await jest.runAllTimersAsync();
+
+      expect(postUploadComplete.mock.calls.map(([message]) => message.entries)).toEqual(names.map((name) => [{ client_name: name, sealed: sealed(name) }]));
     });
 
     it("surfaces an error for a disconnected Direct upload with no HTTP completion transport (#448)", async () => {
@@ -770,6 +821,7 @@ describe("UploadHandler", () => {
             auto_upload: true,
             mode: "direct",
             external: { uploader: "mock", url: "https://cdn.example/avatar.png" },
+            sealed: "S",
           },
         ],
       });
