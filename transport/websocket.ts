@@ -5,6 +5,10 @@ import { type PageToken, SOCKET_HEADER, withoutToken } from "./page-token";
 
 /** The close code of core after the end of a session. The tabs of the same user can stay. */
 export const SESSION_ENDED = 4001;
+/** This page signed out over the WebSocket, which cannot give the browser a new cookie. */
+export const BY_PAGE = "session ended";
+/** The address does not give this page any more, for example because its record is gone. */
+export const PAGE_GONE = "load the page again";
 
 export interface WebSocketTransportOptions {
   /**
@@ -149,8 +153,8 @@ export interface WebSocketManagerConfig {
   onConnected: () => void;
   onDisconnected: (isSessionOver: boolean) => void;
   /** After onDisconnected. The transport does not connect again itself. */
-  /** `byPage`: this page signed out over the WebSocket, which cannot give the browser a new cookie. */
-  onSessionEnded?: (byPage: boolean) => void;
+  /** `why` is one of the reasons below, or else the page is maybe of a different person. */
+  onSessionEnded?: (why: string) => void;
   onMessage: (text: string) => void;
   onReconnectAttempt?: (attempt: number, delay: number) => void;
   onReconnectFailed?: () => void;
@@ -266,7 +270,7 @@ export class WebSocketManager {
         if (hasConnected) {
           const isSessionOver = event.code === SESSION_ENDED;
           this.config.onDisconnected(isSessionOver);
-          if (isSessionOver) this.config.onSessionEnded?.(event.reason === "session ended");
+          if (isSessionOver) this.config.onSessionEnded?.(event.reason);
         } else {
           settleOpen(new Error("WebSocket closed before it opened"));
         }

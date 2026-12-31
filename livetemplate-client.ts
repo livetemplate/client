@@ -64,7 +64,7 @@ import { fullHTML, render, rowIdsOf, type Rendered } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
 import { BrowserSession } from "./transport/browser-session";
-import { fetchInitialState, WebSocketManager } from "./transport/websocket";
+import { BY_PAGE, fetchInitialState, PAGE_GONE, WebSocketManager } from "./transport/websocket";
 import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PAGE_HEADER, PageToken, placeOf, sessionIn, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
@@ -690,7 +690,11 @@ export class LiveTemplateClient {
           if (this.repair.waits) this.askForFullPage();
         });
       },
-      onSessionEnded: (byPage) => (byPage ? this.sessionEnded({ byPage }) : void this.askWho()),
+      onSessionEnded: (why) => {
+        if (why === BY_PAGE) this.sessionEnded({ byPage: true });
+        else if (why === PAGE_GONE) this.sessionEnded();
+        else void this.askWho();
+      },
       onMessage: (text) => this.receive(text),
       onReconnectAttempt: () => {
         this.logger.info("Attempting to reconnect...");

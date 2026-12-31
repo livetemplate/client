@@ -407,6 +407,15 @@ describe("The end of a session (close code 4001)", () => {
     localStorage.clear();
   });
 
+  it("loads the page again without a question if its record is gone", async () => {
+    who = same;
+    await connect();
+    mockSockets[0].simulateClose(4001, "load the page again");
+    await wait(1100);
+    expect(loads).toHaveBeenCalledTimes(1);
+    expect(requests.filter((r) => r.asks)).toEqual([]);
+  });
+
   it("does not stop a page load that already runs", async () => {
     await connect();
     window.dispatchEvent(new Event("beforeunload")); // the browser sends the form of the sign-out
