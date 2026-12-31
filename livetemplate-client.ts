@@ -501,6 +501,8 @@ export class LiveTemplateClient {
   private static readonly DOUBT_MS = 300;
   // How long core waits for the answer of a sign-in or a sign-out to arrive.
   private static readonly ANSWER_MS = 15_000;
+  // How long an answer that is not of core must stay the same.
+  private static readonly APP_MS = 1000;
   // How long an answer to a form or a link can take. After it, the page probably stays.
   private static readonly LEAVE_MS = 30_000;
   private heartbeatMs: number = LiveTemplateClient.DEFAULT_HEARTBEAT_MS;
@@ -1593,16 +1595,20 @@ export class LiveTemplateClient {
       doubt.askNow = resolve;
       setTimeout(resolve, ms);
     });
+    const asksFrom = Date.now();
     // A new load of the page would take the answer to its own sign-in or sign-out away.
-    for (const from = Date.now(); this.posts + this.linkInterceptor.loading > 0 && Date.now() - from < LiveTemplateClient.ANSWER_MS; ) await wait(100);
+    while (this.posts + this.linkInterceptor.loading > 0 && Date.now() - asksFrom < LiveTemplateClient.ANSWER_MS) await wait(100);
     // One server said yes and the other one no.
     if (Date.now() - this.stayedAt < LiveTemplateClient.SESSION_ENDED_MS) await wait(LiveTemplateClient.SESSION_ENDED_MS);
     let who: Awaited<ReturnType<PageToken["askCore"]>>;
     let refusedAt: number | undefined;
     for (let pause = 200; this.doubt === doubt; pause = Math.min(2 * pause, 2000)) {
       who = await this.pageToken.askCore(this.getLiveUrl());
-      if (who?.staysFor) refusedAt ??= Date.now();
-      if (who && !this.reconnecting && !(who.staysFor && Date.now() - refusedAt! < who.staysFor)) break;
+      const isByApp = who?.byApp !== undefined; // a redirect has the status 0
+      if (isByApp) refusedAt ??= Date.now();
+      const isYoung = isByApp && Date.now() - refusedAt! < LiveTemplateClient.APP_MS;
+      const isFault = who?.byApp === 401 && Date.now() - asksFrom < LiveTemplateClient.ANSWER_MS;
+      if (who && !this.reconnecting && !isYoung && !isFault) break;
       await wait(pause);
     }
     if (this.doubt !== doubt || !who) return; // a link brought a different page, or the app disconnected

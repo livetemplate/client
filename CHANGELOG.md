@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **The same user keeps the page**, for example after a new sign-in because the login ran out. The typed text, the cursor, the scroll position and the values of `data-lvt-redact` fields stay, and the client connects again.
   - Until core answers, the client sends nothing and keeps the clicks. A visible page hides after 0.3 seconds, and any other page at once. If core still waits for the answer of a sign-in or a sign-out, the client asks again.
   - If core refused a click, a form or a file at this moment, before a method of the app ran, the client sends it again for the same person. For a different person, it does not.
-  - If the app answers the question with the status 401, the client asks again for 15 seconds before it loads the page, because the login can have a fault.
+  - If the app answers the question with the status 401, the client asks until 15 seconds after its first question before it loads the page, because the login can have a fault.
   - A tab that slept or had no network at the sign-out does the same when it wakes. Core refuses it, with the code 4001 or with the status 410 and the header `X-Lvt-Ended`. If the person is a different one, the client drops the saves that wait, the chosen files and the events with `lvt-mod:debounce`.
   - Without a WebSocket, the browser goes to the page of the redirect after an action that signs in or out.
   - The page that signs out itself loads again too. After a sign-out over the WebSocket, the client first sends one `HEAD` request, because only an answer over HTTP can give the browser its new session cookie.

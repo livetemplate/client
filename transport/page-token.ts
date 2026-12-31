@@ -28,9 +28,6 @@ const LATER = "~";
 /** In a HEAD request that only asks if the page is still of the person at the browser. */
 const ASK_HEADER = "X-Lvt-Ask";
 const ASK_MS = 10_000;
-/** How long an answer that is not of core must stay the same. See askCore. */
-const APP_MS = 1000;
-const FAULT_MS = 15_000;
 
 /** Core writes it into each answer of a page. */
 export const SOCKET_HEADER = "X-LiveTemplate-WebSocket";
@@ -133,10 +130,10 @@ export class PageToken {
   /**
    * Asks core if the page is still of the person at the browser. Undefined if core cannot say it
    * yet. An answer of the app itself, for example a redirect to its login page, is a no too, but
-   * only if it stays for `staysFor` milliseconds. Middleware can answer before it sees the new login,
-   * and an app says 401 also if only its login has a fault.
+   * only if it stays. Middleware can answer before it sees the new login, and an app says 401 also
+   * if only its login has a fault. `byApp` is the status of such an answer.
    */
-  async askCore(address: string): Promise<{ isSame: boolean; staysFor?: number; answer?: AnswerHead } | undefined> {
+  async askCore(address: string): Promise<{ isSame: boolean; byApp?: number; answer?: AnswerHead } | undefined> {
     const headers = this.headers(address);
     if (!headers[PAGE_HEADER]) return { isSame: false };
     const end = new AbortController();
@@ -149,7 +146,7 @@ export class PageToken {
       if (answer.status >= 500 || answer.status === 429 || answer.headers.get(ENDED_HEADER) === LATER) return undefined;
       const ends = answer.headers.has(ENDED_HEADER);
       const isSame = answer.ok && answer.headers.has(SOCKET_HEADER) && !ends;
-      return { isSame, staysFor: isSame || ends ? 0 : answer.status === 401 ? FAULT_MS : APP_MS, answer };
+      return { isSame, byApp: isSame || ends ? undefined : answer.status, answer };
     } catch {
       return undefined;
     } finally {

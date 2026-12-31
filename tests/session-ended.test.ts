@@ -611,6 +611,18 @@ describe("The end of a session (close code 4001)", () => {
     expect(loads).toHaveBeenCalledTimes(1);
   });
 
+  it("counts the time of an error 401 from the start of the question", async () => {
+    who = later;
+    await connect();
+    mockSockets[0].simulateClose(4001);
+    await wait(12_000);
+    who = () => respond("", 401);
+    await wait(1500);
+    expect(loads).not.toHaveBeenCalled();
+    await wait(4500);
+    expect(loads).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the page if the login works again after an error 401", async () => {
     who = () => respond("", 401);
     await connect();
