@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A link to a slow page shows "Loading" at once.** This is for a page whose `Mount` calls `Async`, in a core that supports it. The request for the page now has the header `X-Lvt-Page`, only for the same origin. It says that a connection follows, so core does not wait for the work. Without a WebSocket, the client does not send the header, and the page comes with the result.
 - **A click right after a phone or a laptop wakes up is not lost.** It waits until the client has a new transport, and then it goes over HTTP, while the WebSocket opens. Before, a click in the first moment got an error.
 - **If the first request without a WebSocket fails, a page with "Loading" does not stay.** The client asks again after 1, 2 and 4 seconds, and then with longer pauses of at most 30 seconds. The page and the typed text stay until a good answer. The browser loads the page again for an error that stays: a 4xx at once, and a 500 after the third try. A 502, 503 or 504 gets five tries, which is about half a minute. This is only for a page whose `Mount` calls `Async`, in a core that supports it.
-- **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 if an action calls `ctx.EndSession()`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
+- **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 after `EndSession`, `SignIn` or `SignOut`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
   - A tab that slept or had no network at the sign-out does the same when it wakes. Core refuses it, with the code 4001 or with the status 410 and the header `X-Lvt-Ended`. The client then empties the page at once. It drops the saves that wait, the chosen files and the events with `lvt-mod:debounce`.
-  - The page that signs out itself stays. The client drops the typed text and the chosen files there.
+  - The page that signs out itself loads again too. After a sign-out over the WebSocket, the client first sends one `HEAD` request, because only an answer over HTTP can give the browser its new session cookie.
+  - The tabs of one browser also tell each other, without a server. The client writes a hash of the session into `localStorage`, under the key `livetemplate:session:` and the host. A tab with a page of a different session loads again, also after it slept and after Back.
   - It never sends a form again, and it does not stop a page load that already runs.
   - An app inside a page that it does not own, with `embedded: true`, empties itself and connects again. It does not load that page.
   - Older clients connect again after up to 20 seconds, or at the next click. Then a field with the cursor can keep its text.
@@ -23,10 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **The value of a `data-lvt-redact` field no longer shows for the next person.** The client kept it in `localStorage`, for all tabs and without an end. So the next person at the same browser saw it, also in a new tab.
-  - Now it is in `sessionStorage`. It goes away when the tab closes, and after `ctx.EndSession()` in a core that supports it.
+  - Now it is in `sessionStorage`. It goes away when the tab closes, and when the browser has a new session. It needs the core release that has `EndSession`.
   - A second tab no longer shows the value, and the user must type it there again. It stays after a reload.
   - At the start, the client removes the values that an older client left in `localStorage`.
-  - After a sign-out without `ctx.EndSession()`, the value stays until the tab closes.
+  - After a sign-out of an app with its own login that does not call `EndSession`, the value stays until the tab closes.
 
 ### Fixed
 

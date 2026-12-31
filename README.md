@@ -107,7 +107,7 @@ The client then changes nothing outside its element:
 - The Back button and the part of the address behind `#` do nothing in the app.
 - A link of the app with a new query, for example `?page=2`, shows in the app. The browser opens each other link.
 
-If a user signs out in a different tab with `ctx.EndSession()`, a page of an app loads again. An embedded app only connects again, so the page around it stays.
+If a user signs out in a different tab, a page of an app loads again. An embedded app only connects again, so the page around it stays.
 
 ### Debug mode
 

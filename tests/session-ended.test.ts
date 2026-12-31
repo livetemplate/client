@@ -41,10 +41,10 @@ class MockWebSocket {
     this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }
 
-  simulateClose(code: number) {
+  simulateClose(code: number, reason = "") {
     this.readyState = MockWebSocket.CLOSED;
     if (this.onclose) {
-      this.onclose(new CloseEvent("close", { code }));
+      this.onclose(new CloseEvent("close", { code, reason }));
     }
   }
 }
@@ -86,7 +86,7 @@ function installFetchStub() {
     requests.push({ method: opts?.method, url: String(args[0]), body: opts?.body, page: opts?.headers?.["X-Lvt-Page"] });
     if (opts?.method === "HEAD") {
       return Promise.resolve(
-        respond("", 200, { "X-LiveTemplate-WebSocket": "enabled", ...(String(args[0]).includes(OLD) && { "X-Lvt-Ended": "1" }) })
+        respond("", 200, { "X-LiveTemplate-WebSocket": "enabled", ...(opts.headers?.["X-Lvt-Page"] && { "X-Lvt-Ended": NEXT }) })
       );
     }
     return Promise.resolve(answer());
@@ -94,10 +94,12 @@ function installFetchStub() {
 }
 
 const NAME = "n4bQgYhM47DEalDchYQTTH3lN8AFL_";
-const OLD = "~cRQw9hZOk4AAaLGOLD0"; // the session, and when the page began
-const NEW = "~cRQw9hZOk4AAaLGNEW0";
+const [LAST, NOW, NEXT] = ["last_person", "this_person", "next_person"]; // the hash of a session
+const OLD = `!${LAST}and_a_user1`;
+const NEW = `!${NOW}and_a_user1`;
+const SHARED = "livetemplate:session:localhost";
 const ID = ".aaaaaaaaaaaaaaaaaaaaaa";
-const refused = () => respond("The session of this page is over", 410, { "X-Lvt-Ended": "1" });
+const refused = () => respond("The session of this page is over", 410, { "X-Lvt-Ended": NEXT });
 
 const FIELDS = '<input name="title" value="of the server"><input name="pass" data-lvt-redact="pass">';
 const [BEFORE, AFTER] = FIELDS.split("of the server");
@@ -121,6 +123,7 @@ describe("The end of a session (close code 4001)", () => {
     jest.useFakeTimers();
     document.body.replaceChildren();
     sessionStorage.clear();
+    localStorage.clear();
     installMockWebSocket();
     installFetchStub();
     history.replaceState(null, "", "/test?q=1#dialog");
@@ -239,6 +242,7 @@ describe("The end of a session (close code 4001)", () => {
       await wait(1100);
       expect(loads).not.toHaveBeenCalled();
       expect(mockSockets[1].url).toContain(`lvt-page=${NAME}${page.includes("~end") ? "~end" : ""}~wait`);
+      expect(localStorage.getItem(SHARED)).toBe(page.includes(".") ? LAST : null); // the page of a cache can be old
       client.disconnect();
       mockSockets = [];
       document.body.replaceChildren();
@@ -256,22 +260,6 @@ describe("The end of a session (close code 4001)", () => {
     await wait(1100);
     expect(loads).toHaveBeenCalledTimes(1);
     expect(everythingSent()).not.toContain("SECRET");
-  });
-
-  it("sends the later time that core gives over HTTP, and keeps the text", async () => {
-    await connect();
-    mockSockets[0].simulateClose(1006);
-    type("title", "mine");
-    const later = NAME + "~cRQw9hZOk4AAaLGNEW1" + ID;
-    answer = () => respond("{}", 200, { "X-Lvt-Page": later });
-    const send = async () => {
-      client.send({ action: "save", data: {} });
-      await wait(0);
-      return requests.filter((r) => r.method === "POST").pop()!.page;
-    };
-    expect(await send()).toBe(NAME + NEW + ID);
-    expect(await send()).toBe(later);
-    expect(field("title")!.value).toBe("mine");
   });
 
   it("does the same without a WebSocket at all", async () => {
@@ -305,44 +293,83 @@ describe("The end of a session (close code 4001)", () => {
     expect(everythingSent()).not.toContain("SECRET");
   });
 
-  it("the page that ended the session itself stays without the text of the user", async () => {
+  it("asks for the new cookie only after its own sign-out", async () => {
+    const heads = () => requests.filter((r) => r.method === "HEAD" && r.page);
     await connect();
-    type("pass", "SECRET");
-    client.send({ action: "save", data: { pass: "SECRET" } });
-    expect(sessionStorage.getItem("lvt-redact:test-session:pass")).toBe("SECRET");
-    type("title", "SECRET");
-    const later = NAME + "~cRQw9hZOk4AAaLGNEW1";
-    mockSockets[0].simulateMessage({ tree: { "1": "bye" }, page: later + ID, meta: { success: true, errors: {} } });
-    await wait(5000);
-    expect(field("title")!.value).toBe("of the server");
-    expect(field("pass")!.value).toBe("");
-    expect(sessionStorage).toHaveLength(0);
-    expect(document.querySelector("b")!.textContent).toBe("bye");
-    expect(everythingSent()).not.toContain("SECRET");
-    expect(mockSockets).toHaveLength(1);
-    expect(document.querySelector("[data-lvt-id]")!.getAttribute("data-lvt-page")).toBe(later);
+    expect(localStorage.getItem(SHARED)).toBe(NOW);
+    mockSockets[0].simulateClose(4001, "other session");
+    await wait(0);
+    expect(heads()).toEqual([]);
+    client.disconnect();
+    mockSockets = [];
+    document.body.replaceChildren();
+    await connect();
+    mockSockets[0].simulateClose(4001, "session ended");
+    await wait(0);
+    expect(heads()).toMatchObject([{ page: NAME + NEW + ID }]);
+    expect(localStorage.getItem(SHARED)).toBe(NEXT); // the other tabs hear it
+  });
+
+  const say = (session: string) => {
+    localStorage.setItem(SHARED, session);
+    window.dispatchEvent(new StorageEvent("storage", { key: SHARED, newValue: session }));
+  };
+
+  it("hears from a different tab that the browser has a new session", async () => {
+    await connect();
+    say(NOW);
+    expect(document.querySelector("b")!.textContent).toBe("hello");
+    say(NEXT);
+    expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
+    await wait(1100);
+    expect(loads).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks for it when the tab wakes", async () => {
+    for (const wake of [() => document.dispatchEvent(new Event("visibilitychange")), () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))]) {
+      await connect();
+      localStorage.setItem(SHARED, NEXT); // a tab that sleeps gets no event
+      wake();
+      expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
+      client.disconnect();
+      mockSockets = [];
+      document.body.replaceChildren();
+    }
+  });
+
+  it("is itself the newest before its first message", async () => {
+    localStorage.setItem(SHARED, LAST);
+    createWrapper();
+    client = new LiveTemplateClient({ logLevel: "error" });
+    void client.connect();
+    await wait(0);
+    say(LAST);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(document.querySelector("b")!.textContent).toBe("hello");
+    mockSockets[0].simulateOpen();
+    await wait(0);
+    mockSockets[0].simulateMessage(first(NAME + NEW + ID));
+    expect(localStorage.getItem(SHARED)).toBe(NOW);
   });
 
   it("keeps the text after a new connection of the same session, and after a sign-in", async () => {
     await connect();
     type("title", "mine");
-    for (const page of [NAME + NEW + ID, NAME + "~aaaaaaaaaaaAaLGNEW1" + ID]) {
+    for (const page of [NAME + NEW + ID, `${NAME}!${NOW}and_a_user2${ID}`]) {
       mockSockets[0].simulateMessage({ tree: { "1": page }, page, meta: { success: true, errors: {} } });
       expect(field("title")!.value).toBe("mine");
     }
   });
 
-  it("asks before it shows a redacted value on the next page", async () => {
-    for (const [stamp, kept] of [[NEW, "SECRET"], [OLD, ""]]) {
-      await connect({}, NAME + stamp);
+  it("shows a redacted value on the next page only in the same session", async () => {
+    for (const [stamp, kept] of [[`!${NOW}and_a_user2`, "SECRET"], [OLD, ""]]) {
+      await connect();
       type("pass", "SECRET");
       client.send({ action: "save", data: { pass: "SECRET" } });
       client.disconnect();
       document.body.replaceChildren();
       mockSockets = [];
-      requests = [];
-      await connect({}, NAME + "~bbbbbbbbbbbAaLGNEW2"); // the browser loads the page, and the login is a different one
-      expect(requests[0].url).toContain(`lvt-page=${NAME}${stamp}`);
+      await connect({}, NAME + stamp); // the browser loads the page
       expect(field("pass")!.value).toBe(kept);
       client.disconnect();
       document.body.replaceChildren();
@@ -351,14 +378,14 @@ describe("The end of a session (close code 4001)", () => {
     }
   });
 
-  it("asks for a redacted value after a link too, without a WebSocket", async () => {
+  it("drops a redacted value after a link too, without a WebSocket", async () => {
     await connect({}, NAME + OLD);
     type("pass", "SECRET");
     client.send({ action: "save", data: { pass: "SECRET" } });
     (client as any).useHTTP = true;
     (client as any).handleNavigationResponse(`<div data-lvt-id="test-session" data-lvt-page="${NAME + NEW}">${FIELDS}</div>`, location.href);
     await wait(0);
-    expect(sessionStorage).toHaveLength(0);
+    expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
   });
 
   it("removes the values that an older client kept for all tabs", async () => {
@@ -366,7 +393,7 @@ describe("The end of a session (close code 4001)", () => {
     localStorage.setItem("of the app", "stays");
     await connect();
     expect(field("pass")!.value).toBe("");
-    expect(Object.keys(localStorage)).toEqual(["of the app"]);
+    expect(Object.keys(localStorage).sort()).toEqual([SHARED, "of the app"].sort());
     localStorage.clear();
   });
 

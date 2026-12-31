@@ -21,7 +21,7 @@ import { FormDisabler } from "./dom/form-disabler";
 import { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 import { setupInvokerPolyfill } from "./dom/invoker-polyfill";
 import { setupHashLink, teardownHashLink, openFromHash } from "./dom/hash-link";
-import { forgetRedacted, hydrateRedactedTokens, redactedSince, redactFormData, redactOutgoingMessage, removeOldRedacted } from "./dom/redact";
+import { forgetRedacted, hydrateRedactedTokens, keepRedactedOf, redactFormData, redactOutgoingMessage, removeOldRedacted } from "./dom/redact";
 import {
   attachRegistryRoot,
   detachRegistryRoot,
@@ -62,8 +62,9 @@ import { NeedsAllRows, PageMemory, patch } from "./state/patch";
 import { fullHTML, render, rowIdsOf, type Rendered } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
-import { checkWebSocketAvailability, fetchInitialState, WebSocketManager } from "./transport/websocket";
-import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, stampedName, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
+import { BrowserSession } from "./transport/browser-session";
+import { fetchInitialState, WebSocketManager } from "./transport/websocket";
+import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PAGE_HEADER, PageToken, placeOf, sessionIn, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
   UploadCompleteHTTPMessage,
@@ -285,7 +286,17 @@ export class LiveTemplateClient {
   private readonly logger: Logger;
 
   // Transport properties
-  private readonly pageToken = new PageToken(() => this.sessionEnded());
+  private readonly browserSession = new BrowserSession(() => this.getLiveUrl(), () => this.checkSession());
+  private readonly pageToken = new PageToken(
+    (session, isFromServer) => {
+      keepRedactedOf(session);
+      if (isFromServer) this.browserSession.set(session);
+    },
+    (now) => {
+      this.browserSession.set(now);
+      this.sessionEnded();
+    },
+  );
   private webSocketManager: WebSocketManager;
   public ws: WebSocket | null = null;
   private wrapperElement: Element | null = null;
@@ -665,7 +676,7 @@ export class LiveTemplateClient {
           if (this.repair.waits) this.askForFullPage();
         });
       },
-      onSessionEnded: () => this.sessionEnded(),
+      onSessionEnded: (byPage) => this.sessionEnded(byPage),
       onMessage: (text) => this.receive(text),
       onReconnectAttempt: () => {
         this.logger.info("Attempting to reconnect...");
@@ -950,11 +961,8 @@ export class LiveTemplateClient {
       // fired before server content existed in the DOM.
       if (this.ownsPage) openFromHash();
     }
+    if (update.page) this.pageToken.opened(update.page);
     const element = this.wrapperElement;
-    if (update.page && this.pageToken.opened(update.page)) {
-      this.forgetUser();
-      if (element) setAttribute(element, PAGE_ATTRIBUTE, stampedName(update.page));
-    }
     if (!element) return;
     const reply = this.replyIn(message, from);
     const before = this.getTreeState();
@@ -1468,6 +1476,7 @@ export class LiveTemplateClient {
         }
         return;
       }
+      if (this.checkSession()) return;
       // A lost socket has no hiddenAt (that is only recorded while OPEN) and no
       // live connection to protect, so any return to visible retries it.
       if (this.wsLost) {
@@ -1486,7 +1495,7 @@ export class LiveTemplateClient {
     // its in-memory connection state is unknown, so reconnect unconditionally
     // (no 3s threshold). visibilitychange handles ordinary tab-switch cases.
     this.pageshowHandler = (event: PageTransitionEvent) => {
-      if (event.persisted) {
+      if (event.persisted && !this.checkSession()) {
         this.scheduleVisibilityReconnect();
       }
     };
@@ -1506,6 +1515,7 @@ export class LiveTemplateClient {
     document.addEventListener("visibilitychange", this.visibilityHandler);
     window.addEventListener("pageshow", this.pageshowHandler);
     window.addEventListener("online", this.onlineHandler);
+    this.browserSession.listen();
   }
 
   private teardownVisibilityReconnect(): void {
@@ -1530,6 +1540,7 @@ export class LiveTemplateClient {
       window.removeEventListener("online", this.onlineHandler);
       this.onlineHandler = null;
     }
+    this.browserSession.close();
     this.visibilityHandlerAttached = false;
   }
 
@@ -1539,10 +1550,13 @@ export class LiveTemplateClient {
    * The page then loads again, or connects as a new page if it cannot load. It waits one second
    * for this, because the tab of the sign-out must first get the answer with the new cookie.
    */
-  private sessionEnded(): void {
+  private sessionEnded(byPage = false): void {
     const wrapper = this.wrapperElement;
     if (!wrapper) return;
     const loads = this.ownsPage && this.pageToken.canLoadAgain;
+    const url = this.getLiveUrl();
+    const headers = this.pageToken.headers(url);
+    if (byPage && headers[PAGE_HEADER]) this.askForSession(url, headers);
     this.forgetUser();
     this.disconnect();
     const { page } = this;
@@ -1557,6 +1571,20 @@ export class LiveTemplateClient {
       this.goToPage(this.pageToken.emptied);
       this.connect(wrapperSelector(wrapper)).catch((error) => this.logger.error("The page after a sign-out has no connection:", error));
     }, LiveTemplateClient.SESSION_ENDED_MS);
+  }
+
+  /** Core gives the browser its new session, also if this server does not know of the end. */
+  private askForSession(url: string, headers: Record<string, string>): void {
+    fetch(url, { method: "HEAD", credentials: "include", keepalive: true, headers })
+      .then((answer) => this.browserSession.set(sessionIn(answer)))
+      .catch(() => {});
+  }
+
+  /** A tab that slept did not hear the others. */
+  private checkSession(): boolean {
+    const isOver = this.pageToken.isOver(this.browserSession.get());
+    if (isOver) this.sessionEnded();
+    return isOver;
   }
 
   /** Nothing that the user typed, chose or kept in this page goes to the next user. */
@@ -2331,7 +2359,6 @@ export class LiveTemplateClient {
   ): Promise<Response> {
     const url = this.getLiveUrl();
     const isOpen = !this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN;
-    const page = this.pageToken.sent;
     const response = await fetch(url, {
       method: "POST",
       credentials: "include", // Include cookies for session
@@ -2339,7 +2366,7 @@ export class LiveTemplateClient {
       body,
       signal,
     });
-    if (!this.pageToken.isRefused(response)) this.pageToken.renew(page, response);
+    this.pageToken.hasEnded(response);
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
       throw Object.assign(new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`), { status: response.status });
@@ -2710,8 +2737,6 @@ export class LiveTemplateClient {
           this.logger.error("Cross-handler reconnect failed:", err);
           window.location.reload();
         });
-      } else if (redactedSince()) {
-        void checkWebSocketAvailability(newLiveUrl, this.logger, redactedSince());
       }
       return;
     }

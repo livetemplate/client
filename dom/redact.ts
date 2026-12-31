@@ -28,18 +28,14 @@
  * Values are namespaced by the page's `data-lvt-id` scope so two LiveTemplate
  * pages in the same origin don't collide.
  *
- * A value belongs to one tab and to one session. It goes away with ctx.EndSession: a page
- * that is open hears of the end, and the next page of the tab asks before it shows a value
- * (`redactedSince`).
+ * A value belongs to one tab and to one session. A page that is open hears of the end of the
+ * session, and the next page of the tab has a different one (`keepRedactedOf`).
  */
 
-import { PAGE_ATTRIBUTE, stampedName } from "../transport/page-token";
 import { formElements } from "./form-methods";
 import { call, documentOf, findAll, getAttribute, hasAttribute, set } from "../utils/read-node";
 
 const STORAGE_PREFIX = "lvt-redact";
-/** With the scope: the name and the stamp of the first page that has a value here. */
-const SINCE_PREFIX = "lvt-redact-since";
 const NAVIGATE_ACTION = "__navigate__";
 
 export interface RedactOptions {
@@ -59,6 +55,19 @@ function storageKey(scope: string, field: string): string {
   return `${STORAGE_PREFIX}:${scope}:${field}`;
 }
 
+/** The session whose values are in the storage. */
+const OWNER = "livetemplate:redact";
+
+/** Removes the values of a different session, because its person can be a different one. */
+export function keepRedactedOf(session: string): void {
+  try {
+    const storage = getStorage();
+    if (!storage || storage.getItem(OWNER) === session) return;
+    if (storage.getItem(OWNER)) forgetRedacted();
+    storage.setItem(OWNER, session);
+  } catch {} // see getStorage
+}
+
 function resolveDocument(ownerDocument: Document | null | undefined): Document | null {
   return ownerDocument ?? (typeof document !== "undefined" ? document : null);
 }
@@ -69,28 +78,13 @@ function resolveDocument(ownerDocument: Document | null | undefined): Document |
  * before the wrapper is wired (no value collides with a real scope).
  */
 function resolveScope(ownerDocument: Document | null | undefined): string {
-  const wrapper = wrapperOf(ownerDocument);
+  const wrapper = resolveDocument(ownerDocument)?.querySelector?.("[data-lvt-id]");
   return (wrapper && getAttribute(wrapper, "data-lvt-id")) || "lvt-unknown";
-}
-
-function wrapperOf(ownerDocument: Document | null | undefined): Element | null | undefined {
-  return resolveDocument(ownerDocument)?.querySelector?.("[data-lvt-id]");
-}
-
-/** The page of the first redacted value in this tab, or "" without a value. */
-export function redactedSince(): string {
-  try {
-    return getStorage()?.getItem(`${SINCE_PREFIX}:${resolveScope(null)}`) ?? "";
-  } catch {
-    return "";
-  }
 }
 
 /** The session of the values is over. */
 export function forgetRedacted(): void {
-  const scope = resolveScope(null);
-  removeKeys(getStorage(), `${STORAGE_PREFIX}:${scope}:`);
-  removeKeys(getStorage(), `${SINCE_PREFIX}:${scope}`);
+  removeKeys(getStorage(), `${STORAGE_PREFIX}:`);
 }
 
 /** Older clients kept the values for all tabs, without an end. */
@@ -233,8 +227,6 @@ function applyOutgoingRedaction(
 
   const storage = getStorage(opts);
   const scope = storage ? (opts?.scope ?? resolveScope(doc)) : null;
-  const wrapper = wrapperOf(doc);
-  const since = stampedName(wrapper && getAttribute(wrapper, PAGE_ATTRIBUTE));
 
   for (const el of candidates) {
     if (!hasValue(el) || (!redactField(el) && !own.has(el))) continue;
@@ -249,8 +241,6 @@ function applyOutgoingRedaction(
       // through to the sentinel write below — never to leaking the raw value.
       if (!persisted && storage && scope) {
         try {
-          const sinceKey = `${SINCE_PREFIX}:${scope}`;
-          if (since && !storage.getItem(sinceKey)) storage.setItem(sinceKey, since);
           storage.setItem(storageKey(scope, field), el.value);
         } catch {
           // Quota exceeded — value not persisted, but still redacted below.
