@@ -587,13 +587,16 @@ export class Plan {
     for (const el of gone) this.gone.add(el);
     if (!unsure && !this.memory.serverOrder.has(live)) this.keepOrder(places);
     // While the user holds a row of this list, the elements of the page stay in their order.
-    const here = drag ? places.flatMap(({ at }, i) => (at === undefined ? [] : [i])) : [];
+    const here = drag ? inPage(places) : [];
     if (here.some((i, n) => n > 0 && places[i].at! < places[here[n - 1]].at!)) {
       keepPageOrder(places, here);
       drag!.owe();
     }
     let last = -1;
-    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) this.sorted.push({ live, places });
+    if (places.some(({ at }) => at !== undefined && at < (last = Math.max(last, at)))) {
+      if (this.page.hooks.held?.keepsOrder(live)) keepPageOrder(places, inPage(places));
+      else this.sorted.push({ live, places });
+    }
     return { live, to, texts: [], plans: [], places, end: texts, gone };
   }
 
@@ -1278,6 +1281,9 @@ export class Plan {
     return nearest(el, this.fresh);
   }
 }
+
+/** The indexes of the elements that the page has already. */
+const inPage = (places: Place[]): number[] => places.flatMap(({ at }, i) => (at === undefined ? [] : [i]));
 
 /** The places at these indexes take the order that their elements have in the page. */
 function keepPageOrder(places: Place[], indexes: number[]): void {

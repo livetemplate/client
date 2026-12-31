@@ -517,6 +517,96 @@ describe("rows that a script moved go back if the server refuses the action", ()
     });
   });
 
+  describe("while the pointer is down on a row that no script moved", () => {
+    const release = (el: Element, type = "pointerup") => on(el, type);
+    const push = (tree: object) => receive({ tree });
+    const sort = () => push({ 0: [["o", ["3", "2", "1"]]] });
+    const afterClick = () => new Promise((done) => setTimeout(done, 60));
+
+    it("a sort waits for the click", async () => {
+      press(row("1"));
+      sort();
+      expect(keys("a")).toBe("1,2,3");
+      release(row("1"));
+      await tick();
+      expect(keys("a")).toBe("1,2,3");
+      await afterClick();
+      expect(keys("a")).toBe("3,2,1");
+    });
+
+    it("texts, new rows and rows that go do not wait", async () => {
+      const one = row("1");
+      press(one);
+      sort();
+      push({ 0: rows("4", "3", "1"), 2: "news" });
+      expect(row("1")).toBe(one);
+      expect(keys("a").split(",").sort().join()).toBe("1,3,4");
+      expect(keys("a").indexOf("1")).toBeLessThan(keys("a").indexOf("3"));
+      expect(wrapper.textContent).toContain("news");
+      release(one);
+      await afterClick();
+      expect(keys("a")).toBe("4,3,1");
+    });
+
+    it("a touch that becomes a scroll ends the wait", async () => {
+      press(row("1"));
+      sort();
+      release(row("1"), "pointercancel");
+      await afterClick();
+      expect(keys("a")).toBe("3,2,1");
+    });
+
+    it("a second press before the end of the first one waits too", async () => {
+      press(row("1"));
+      sort();
+      release(row("1"));
+      press(row("1"));
+      await afterClick();
+      expect(keys("a")).toBe("1,2,3");
+      release(row("1"));
+      await afterClick();
+      expect(keys("a")).toBe("3,2,1");
+    });
+
+    it("a row that goes takes nothing with it", async () => {
+      press(row("1"));
+      sort();
+      push({ 0: rows("3", "2") });
+      release(document.body);
+      await afterClick();
+      expect(keys("a")).toBe("3,2");
+    });
+
+    it.each([
+      ["on another list", () => list("b")],
+      ["on a button", () => wrapper.querySelector("button")!],
+    ])("a sort does not wait for a press %s", (_name, at) => {
+      press(at());
+      sort();
+      expect(keys("a")).toBe("3,2,1");
+    });
+
+    it("a sort does not wait without a press, or after the right button", () => {
+      on(row("1"), "pointerdown", { button: 2 });
+      sort();
+      expect(keys("a")).toBe("3,2,1");
+    });
+
+    it("the drag after it keeps its rule", async () => {
+      press(row("1"));
+      sort();
+      list("b").append(row("1"));
+      await tick();
+      push({ 2: "news" });
+      expect(both()).toBe("2,3|1");
+      release(row("1"));
+      await afterClick();
+      expect(both()).toBe("2,3|1");
+      press(wrapper.querySelector("button")!);
+      expect(both()).toBe("3,2,1|");
+    });
+  });
+
   describe("over HTTP", () => {
     const reply = (status: number, body: object) =>
       (globalThis.fetch as jest.Mock).mockResolvedValue({

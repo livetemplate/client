@@ -1,5 +1,5 @@
 import type { Drag } from "../state/patch";
-import { call } from "../utils/read-node";
+import { call, elementsIn } from "../utils/read-node";
 
 /** A press of the pointer or of a key, and what a script moved of the elements at its place. */
 interface Press {
@@ -8,6 +8,9 @@ interface Press {
   readonly rows: Map<Node, { from: Node; to?: Node }>;
   claimed?: boolean;
 }
+
+/** After a touch, the browser makes the click some time after the release. */
+const UNTIL_CLICK = 50;
 
 const newPress = (at: EventTarget[] = []): Press => ({ at: new Set(at), rows: new Map() });
 
@@ -24,6 +27,8 @@ export class ScriptMoves {
   private readonly claims = new Map<number, Press>();
   /** Lists that get the order of the server as soon as no action with one of them is open. */
   private readonly owed = new Set<Node>();
+  /** Lists that keep their order for a click, until the user releases the button. */
+  private readonly waiting = new Set<Node>();
   private keys: EventTarget | undefined;
   private isDown = false;
   /** The start of a drag of the browser. If the page permits it, the pointer is cancelled while the button is still down. */
@@ -48,6 +53,7 @@ export class ScriptMoves {
     };
     const release = (): void => {
       this.isDown = false;
+      if (this.waiting.size > 0) setTimeout(() => this.isDown || this.sortWaiting(), UNTIL_CLICK);
     };
     const on: [string, (e: Event) => void][] = [
       ["pointerdown", (e) => {
@@ -88,6 +94,7 @@ export class ScriptMoves {
     this.isDown = false;
     this.claims.clear();
     this.owed.clear();
+    this.waiting.clear();
   }
 
   note(records: MutationRecord[]): void {
@@ -114,16 +121,30 @@ export class ScriptMoves {
     }
   }
 
-  /** What an update leaves as the user has it, while the pointer is down on a dragged row. */
+  /** What an update leaves as the user has it, while the pointer is down. */
   held(): Drag | undefined {
     this.flush();
-    const lists = this.isDown ? listsOf(this.press) : [];
-    if (lists.length === 0) return undefined;
+    if (!this.isDown) return undefined;
+    const { at, rows } = this.press;
+    const dragged = listsOf(this.press);
+    const lists = new Set([...dragged, ...this.waiting]);
     return {
-      rows: new Set(this.press.rows.keys()),
-      lists: new Set(lists),
-      owe: () => lists.forEach((list) => this.owed.add(list)),
+      rows: new Set(rows.keys()),
+      lists,
+      owe: () => dragged.forEach((list) => this.owed.add(list)),
+      keepsOrder: (list) => {
+        if (!elementsIn(list).some((el) => at.has(el))) return false;
+        lists.add(list);
+        this.waiting.add(list);
+        return true;
+      },
     };
+  }
+
+  private sortWaiting(): void {
+    for (const list of this.waiting) this.owed.add(list);
+    this.waiting.clear();
+    this.settle();
   }
 
   /** The action n goes out. */
