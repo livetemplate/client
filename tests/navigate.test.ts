@@ -7,7 +7,6 @@ const at = () => location.pathname + location.search + location.hash;
 let wrapper: HTMLElement;
 let isOpen: boolean;
 let ownsPage: boolean;
-let old: string[];
 let calls: string[];
 let saves: (() => void)[] | undefined;
 let interceptor: LinkInterceptor;
@@ -18,7 +17,6 @@ const context: LinkInterceptorContext = {
   ownsPage: () => ownsPage,
   sendNavigate: (href) => isOpen && calls.push(`navigate ${path(href)}`) > 0,
   leaving: () => saves && new Promise<void>((done) => saves!.push(done)),
-  isOld: (href) => old.includes(path(href)),
   loadPage: (href) => void calls.push(`load ${path(href)}`),
   loadAgain: () => void calls.push(`again ${at()}`),
 };
@@ -27,7 +25,7 @@ beforeEach(() => {
   history.replaceState(null, "", HERE);
   document.body.innerHTML = `<div data-lvt-id="links"></div>`;
   wrapper = document.body.firstElementChild as HTMLElement;
-  [isOpen, ownsPage, old, calls, saves] = [true, true, [], [], undefined];
+  [isOpen, ownsPage, calls, saves] = [true, true, [], undefined];
   interceptor = new LinkInterceptor(context);
   interceptor.setup(wrapper);
 });
@@ -83,12 +81,6 @@ describe("a link in the page", () => {
 
   it('with target="_self" is as one without', () => {
     expect(click(link("/claude?s=2", `target="_self"`))).toBe("client");
-  });
-
-  it("to an address that the browser fetched too early opens a new page", () => {
-    old = ["/other"];
-    expect([click(link("/third")), click(link("/other"))]).toEqual(["browser", "client"]);
-    expect(calls).toEqual(["load /other"]);
   });
 });
 

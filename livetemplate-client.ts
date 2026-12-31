@@ -603,7 +603,6 @@ export class LiveTemplateClient {
           this.events?.flush();
           return this.actions.saved(LONGEST_SAVE_MS);
         },
-        isOld: (href) => this.earlyLinks.isOld(href),
         loadPage: (href) => this.loadPage(href),
         loadAgain: () => this.loadAgain(),
       }
@@ -1309,7 +1308,6 @@ export class LiveTemplateClient {
 
       // Set up link interception for SPA navigation
       this.linkInterceptor.setup(this.wrapperElement);
-      if (this.ownsPage) this.earlyLinks.start(wrapperSelector(this.wrapperElement));
 
       // Set up reactive attribute listeners for lvt-el:*:on:* attributes
       setupReactiveAttributeListeners();
@@ -1320,6 +1318,7 @@ export class LiveTemplateClient {
       this.setupInfiniteScroll();
 
       this.setupVisibilityReconnect();
+      if (this.ownsPage) this.earlyLinks.start(wrapperSelector(this.wrapperElement));
     } finally {
       // Last, so any response to a queued action meets a fully set-up client.
       // In finally, so a setup step that throws cannot leave the queue open,
@@ -1560,7 +1559,7 @@ export class LiveTemplateClient {
     this.events?.forgetAll();
     this.uploadHandler.forgetAll();
     forgetRedacted();
-    this.earlyLinks.stop();
+    this.earlyLinks.end();
     if (this.wrapperElement) findAll(this.wrapperElement, "input, select, textarea").forEach((el) => this.user.reset(el));
   }
 
@@ -2450,13 +2449,9 @@ export class LiveTemplateClient {
     if (meta?.success === false) throw new Error(refusalOf(meta));
   }
 
-  /**
-   * The client opens a page only here. The browser can have fetched this page before, for a user
-   * who signed out since then. It drops such pages with the rule.
-   */
+  /** The client opens a page only here. */
   private loadPage(address: string, how: "assign" | "replace" = "assign"): void {
-    this.earlyLinks.stop();
-    setTimeout(() => window.location[how](address)); // in the same task, the browser still uses such a page
+    this.earlyLinks.open(address, how);
   }
 
   /** The wrapper now has a different page. An older core gives it no name. */

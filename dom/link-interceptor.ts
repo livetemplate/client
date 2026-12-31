@@ -11,8 +11,6 @@ export interface LinkInterceptorContext {
   sendNavigate(href: string): boolean;
   /** Before a different page: the saves that wait go out. */
   leaving?(): Promise<void> | undefined;
-  /** The browser fetched this page before an action, so the client must open it. */
-  isOld?(href: string): boolean;
   loadPage(href: string): void;
   /** Loads the page of the address that the browser shows. */
   loadAgain(): void;
@@ -141,10 +139,9 @@ export class LinkInterceptor {
   private leave(e: Event, href: string): void {
     const signal = this.start();
     const saved = this.context.leaving?.();
-    if (!saved && !this.context.isOld?.(href)) return;
+    if (!saved) return;
     e.preventDefault();
-    if (saved) void saved.then(() => signal.aborted || this.context.loadPage(href));
-    else this.context.loadPage(href);
+    void saved.then(() => signal.aborted || this.context.loadPage(href));
   }
 
   /** The last link wins, so one that waits ends. */
