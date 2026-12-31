@@ -1,4 +1,4 @@
-import { call, classesOf, getAttribute, removeAttribute, setAttributeNode } from "../utils/read-node";
+import { classesOf, getAttribute, removeAttribute, setAttributeNode } from "../utils/read-node";
 
 const TAGS = ["html", "body"] as const;
 
@@ -23,14 +23,9 @@ export class PageTags {
   constructor(wrapper: Element) {
     const given: { [tag in Tag]?: Attributes } = JSON.parse(getAttribute(wrapper, "data-lvt-tags") ?? "{}");
     this.server = {
-      html: given.html ?? attributesOf(document, "html"),
-      body: given.body ?? attributesOf(document, "body"),
+      html: given.html ?? attributesOf("html"),
+      body: given.body ?? attributesOf("body"),
     };
-  }
-
-  /** After a link, the page gets the attributes of the new page. */
-  goTo(doc: Document): void {
-    for (const tag of TAGS) this.give(tag, attributesOf(doc, tag));
   }
 
   /** An update has the attributes that changed. With a full tree, it has all of a tag. */
@@ -57,9 +52,9 @@ export class PageTags {
   }
 }
 
-function attributesOf(doc: Document, tag: Tag): Attributes {
+function attributesOf(tag: Tag): Attributes {
   const all: Attributes = Object.create(null);
-  for (const { name, value } of Array.from(doc.querySelector(tag)!.attributes)) all[name] = value;
+  for (const { name, value } of Array.from(document.querySelector(tag)!.attributes)) all[name] = value;
   return all;
 }
 

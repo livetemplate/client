@@ -294,7 +294,7 @@ describe.each(["WebSocket", "HTTP"])("an update that fails, over %s", (transport
 
   if (!overSocket) {
     it("goes to the page to which the server sends it", async () => {
-      const go = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+      const go = jest.spyOn(client, "loadPage").mockImplementation(() => {});
       (globalThis.fetch as jest.Mock).mockResolvedValue({
         ...(json({ tree: { s: ["<h1>Log in</h1>"] } }) as object),
         redirected: true,

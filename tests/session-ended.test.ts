@@ -351,16 +351,6 @@ describe("The end of a session (close code 4001)", () => {
     }
   });
 
-  it("asks for a redacted value after a link too, without a WebSocket", async () => {
-    await connect({}, NAME + OLD);
-    type("pass", "SECRET");
-    client.send({ action: "save", data: { pass: "SECRET" } });
-    (client as any).useHTTP = true;
-    (client as any).handleNavigationResponse(`<div data-lvt-id="test-session" data-lvt-page="${NAME + NEW}">${FIELDS}</div>`, location.href);
-    await wait(0);
-    expect(sessionStorage).toHaveLength(0);
-  });
-
   it("removes the values that an older client kept for all tabs", async () => {
     localStorage.setItem("lvt-redact:test-session:pass", "SECRET");
     localStorage.setItem("of the app", "stays");

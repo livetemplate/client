@@ -269,52 +269,6 @@ describe("the page of a client", () => {
     expect(Object.keys(posts()[0].headers)).toEqual(["Accept"]);
   });
 
-  describe("after a link", () => {
-    const follow = (page: string) => {
-      history.pushState(null, "", "/b");
-      client.handleNavigationResponse(page, "http://localhost/b");
-    };
-
-    it("is the new one, without an id", async () => {
-      await connect(NAME);
-      follow(html("page", OTHER));
-      await tick();
-      expect(socket().url).toBe(`ws://localhost/b?lvt-page=${OTHER}`);
-      expect(wrapper.getAttribute("data-lvt-page")).toBe(OTHER);
-      follow(html("page", OTHER));
-      await tick();
-      expect(socket().url).toBe(`ws://localhost/b?lvt-page=${OTHER}`);
-    });
-
-    it("has no id also if the new page has the same name", async () => {
-      await connect(NAME);
-      follow(html("page", NAME));
-      await tick();
-      expect(socket().url).toBe(`ws://localhost/b?lvt-page=${NAME}`);
-    });
-
-    it("is forgotten if the new page has none", async () => {
-      await connect(NAME);
-      follow(html("page"));
-      await tick();
-      expect(socket().url).toBe("ws://localhost/b");
-      expect(wrapper.hasAttribute("data-lvt-page")).toBe(false);
-      follow("<html><body><p>static</p></body></html>");
-      expect(client.pageToken.addTo("/x")).toBe("/x");
-    });
-
-    it("is the new one also without a WebSocket", async () => {
-      hasWebSocket = "disabled";
-      await connect(NAME);
-      delete (initial as any).page;
-      follow(html("page", OTHER));
-      await tick();
-      expect(requests.pop()!.url).toBe(`/b?lvt-page=${OTHER}`);
-      client.send({ action: "save", data: {} });
-      expect(posts()[0].headers).toMatchObject({ "X-Lvt-Page": OTHER });
-    });
-  });
-
   it("goes back with the mark that core wrote after the name", () => {
     const token = new PageToken();
     token.connectTo(`${NAME}~full`);

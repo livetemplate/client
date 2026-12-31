@@ -204,7 +204,7 @@ describe("a form that waits for its reply", () => {
       ["a live page of another origin", page("https://app.test/done", "application/json", firstTree)],
       ["a page with JSON of its own", page("https://app.test/done", "application/json", { error: "sign in" })],
     ])("goes to %s after a redirect", async (_, answer) => {
-      const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
+      const goTo = jest.spyOn(client as any, "loadPage").mockImplementation(() => {});
       fetchMock.mockResolvedValue(answer);
       await submit();
       expect(goTo).toHaveBeenCalledWith("https://app.test/done");
@@ -217,7 +217,7 @@ describe("a form that waits for its reply", () => {
       // A server or a proxy can send the post on to another address, with status 307 or 308.
       ["an answer from another address", () => page("https://app.test/test/", "application/json", { tree: { 0: "two" }, meta: { success: true, errors: {}, action: "save" } })],
     ])("applies %s", async (_, answer) => {
-      const goTo = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
+      const goTo = jest.spyOn(client as any, "loadPage").mockImplementation(() => {});
       fetchMock.mockResolvedValue(answer());
       await submit();
       expect(goTo).not.toHaveBeenCalled();

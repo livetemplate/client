@@ -173,7 +173,7 @@ describe("the number of an action", () => {
       ["is no page", { pong: true }],
       ["goes to another page", { redirected: true, url: "http://localhost/login" }],
     ])("ends when the request %s", async (_, answer) => {
-      jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+      jest.spyOn(client, "loadPage").mockImplementation(() => {});
       const end = jest.spyOn(client, "actionEnded");
       find("#more").click();
       await answers[0](answer);

@@ -93,6 +93,10 @@ export class OpenActions {
     this.open.set(action.n, { action, answered: false, overtakenBy: 0, late: false });
   }
 
+  get isIdle(): boolean {
+    return this.open.size === 0;
+  }
+
   get(n: number): OpenAction | undefined {
     return this.open.get(n)?.action;
   }
@@ -122,7 +126,11 @@ export class OpenActions {
     return this.numbered;
   }
 
-  /** Ends when no automatic action waits for its answer, and after `ms` at the latest. Undefined if none waits. */
+  /**
+   * The next page needs the result of a save. A request also ends with this page, and then the
+   * server can stop its action. This ends when none of them waits for its answer, and after `ms`
+   * at the latest. Undefined if none waits.
+   */
   saved(ms: number): Promise<void> | undefined {
     if (!this.isSaving()) return undefined;
     return new Promise((done) => {
@@ -132,7 +140,9 @@ export class OpenActions {
   }
 
   private isSaving(): boolean {
-    for (const { action, answered } of this.open.values()) if (action.automatic && !action.upload && !answered) return true;
+    for (const { action, answered } of this.open.values()) {
+      if ((action.automatic || action.over === "request") && !action.upload && !answered) return true;
+    }
     return false;
   }
 

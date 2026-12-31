@@ -213,21 +213,6 @@ it("looks at the full page in the first update of a client that did not connect"
   expect(added()).toBe("p");
 });
 
-it("looks at the full page after a link to another page of the app", async () => {
-  const { added } = handler();
-  const { client, wrapper, update } = await connected();
-  jest.spyOn(window, "scrollTo").mockImplementation(() => {});
-  client.handleNavigationResponse(
-    `<body><div data-lvt-id="next"><p id="p" ${HOVER} ${COPY}>x</p></div></body>`,
-    location.href
-  );
-  await open();
-  expect(added()).toBe("p");
-  update({ s: [`<p id="p" ${HOVER} ${COPY}>x</p>`, ""], 0: { s: [`<i id="i" ${COPY}>new</i>`] } });
-  expect(added()).toBe("i");
-  expect(wired(wrapper.querySelector("p"))).toBe(true);
-});
-
 it("looks at the full page after a tab that was hidden connects again", async () => {
   const { added } = handler();
   const { client, wrapper, update } = await connected();
@@ -451,17 +436,6 @@ describe("the automatic change action", () => {
     const { client, wrapper } = await connected();
     receive(client, { s: ['<input id="f" name="title"><p>', "</p>"], 0: "" }, change);
     receive(client, { 0: { s: ['<input name="title" value="', '">'], 0: "a" } });
-    expect(await typing(client, wrapper.querySelector("#f"))).toEqual(["title"]);
-  });
-
-  it("has a select of the page that a link opened, which no update changed", async () => {
-    const { client, wrapper } = await connected();
-    receive(client, { s: ["<p>", "</p>"], 0: "a" }, change);
-    jest.spyOn(window, "scrollTo").mockImplementation(() => {});
-    const select = '<select id="f" name="title"><option>x</option></select>';
-    client.handleNavigationResponse(`<body><div data-lvt-id="next">${select}</div></body>`, location.href);
-    await open();
-    receive(client, { s: [select] }, change);
     expect(await typing(client, wrapper.querySelector("#f"))).toEqual(["title"]);
   });
 

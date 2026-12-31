@@ -502,7 +502,7 @@ describe("the end of an action", () => {
     });
 
     it("the form opens when the action goes to another page", async () => {
-      jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+      jest.spyOn(client, "loadPage").mockImplementation(() => {});
       (globalThis.fetch as jest.Mock).mockResolvedValue({ ok: true, redirected: true, url: "http://localhost/file", headers: new Map() });
       submit();
       await tick();
@@ -764,7 +764,7 @@ describe("the end of an action", () => {
 
       beforeEach(() => {
         client.useHTTP = false;
-        leave = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+        leave = jest.spyOn(client, "loadPage").mockImplementation(() => {});
         history.replaceState(null, "", "/test");
         client.liveUrlOverride = "/test";
       });
@@ -840,7 +840,7 @@ describe("the end of an action", () => {
     });
 
     it("a redirect of a page that went away does not leave the new one", async () => {
-      const leave = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+      const leave = jest.spyOn(client, "loadPage").mockImplementation(() => {});
       let answer!: (response: object) => void;
       (globalThis.fetch as jest.Mock).mockReturnValue(new Promise((resolve) => (answer = resolve)));
       submit();

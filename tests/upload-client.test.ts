@@ -177,7 +177,7 @@ it.each([
   ["bytes", () => client.postUploadMultipart(new FormData())],
   ["end", () => client.postUploadCompleteHTTP({})],
 ])("goes to the page to which the server sends the %s of an upload", async (_, post) => {
-  const go = jest.spyOn(client, "performFullNavigation").mockImplementation(() => {});
+  const go = jest.spyOn(client, "loadPage").mockImplementation(() => {});
   (globalThis.fetch as jest.Mock).mockResolvedValue({ ok: true, redirected: true, url: "http://localhost/login", headers: new Map(), text: async () => "<h1>Log in</h1>" });
   await expect(post()).rejects.toThrow("different page");
   expect(go).toHaveBeenCalledWith("http://localhost/login");

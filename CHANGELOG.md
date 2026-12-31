@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A link to a slow page shows "Loading" at once.** This is for a page whose `Mount` calls `Async`, in a core that supports it. The request for the page now has the header `X-Lvt-Page`, only for the same origin. It says that a connection follows, so core does not wait for the work. Without a WebSocket, the client does not send the header, and the page comes with the result.
+- **A link shows its page sooner.** Chrome and Edge now fetch the page when the mouse button goes down, about 0.1 seconds before the click. A link to a slow page shows "Loading" at once, if its `Mount` calls `Async`.
+  - `Mount` can now run for a page that nobody opens, for example after a scroll on a phone that starts on a link. A link must not change data. Use a form with `method="post"`.
+  - The browser does not fetch a link with `rel="nofollow"`, `download`, `target`, `data-confirm`, `onclick` or `lvt-nav:no-intercept`. It also leaves out an address with `logout`, `signout`, `log-out` or `sign-out`. **If your app signs out with a different link, such as `/bye`, add `rel="nofollow"` to it.**
+  - After a sign-out, or after an action of the page, the client opens a new page, and not the fetched one. For a sign-out without `ctx.EndSession()` or `CookieAuthenticator`, your handler must send the header `Clear-Site-Data: "prefetchCache"`. Otherwise a second tab can show a page of the old user.
+  - A Content Security Policy without a nonce stops this, and the browser writes one error to its console for each page. The links work as before. To permit it, add `'inline-speculation-rules'` to `script-src`.
 - **A click right after a phone or a laptop wakes up is not lost.** It waits until the client has a new transport, and then it goes over HTTP, while the WebSocket opens. Before, a click in the first moment got an error.
 - **If the first request without a WebSocket fails, a page with "Loading" does not stay.** The client asks again after 1, 2 and 4 seconds, and then with longer pauses of at most 30 seconds. The page and the typed text stay until a good answer. The browser loads the page again for an error that stays: a 4xx at once, and a 500 after the third try. A 502, 503 or 504 gets five tries, which is about half a minute. This is only for a page whose `Mount` calls `Async`, in a core that supports it.
 - **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 if an action calls `ctx.EndSession()`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
@@ -30,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Back from memory shows nothing of a user who signed out.** Without a WebSocket, the page that the browser kept stayed as it was. The client now asks the server at once, also with a WebSocket, and the page loads again.
 - **A Direct upload arrives also if the connection breaks during it.** The storage had the file, but the server did not hear about it if the WebSocket closed and opened again. Now the client ends such an upload over HTTP. It needs a core of the same release.
   - The client sends back an encrypted text that core gave it at the start, in place of the address, the type and the size. So with a new core and an older client, a Direct upload without a WebSocket gives "upload the file again".
 - **A button with `lvt-form:disable-with` keeps the text that the server wrote while it waited.** After the answer, the client put the old text back. So a button "Pay (2)" showed "Pay (1)". It keeps this text also if it is the same as the one of `lvt-form:disable-with`.
@@ -93,7 +98,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A form opens when the server refuses an action.** An older core refuses with `tree: null`, for example when the user clicks too frequently. The client then stopped with an error, and the form stayed locked.
 - **A change from another person does not hide the loading bar.** With `data-lvt-loading-debounce-ms`, each update hid the bar. Now only the reply to an action hides it.
 - **A tab that comes back keeps the focus and loads more rows.** After a hidden tab connected again, an update that made a text field new lost its focus and selection. A list with infinite scroll loaded no more rows.
-- **`<html>` and `<body>` change with a link to another page of the app.** They kept the `lang`, `class` and other attributes of the first page. Now they get those of the new page. What a script set after the client started stays.
 - **A cancelled upload is no update of the page.** Its reply fired `lvt:updated`.
 - **An HTTP answer is read as a message of the WebSocket.** Now an error of the server in an HTTP answer fires `lvt:error`. An upload over HTTP that the server answers with an error now fails.
 - **An update changes the attributes of `<html>` and `<body>`.** Core sends them when the tag has an action. The client changes only what the server changed, so a class that a script added stays.
@@ -174,6 +178,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The browser loads the page of a link to a different path.** Before, the client fetched the page and put it into the open one.
+  - The scripts of the new page now run. Before, they did not.
+  - Back shows the old page with its scroll position. It also has the typed text, if the browser kept the page.
+  - `window`, timers and players of the old page end with it, as on each other website. To keep them, use a link that changes only the query.
+  - **Without a WebSocket, a link that changes only the query also loads the page.**
+  - A link that changes only the query still updates the page over an open WebSocket. So do Back and Forward.
+- **A click on a link to the address of the page runs `Mount` again.** Before, nothing happened. So "Try again" needs no extra parameter in its address. A link with `lvt-on:click` runs only its action there, and a link to `#` still does nothing.
+- **An action over HTTP goes on if the user opens a link.** The browser stopped its request with the page. This applies to a request with less than 5,000 characters. For a longer one, the link waits for the answer for at most one second.
 - **One act of the user sends one action.** The element nearest to the click or the key wins. Before, a click could send two actions. **If your page needs both, do the work of both in one method.** Examples:
   - A click on Delete in a row with `lvt-on:click` sends only `delete`. A click on a label sends its action one time.
   - A submit button with its own `lvt-on:click` sends this action, and the form does not go out. Enter in a field still sends the form, if one of these is true: the form or this button has a name for its action, or the form has another submit button without `lvt-on:click`. If not, Enter runs the action of the button, as a click on it does.

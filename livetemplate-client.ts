@@ -13,6 +13,7 @@ import { decode, IS_PAGE, type ErrorMessage, type Message, type PageMessage, typ
 import { WIRE } from "./state/wire";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
+import { EarlyLinks } from "./dom/early-links";
 import { LinkInterceptor } from "./dom/link-interceptor";
 import { PageTags } from "./dom/page-tags";
 import { ObserverManager } from "./dom/observer-manager";
@@ -21,7 +22,7 @@ import { FormDisabler } from "./dom/form-disabler";
 import { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 import { setupInvokerPolyfill } from "./dom/invoker-polyfill";
 import { setupHashLink, teardownHashLink, openFromHash } from "./dom/hash-link";
-import { forgetRedacted, hydrateRedactedTokens, redactedSince, redactFormData, redactOutgoingMessage, removeOldRedacted } from "./dom/redact";
+import { forgetRedacted, hydrateRedactedTokens, redactFormData, redactOutgoingMessage, removeOldRedacted } from "./dom/redact";
 import {
   attachRegistryRoot,
   detachRegistryRoot,
@@ -62,7 +63,7 @@ import { NeedsAllRows, PageMemory, patch } from "./state/patch";
 import { fullHTML, render, rowIdsOf, type Rendered } from "./state/render";
 import { Turns } from "./state/turns";
 import { notApplied, UpdateRecord } from "./state/update-record";
-import { checkWebSocketAvailability, fetchInitialState, WebSocketManager } from "./transport/websocket";
+import { fetchInitialState, WebSocketManager } from "./transport/websocket";
 import { FULL_PAGE_PARAM, goesOverSocket, locationIn, newAddress, otherPage, PAGE_ATTRIBUTE, PageToken, placeOf, stampedName, WAITING_MARK, withoutToken, worked } from "./transport/page-token";
 import { UploadHandler } from "./upload/upload-handler";
 import type {
@@ -78,7 +79,7 @@ import type {
   UpdateRules,
 } from "./types";
 import { createLogger, Logger } from "./utils/logger";
-import { call, cloneOf, dispatch, findAll, get, getAttribute, hasAttribute, isInPage, nodesIn, removeAttribute, setAttribute } from "./utils/read-node";
+import { call, dispatch, findAll, getAttribute, hasAttribute, isInPage, removeAttribute, setAttribute } from "./utils/read-node";
 export { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 
 // The public attribute-handler API. `registerAttribute` MUST be a module-level
@@ -144,6 +145,9 @@ function failed(action: string | undefined, text = "The request failed. Please t
 
 /** After this time without a message, the socket that has the answer to a form is dead. */
 const POSTED_ANSWER_MS = 5000;
+
+/** The browser refuses requests with keepalive if they have more than 64 KB together. */
+const SHORT_BODY = 5000;
 
 /** So long a link waits for the answer to a save, because the next page must have the text. */
 const LONGEST_SAVE_MS = 1000;
@@ -323,6 +327,7 @@ export class LiveTemplateClient {
 
   private eventDelegator: EventDelegator;
   private linkInterceptor: LinkInterceptor;
+  private readonly earlyLinks = new EarlyLinks(() => (this.actions.isIdle ? this.actions.newest : NaN));
   private observerManager: ObserverManager;
   private formLifecycleManager: FormLifecycleManager;
   private loadingIndicator: LoadingIndicator;
@@ -508,13 +513,10 @@ export class LiveTemplateClient {
       // without the search, the WS-side Mount re-runs with empty data
       // and drifts state from the HTTP render.
       //
-      // For *same-handler* SPA navigation (changing query params on
-      // the same path), the client does NOT reconnect — instead it
-      // sends an in-band {action:"__navigate__", data:<params>} message
+      // For a link that changes only the query, the client does NOT reconnect.
+      // It sends an in-band {action:"__navigate__", data:<params>} message
       // over the existing WebSocket, and the server re-runs Mount with
-      // the new data. See sendNavigate() and handleNavigationResponse()
-      // for the SPA path. Cross-handler SPA navigation still does the
-      // fetch-and-replaceChildren+reconnect dance.
+      // the new data. See sendNavigate(). The browser loads each other page.
       liveUrl: window.location.pathname + window.location.search,
       ...restOptions,
     };
@@ -596,23 +598,14 @@ export class LiveTemplateClient {
       {
         getWrapperElement: () => this.wrapperElement,
         ownsPage: () => this.ownsPage,
-        handleNavigationResponse: (html: string, destinationHref: string) =>
-          this.handleNavigationResponse(html, destinationHref),
         sendNavigate: (href) => this.sendNavigate(href),
         leaving: () => {
           this.events?.flush();
           return this.actions.saved(LONGEST_SAVE_MS);
         },
-        // Only take the in-band fast path when the WS is actually OPEN.
-        // If WS is CONNECTING or CLOSED, falling through to the normal fetch
-        // path is safer: pushState fires after the fetch resolves (not before),
-        // so the browser URL never gets ahead of server state.
-        canSendNavigate: () =>
-          !this.useHTTP &&
-          this.webSocketManager.getReadyState() === 1 /* WebSocket.OPEN */,
-        // Core then gives the page at once, and the new connection brings the result of slow
-        // work. Without a WebSocket, nothing would bring it.
-        pageHeaders: (href: string) => (this.useHTTP ? {} : this.pageToken.headers(href)),
+        isOld: (href) => this.earlyLinks.isOld(href),
+        loadPage: (href) => this.loadPage(href),
+        loadAgain: () => this.loadAgain(),
       }
     );
 
@@ -1187,7 +1180,7 @@ export class LiveTemplateClient {
       // Another answer or a new connection brought the page, or a later request asks for it.
       if (!this.repair.waits || request !== this.fullPageRequest || page !== this.page) return;
       if (movedTo) {
-        this.performFullNavigation(movedTo);
+        this.loadPage(movedTo);
         return;
       }
       if (message?.kind !== "page" || !message.update.tree.s) {
@@ -1227,14 +1220,14 @@ export class LiveTemplateClient {
 
   /**
    * Connect to WebSocket and start receiving updates
-   * @param wrapperSelector - CSS selector for the LiveTemplate wrapper (defaults to '[data-lvt-id]')
+   * @param selector - CSS selector for the LiveTemplate wrapper (defaults to '[data-lvt-id]')
    */
-  async connect(wrapperSelector: string = "[data-lvt-id]"): Promise<void> {
+  async connect(selector: string = "[data-lvt-id]"): Promise<void> {
     // Find the wrapper element
-    this.wrapperElement = document.querySelector(wrapperSelector);
+    this.wrapperElement = document.querySelector(selector);
     if (!this.wrapperElement) {
       throw new Error(
-        `LiveTemplate wrapper not found with selector: ${wrapperSelector}`
+        `LiveTemplate wrapper not found with selector: ${selector}`
       );
     }
 
@@ -1316,6 +1309,7 @@ export class LiveTemplateClient {
 
       // Set up link interception for SPA navigation
       this.linkInterceptor.setup(this.wrapperElement);
+      if (this.ownsPage) this.earlyLinks.start(wrapperSelector(this.wrapperElement));
 
       // Set up reactive attribute listeners for lvt-el:*:on:* attributes
       setupReactiveAttributeListeners();
@@ -1379,6 +1373,7 @@ export class LiveTemplateClient {
     this.teardownVisibilityReconnect();
     this.uploadHandler.revokePreviews();
     this.eventDelegator.teardownDOMEventTriggerDelegation();
+    this.earlyLinks.stop();
     this.linkInterceptor.teardown((this.wrapperElement && getAttribute(this.wrapperElement, "data-lvt-id")) ?? null);
     if (this.ownsPage) teardownHashLink();
     this.loadingIndicator.disablePerActionIndicator();
@@ -1482,12 +1477,13 @@ export class LiveTemplateClient {
       this.scheduleVisibilityReconnect();
     };
 
-    // pageshow's persisted=true means the page came back from bfcache —
-    // its in-memory connection state is unknown, so reconnect unconditionally
-    // (no 3s threshold). visibilitychange handles ordinary tab-switch cases.
+    // After Back, the browser shows the page that it kept (persisted). Connect
+    // at once, also over HTTP: the user can have signed out since then, and only
+    // the server knows. visibilitychange handles ordinary tab-switch cases.
     this.pageshowHandler = (event: PageTransitionEvent) => {
       if (event.persisted) {
-        this.scheduleVisibilityReconnect();
+        this.leftAt = -Infinity;
+        this.scheduleVisibilityReconnect(true);
       }
     };
 
@@ -1564,6 +1560,7 @@ export class LiveTemplateClient {
     this.events?.forgetAll();
     this.uploadHandler.forgetAll();
     forgetRedacted();
+    this.earlyLinks.stop();
     if (this.wrapperElement) findAll(this.wrapperElement, "input, select, textarea").forEach((el) => this.user.reset(el));
   }
 
@@ -1574,7 +1571,7 @@ export class LiveTemplateClient {
    */
   private loadAgain(param = ""): void {
     const [address] = window.location.href.split("#");
-    window.location.replace(param ? `${address}${address.includes("?") ? "&" : "?"}${param}` : address);
+    this.loadPage(param ? `${address}${address.includes("?") ? "&" : "?"}${param}` : address, "replace");
   }
 
   /**
@@ -1606,7 +1603,7 @@ export class LiveTemplateClient {
       let status = 0;
       const message = await fetchInitialState(this.getLiveUrl(), this.logger, this.pageToken, (url) => (movedTo = url), (s) => (status = s));
       if (page !== this.page || this.isInitialized) return;
-      if (movedTo) this.performFullNavigation(movedTo);
+      if (movedTo) this.loadPage(movedTo);
       else if (message) {
         this.act(message);
         if (lostSocket) void this.performVisibilityReconnect();
@@ -1615,7 +1612,7 @@ export class LiveTemplateClient {
     }, pause);
   }
 
-  private scheduleVisibilityReconnect(): void {
+  private scheduleVisibilityReconnect(wasKept = false): void {
     // 500ms delay lets onclose deliver before we ask for a new socket.
     // Tracked on the instance so teardownVisibilityReconnect() can
     // cancel a pending timer when disconnect() runs mid-window —
@@ -1646,11 +1643,12 @@ export class LiveTemplateClient {
         this.wrapperElement &&
         !this.reconnecting &&
         (this.wsLost ||
+          wasKept ||
           (!this.useHTTP && this.webSocketManager.getReadyState() !== undefined))
       ) {
         this.performVisibilityReconnect();
       }
-    }, 500);
+    }, wasKept ? 0 : 500);
   }
 
   private async performVisibilityReconnect(): Promise<void> {
@@ -2098,24 +2096,19 @@ export class LiveTemplateClient {
   /**
    * Send an in-band navigate message over the existing WebSocket.
    *
-   * This is the client side of the same-handler SPA navigation flow.
-   * Rather than disconnect + reconnect to land a URL change (which is
-   * what cross-handler nav does and what the old same-handler path
-   * silently skipped), we parse the target URL's query params into a
-   * data map and send {action: "__navigate__", data: params}. The
-   * server special-cases this action name in its event loop (see
-   * livetemplate/mount.go) and re-runs Mount with the new data without
-   * tearing down the connection.
+   * The server special-cases the action (see core, connection.go) and re-runs
+   * Mount with the query parameters, without a new connection.
    *
    * Equivalent to Phoenix LiveView's live_patch / handle_params:
    * path-level identity for the socket, Mount-level re-projection for
    * query-string changes.
    *
-   * @param href - The target URL to navigate to. Only the search params
-   *               are consumed; the pathname is assumed to match the
-   *               current page (caller checks same-handler first).
+   * @param href - An address with the path of this page. Only its query goes out.
    */
   private sendNavigate(href: string): boolean {
+    // Without an open WebSocket, the browser loads the page.
+    if (this.useHTTP || this.webSocketManager.getReadyState() !== 1 /* WebSocket.OPEN */) return false;
+
     const url = new URL(href, window.location.origin);
     const data: Record<string, string> = {};
     // Note: duplicate keys (e.g. ?tag=a&tag=b) are last-write-wins here.
@@ -2132,44 +2125,6 @@ export class LiveTemplateClient {
 
     const newLiveUrl = url.pathname + url.search;
 
-    // __navigate__ is a WebSocket-only in-band action — only call send()
-    // when the socket is actually OPEN.
-    //
-    // Note: this.useHTTP is not checked here because sendNavigate() is only
-    // reachable when canSendNavigate() returns true (i.e. !this.useHTTP and
-    // readyState === 1), enforced by LinkInterceptor. Checking useHTTP or
-    // re-checking readyState here would be dead code in the normal call path.
-    // The guard below is a defensive fallback for direct callers that bypass
-    // canSendNavigate().
-    if (this.webSocketManager.getReadyState() !== 1 /* WebSocket.OPEN */) {
-      const readyState = this.webSocketManager.getReadyState();
-      if (readyState === 3 /* CLOSED */) {
-        this.logger.error(
-          "sendNavigate: WebSocket is CLOSED and autoReconnect may be disabled; " +
-          "navigate message dropped. Reload or re-enable autoReconnect.",
-          { href }
-        );
-      } else {
-        // CONNECTING (0) or CLOSING (2). autoReconnect defaults to false.
-        if (!this.options.autoReconnect) {
-          this.logger.error(
-            "sendNavigate: WS not open and autoReconnect is disabled; navigate may be permanently lost",
-            { href, readyState }
-          );
-        } else {
-          this.logger.warn(
-            "sendNavigate: WS not open; browser URL is ahead of server state until reconnect",
-            { href, readyState }
-          );
-        }
-      }
-      return false;
-    }
-
-    // Socket is OPEN: commit the URL update and send the navigate message.
-    // liveUrlOverride is updated here (not before the guard) so it only
-    // advances when the message is actually sent — keeping it consistent
-    // with window.location throughout.
     this.liveUrlOverride = newLiveUrl;
     this.webSocketManager.setLiveUrl(newLiveUrl);
     this.logger.debug("sendNavigate", { href, data });
@@ -2220,7 +2175,7 @@ export class LiveTemplateClient {
         this.actions.end(n, isDone ? "accepted" : "lost");
         if (isDone && sent.submission) this.endForm({ success: true, errors: {}, action }, sent.submission);
         else this.formLifecycleManager.release(sent.submission);
-        this.performFullNavigation(other);
+        this.loadPage(other);
         return;
       }
       // Only a page has the reply for which a form waits.
@@ -2277,7 +2232,7 @@ export class LiveTemplateClient {
     this.connect(wrapperSelector(this.wrapperElement)).catch((error) => {
       if (epoch !== this.navigationEpoch) return;
       this.logger.error("The page after a redirect has no connection:", error);
-      window.location.reload();
+      this.loadAgain();
     });
   }
 
@@ -2292,7 +2247,10 @@ export class LiveTemplateClient {
     const to = new URL(withoutToken(address), location.href);
     const live = to.pathname + to.search;
     // A client in a page of a different address does not change this address.
-    if (this.ownsPage && this.isHere(location.href) && to.href !== location.href) history.pushState(null, "", to);
+    if (this.ownsPage && this.isHere(location.href) && to.href !== location.href) {
+      history.pushState(null, "", to);
+      this.linkInterceptor.shows(to.href);
+    }
     this.liveUrlOverride = live;
     this.webSocketManager.setLiveUrl(live);
   }
@@ -2338,6 +2296,7 @@ export class LiveTemplateClient {
       headers: { ...headers, ...this.pageToken.headers(url, isOpen ? n : undefined), Accept: "application/json" },
       body,
       signal,
+      keepalive: typeof body === "string" && body.length < SHORT_BODY, // the action goes on after a link
     });
     if (!this.pageToken.isRefused(response)) this.pageToken.renew(page, response);
     if (!response.ok) {
@@ -2443,7 +2402,7 @@ export class LiveTemplateClient {
   private follow(response: Response, page: number): void {
     const other = otherPage(response);
     if (!other) return;
-    if (page === this.page) this.performFullNavigation(other);
+    if (page === this.page) this.loadPage(other);
     throw new Error("The server sent the browser to a different page");
   }
 
@@ -2492,243 +2451,12 @@ export class LiveTemplateClient {
   }
 
   /**
-   * Handle navigation response from link interception.
-   * Extracts the wrapper content from the full HTML page and replaces
-   * the current wrapper content. Content comes from same-origin fetch
-   * responses only (link interceptor skips external origins).
-   *
-   * Supports both same-handler navigation (same data-lvt-id) and
-   * cross-handler navigation (different data-lvt-id). Cross-handler
-   * navigation disconnects the old WebSocket, replaces the wrapper
-   * content and ID, and reconnects to the new handler. The URL must
-   * already be updated via pushState before this method is called
-   * (done in LinkInterceptor.navigate) so the WebSocket connects to
-   * the correct handler.
+   * The client opens a page only here. The browser can have fetched this page before, for a user
+   * who signed out since then. It drops such pages with the rule.
    */
-  /**
-   * Compare the set of <link rel="stylesheet"> URLs in the current
-   * document's <head> against those in a fetched (parsed) document.
-   * Returns true when the two pages declare different stylesheets,
-   * which is our signal that swapping the body alone would leave the
-   * new content styled by the wrong app's CSS. URLs are compared as
-   * absolute (the live doc's via the browser-resolved .href; the
-   * fetched doc's via explicit base-URL resolution against the
-   * destination, since the parsed Document has no inherent base) so
-   * that "/foo.css" and "https://host/foo.css" don't appear to differ.
-   */
-  private stylesheetsDiffer(doc: Document, destinationHref: string): boolean {
-    const currentLinks = document.querySelectorAll(
-      'link[rel~="stylesheet"][href]'
-    );
-    const current = new Set<string>();
-    currentLinks.forEach((l) => {
-      const href = get(l as HTMLLinkElement, "href");
-      if (href) current.add(href);
-    });
-
-    const fetchedLinks = doc.querySelectorAll('link[rel~="stylesheet"][href]');
-    const fetched = new Set<string>();
-    fetchedLinks.forEach((l) => {
-      const raw = getAttribute(l, "href");
-      if (!raw) return;
-      try {
-        fetched.add(new URL(raw, destinationHref).href);
-      } catch {
-        fetched.add(raw);
-      }
-    });
-
-    if (current.size !== fetched.size) return true;
-    let differs = false;
-    current.forEach((href) => {
-      if (!fetched.has(href)) differs = true;
-    });
-    return differs;
-  }
-
-  /**
-   * Force a full document navigation to `destinationHref`. Used when
-   * an SPA-style body-swap is unsafe (e.g. cross-app navigation). The
-   * indirection exists for testability — jsdom locks the real Location
-   * object, so tests spy on this method instead.
-   */
-  private performFullNavigation(destinationHref: string): void {
-    window.location.href = destinationHref;
-  }
-
-  private handleNavigationResponse(html: string, destinationHref: string): void {
-    if (!this.wrapperElement) return;
-
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, "text/html");
-    const oldId = getAttribute(this.wrapperElement, "data-lvt-id");
-
-    this.events?.flush(); // the user can have typed during the fetch
-
-    // Update document title from the fetched page. Only apply if the
-    // new title is non-empty — blanking the title would be surprising
-    // and unhelpful.
-    const newTitleText = doc.querySelector("title")?.textContent;
-    if (newTitleText) {
-      this.setDocumentTitle(newTitleText);
-    }
-
-    // sameWrapper: the fetched page has the same data-lvt-id as the current
-    // wrapper. This means two different paths share the same handler ID.
-    // handleNavigationResponse is only reached via LinkInterceptor for
-    // cross-pathname navigations (same-pathname links are caught by the fast
-    // path before a fetch is issued and handled via sendNavigate directly).
-    // For cross-pathname same-ID, a full reconnect is correct: the server
-    // must receive the new URL to re-run Mount on the right route. We fall
-    // through to the newWrapper block below, which handles both same-ID and
-    // different-ID handler switches identically.
-    //
-    // Same-pathname same-ID navigation (query-param change on the same route)
-    // is covered exclusively by LinkInterceptor's fast path and navigate.test.ts.
-
-    // Cross-app boundary: the SPA optimization (swap body, keep head)
-    // only works when both pages share the same <head> contract. When
-    // a user navigates from one deployed app to another that shares
-    // the origin (e.g., a docs site reverse-proxying a separately-
-    // deployed pattern showcase), the two apps may declare different
-    // <link rel="stylesheet"> URLs. Patching only the body would leave
-    // the new body styled by the previous app's CSS — broken layout
-    // that "fixes itself on refresh" because a real navigation reloads
-    // the head too. This guard runs BEFORE either branch (with-wrapper
-    // and no-wrapper) below, because both branches end up swapping body
-    // content while the head stays unchanged. The destination page may
-    // not have a data-lvt-id at all (e.g., a static docs page), so the
-    // check cannot live inside the wrapper-found branch.
-    if (this.stylesheetsDiffer(doc, destinationHref)) {
-      this.logger.info(
-        "Cross-app navigation detected (different <link rel=\"stylesheet\"> set in fetched HTML); falling back to full navigation"
-      );
-      this.performFullNavigation(destinationHref);
-      return;
-    }
-
-    // A client in a page that it does not own leaves these tags to the host page.
-    if (this.ownsPage) this.pageTags?.goTo(doc);
-
-    // Check for any handler wrapper (same-ID cross-path or different handler)
-    const newWrapper = doc.querySelector("[data-lvt-id]");
-    if (newWrapper) {
-      const newId = getAttribute(newWrapper, "data-lvt-id");
-      // Guard: attribute exists (we queried by [data-lvt-id]) but could be empty
-      if (!newId) {
-        this.logger.warn("Cross-handler navigation: new wrapper has empty data-lvt-id");
-        window.location.reload();
-        return;
-      }
-
-
-      // Clean up stale event listeners keyed to the old wrapper ID.
-      // Each component knows its own listener keys, so we delegate.
-      this.linkInterceptor.teardownForWrapper(oldId);
-
-      // Supersede any previous in-flight connect() from an earlier navigation
-      const myEpoch = ++this.navigationEpoch;
-
-      this.disconnect();
-      setAttribute(this.wrapperElement, "data-lvt-id", newId);
-      this.goToPage(getAttribute(newWrapper, PAGE_ATTRIBUTE));
-      call(this.wrapperElement, "replaceChildren", ...nodesIn(newWrapper).map((n) => cloneOf(n, true)));
-
-      // Set up event delegation and link interception immediately so the
-      // new content has working listeners BEFORE the async connect() runs.
-      // connect() will re-run these internally, which is safe: both setup
-      // methods are idempotent — they remove any existing listener with
-      // the same key before adding the new one. Calling them twice in
-      // quick succession results in a single active listener per event
-      // type per wrapper ID.
-      this.attachActions(this.wrapperElement);
-      this.linkInterceptor.setup(this.wrapperElement);
-
-      // Scroll to top for cross-handler navigation
-      window.scrollTo(0, 0);
-
-      // Update the live URL used by HTTP methods AND the WebSocket
-      // manager to derive the reconnect path. We use private overrides
-      // on both so the caller-provided options object is never mutated.
-      // Hash fragments are intentionally excluded — the WebSocket path
-      // comes from pathname+search only.
-      //
-      // liveUrl convention: it is always the CURRENT PAGE PATH, not a
-      // separate endpoint. Each LiveTemplate handler route is both the
-      // HTTP page and the WebSocket endpoint for that handler, so the
-      // page path and the WebSocket path are always the same. Apps that
-      // need a different WebSocket endpoint should set `wsUrl`, which
-      // takes precedence over `liveUrl` in WebSocketManager.
-      //
-      // Invariant: link-interceptor.ts calls pushState BEFORE invoking
-      // handleNavigationResponse, so window.location here always
-      // reflects the final target URL (not the previous one). This is
-      // why liveUrlOverride is never stale for cross-pathname navigations
-      // even if sendNavigate had previously set it to a same-pathname URL.
-      const newLiveUrl =
-        window.location.pathname + window.location.search;
-      this.liveUrlOverride = newLiveUrl;
-      this.webSocketManager.setLiveUrl(newLiveUrl);
-
-      // In HTTP mode there is no persistent WebSocket connection — skip
-      // connect() so we don't unexpectedly create a WebSocket. The DOM swap
-      // and event re-setup above are sufficient for HTTP-mode apps; the next
-      // user action will POST via the normal HTTP send path.
-      if (!this.useHTTP) {
-        // Reconnect to the new handler. The server sends an initial tree
-        // that produces the same DOM as the fetched HTML.
-        //
-        // Escape the wrapper ID to defend against (pathological) server
-        // responses with special characters that would break the
-        // attribute selector. Only `"` and `\` need escaping inside a
-        // double-quoted attribute value selector (`[attr="..."]`), and
-        // we prefer a manual escape over CSS.escape() which is not
-        // available in jsdom test environments.
-        //
-        // Epoch semantics: the failure branch is guarded by the epoch
-        // check to avoid stale reloads. The success branch has no work
-        // to do — there's nothing for handleNavigationResponse to undo
-        // on success.
-        //
-        // Known limitation: if two cross-handler navigations run in rapid
-        // succession (A then B), A's connect() might still be executing
-        // its post-await setup (useHTTP assignment, initial state
-        // rendering, event delegation) when B starts. Because there's
-        // only one WebSocketManager transport at a time, B's disconnect()
-        // kills A's in-flight transport, and B's setup happens on the
-        // wrapper with B's ID. If A's post-await code runs AFTER B sets
-        // the wrapper ID, A's querySelector lookup would already be
-        // stale (it captured the wrapper synchronously before the await).
-        // A true fix requires making connect() itself cancellable with
-        // an AbortSignal, which is out of scope for this PR. In practice,
-        // two successive SPA navigations within a single event loop tick
-        // are rare, and the idempotent setup methods minimize fallout.
-        const escapedId = newId.replace(/[\\"]/g, "\\$&");
-        const selector = `[data-lvt-id="${escapedId}"]`;
-        this.connect(selector).catch((err) => {
-          if (myEpoch !== this.navigationEpoch) return;
-          this.logger.error("Cross-handler reconnect failed:", err);
-          window.location.reload();
-        });
-      } else if (redactedSince()) {
-        void checkWebSocketAvailability(newLiveUrl, this.logger, redactedSince());
-      }
-      return;
-    }
-
-    // Non-LiveTemplate page — disconnect the old WebSocket (it's pointing
-    // to a handler whose DOM is about to be replaced) and tear down the
-    // old listeners keyed to the previous wrapper ID, then use body
-    // content fallback.
-    this.linkInterceptor.teardownForWrapper(oldId);
-    this.disconnect();
-    this.goToPage(null);
-    const body = doc.querySelector("body");
-    if (body) {
-      call(this.wrapperElement, "replaceChildren", ...Array.from(body.childNodes).map((n) => cloneOf(n, true)));
-    }
-    this.attachActions(this.wrapperElement);
-    this.linkInterceptor.setup(this.wrapperElement);
+  private loadPage(address: string, how: "assign" | "replace" = "assign"): void {
+    this.earlyLinks.stop();
+    setTimeout(() => window.location[how](address)); // in the same task, the browser still uses such a page
   }
 
   /** The wrapper now has a different page. An older core gives it no name. */

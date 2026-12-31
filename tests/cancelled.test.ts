@@ -71,8 +71,8 @@ beforeEach(() => {
   delegator = new EventDelegator(context(() => wrapper), logger);
   links = new LinkInterceptor({
     getWrapperElement: () => wrapper,
-    handleNavigationResponse: jest.fn(),
-    canSendNavigate: () => true,
+    loadPage: jest.fn(),
+    loadAgain: jest.fn(),
     sendNavigate: (href) => {
       navigate(href);
       return true;

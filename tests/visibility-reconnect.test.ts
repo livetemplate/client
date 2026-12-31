@@ -308,6 +308,19 @@ describe("Visibility-based reconnection", () => {
     expect(mockSockets.length).toBe(initialSocketCount + 1);
   });
 
+  // The user can have signed out since the browser kept the page.
+  it("without a WebSocket, asks the server for the page that the browser kept", async () => {
+    await connectClient();
+    const asked = (globalThis as any).fetch as jest.Mock;
+    (client as any).useHTTP = true;
+    for (const [persisted, requests] of [[false, 0], [true, 1]] as const) {
+      asked.mockClear();
+      firePageShow(persisted);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(asked).toHaveBeenCalledTimes(requests);
+    }
+  });
+
   it("does not reconnect on pageshow with persisted=false", async () => {
     await connectClient();
     const initialSocketCount = mockSockets.length;
