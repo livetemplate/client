@@ -158,6 +158,15 @@ describe("Back and Forward", () => {
     expect(calls).toEqual(["navigate /claude?s=2", `reload ${HERE}`]);
   });
 
+  it("keep the page that the browser kept if a link loaded its query after Back", () => {
+    click(link("/claude?s=2"));
+    back(HERE);
+    click(link("/other"));
+    click(link("/claude?s=3"));
+    history.pushState(null, "", "/claude?box=1"); // of a script
+    expect(interceptor.cameBack()).toBe(false);
+  });
+
   it("load the page again for each step during the load", async () => {
     click(link("/claude?s=2"));
     for (const address of [`${HERE}#part`, HERE, "/claude?s=2"]) {
@@ -179,6 +188,36 @@ it.each([true, false])("the entry of the page keeps its address and state, and n
   delete (history as Partial<History>).replaceState;
   real.mockRestore();
   expect([length, script.mock.calls, at(), history.state]).toEqual([own ? 1 : 0, [], `${HERE}#part`, { n: 1 }]);
+});
+
+describe("the entry of the page", () => {
+  const nav = window as any;
+  afterEach(() => { delete nav.navigation; jest.restoreAllMocks(); });
+
+  it.each([[{ draft: "a" }, 1], [undefined, 0]])("keeps the state %j of the Navigation API", (state, times) => {
+    interceptor.teardown("links");
+    const updateCurrentEntry = jest.fn();
+    let kept: unknown = state;
+    nav.navigation = { currentEntry: { getState: () => kept }, updateCurrentEntry };
+    jest.spyOn(History.prototype, "replaceState").mockImplementation(() => { kept = undefined; });
+    interceptor.setup(wrapper);
+    expect(updateCurrentEntry.mock.calls).toEqual(Array(times).fill([{ state }]));
+  });
+
+  it("has its address in the call, and Back works if a script of the page fails there", async () => {
+    interceptor.teardown("links");
+    const seen: unknown[] = [];
+    jest.spyOn(History.prototype, "replaceState").mockImplementation((_state, _title, url) => {
+      seen.push(url);
+      throw new Error("script");
+    });
+    interceptor.setup(wrapper);
+    jest.restoreAllMocks();
+    expect(seen).toEqual([location.href]);
+    back("/claude?s=2");
+    await frame();
+    expect(calls).toEqual(["reload /claude?s=2"]);
+  });
 });
 
 describe("while a save waits for its answer", () => {

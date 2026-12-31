@@ -124,9 +124,23 @@ export class LinkInterceptor {
     if (!this.popstateListener && this.ownsPage) {
       this.popstateListener = () => this.wentBack();
       window.addEventListener("popstate", this.popstateListener);
-      // If the page is the answer to a form, Back to it must not send the form again. This makes its
-      // entry one of a GET. A script that replaced the method, to count pages, does not see the call.
-      History.prototype.replaceState.call(window.history, window.history.state, "");
+      this.makeEntryOfGet();
+    }
+  }
+
+  /**
+   * If the page is the answer to a form, Back to it must not send the form again. This makes its
+   * entry one of a GET. A script that replaced history.replaceState, to count pages, does not see it.
+   */
+  private makeEntryOfGet(): void {
+    try {
+      // The Navigation API has a second state for the entry, and the call empties it.
+      const { navigation } = window as any;
+      const state = navigation?.currentEntry?.getState();
+      History.prototype.replaceState.call(window.history, window.history.state, "", window.location.href);
+      if (state !== undefined) navigation.updateCurrentEntry({ state });
+    } catch {
+      // A script replaced one of the methods, and it fails. The page works without this.
     }
   }
 
@@ -149,6 +163,7 @@ export class LinkInterceptor {
     if (!this.context.sendNavigate(link.href)) return false;
     this.start();
     this.shown = addressOf(link);
+    this.isBehind = false;
     return true;
   }
 
