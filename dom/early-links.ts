@@ -31,7 +31,8 @@ export class EarlyLinks {
 
   /** For the links in `root`, a selector. The client changes the page of the own path itself. */
   start(root: string): void {
-    if (this.listener || !HTMLScriptElement.supports?.("speculationrules")) return;
+    // On plain http, the browser does not fetch a page before the click.
+    if (this.listener || !window.isSecureContext || !HTMLScriptElement.supports?.("speculationrules")) return;
     this.listener = new AbortController();
     const isHere = { href_matches: `${location.origin}${exactly(location.pathname)}\\?*` };
     const isHereAlone = { href_matches: location.origin + exactly(location.pathname) };

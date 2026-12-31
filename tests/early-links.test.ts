@@ -12,12 +12,14 @@ beforeEach(() => {
   document.head.innerHTML = "";
   document.body.innerHTML = `<div data-lvt-id="x"><a href="/b"><b id="b">b</b></a><a id="c" href="/c">c</a></div>`;
   (HTMLScriptElement as any).supports = (type: string) => type === "speculationrules";
+  (window as any).isSecureContext = true;
   newest = 5;
   early = new EarlyLinks(() => newest);
 });
 afterEach(() => {
   early.stop();
   delete (HTMLScriptElement as any).supports;
+  delete (window as any).isSecureContext;
 });
 
 it("puts one rule into the page, with the nonce of its scripts", () => {
@@ -38,6 +40,12 @@ it("does nothing in a browser without speculation rules", () => {
   early.start("x");
   press("b");
   expect([rules().length, isOld("/b")]).toEqual([0, false]);
+});
+
+it("adds nothing on plain http, where the browser does not fetch early", () => {
+  (window as any).isSecureContext = false;
+  early.start("x");
+  expect(rules()).toHaveLength(0);
 });
 
 describe("a fetched page is old", () => {
