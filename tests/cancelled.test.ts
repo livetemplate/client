@@ -72,7 +72,7 @@ beforeEach(() => {
   links = new LinkInterceptor({
     getWrapperElement: () => wrapper,
     loadPage: jest.fn(),
-    loadAgain: jest.fn(),
+    reload: jest.fn(),
     sendNavigate: (href) => {
       navigate(href);
       return true;

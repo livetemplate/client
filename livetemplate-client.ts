@@ -602,7 +602,7 @@ export class LiveTemplateClient {
           return this.actions.saved(LONGEST_SAVE_MS);
         },
         loadPage: (href) => this.loadPage(href),
-        loadAgain: () => this.loadAgain(),
+        reload: () => window.location.reload(),
       }
     );
 
@@ -1843,6 +1843,7 @@ export class LiveTemplateClient {
     if (hasFlashParams) {
       this.logger.debug("Clearing flash query params from URL");
       window.history.replaceState(null, "", url.toString());
+      this.linkInterceptor.shows(url.href);
     }
   }
 

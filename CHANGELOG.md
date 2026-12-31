@@ -182,9 +182,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Back shows the old page with its scroll position. It also has the typed text, if the browser kept the page.
   - `window`, timers and players of the old page end with it, as on each other website. To keep them, use a link that changes only the query.
   - **Without a WebSocket, a link that changes only the query also loads the page.**
-  - A link that changes only the query still updates the page over an open WebSocket. So do Back and Forward.
+  - A link that changes only the query still updates the page over an open WebSocket.
+  - Back and Forward to a different query load the page again, with its scroll position. So a filter that the address does not have is gone, as before. A part of the address after `#` now stays, also after the connection was lost.
   - A click on a link to a different path is a click of plain HTML now. A label or a submit button inside a link does its own work and does not open the link. `<base target>` applies, and a question of `beforeunload` shows.
 - **A click on a link to the address of the page runs `Mount` again.** Before, nothing happened. So "Try again" needs no extra parameter in its address. A link with `lvt-on:click` runs only its action there, and a link to `#` still does nothing.
+  - **Without a WebSocket, this click loads the page again.** Text that the user typed there and did not send goes away.
 - **An action over HTTP goes on if the user opens a link.** The browser stopped its request with the page. This applies to a request with less than 5,000 characters. For a longer one, the link waits for the answer for at most one second.
 - **One act of the user sends one action.** The element nearest to the click or the key wins. Before, a click could send two actions. **If your page needs both, do the work of both in one method.** Examples:
   - A click on Delete in a row with `lvt-on:click` sends only `delete`. A click on a label sends its action one time.

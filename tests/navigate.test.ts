@@ -18,7 +18,7 @@ const context: LinkInterceptorContext = {
   sendNavigate: (href) => isOpen && calls.push(`navigate ${path(href)}`) > 0,
   leaving: () => saves && new Promise<void>((done) => saves!.push(done)),
   loadPage: (href) => void calls.push(`load ${path(href)}`),
-  loadAgain: () => void calls.push(`again ${at()}`),
+  reload: () => void calls.push(`reload ${at()}`),
 };
 
 beforeEach(() => {
@@ -50,6 +50,7 @@ function back(to: string): void {
   history.replaceState(null, "", to);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
+const frame = () => new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(done))));
 
 describe("a link in the page", () => {
   it.each(["/claude?s=new", "/claude"])("to %s changes only the query, over the WebSocket", (href) => {
@@ -108,38 +109,43 @@ describe("a link to the address of the page", () => {
 });
 
 describe("Back and Forward", () => {
-  it("run Mount with the query of the address", () => {
+  it.each([true, false])("load the page if the query or the path changes (WebSocket: %s)", async (open) => {
     click(link("/claude?s=2"));
-    back(HERE);
-    back("/claude?s=2");
-    back("/claude?s=2");
-    expect(calls).toEqual(["navigate /claude?s=2", `navigate ${HERE}`, "navigate /claude?s=2"]);
+    isOpen = open;
+    for (const address of [`${HERE}#part`, "/claude", "/other?a=1"]) {
+      back(address);
+      await frame();
+    }
+    expect(calls).toEqual(["navigate /claude?s=2", `reload ${HERE}#part`, "reload /claude", "reload /other?a=1"]);
   });
 
-  it("do nothing between two parts of the page", () => {
+  it("do nothing between two parts of the page", async () => {
     back(`${HERE}#part`);
+    back(HERE);
+    await frame();
     expect(calls).toEqual([]);
   });
 
-  it("run Mount after a redirect changed the address", () => {
+  it("load the page after a redirect changed the address", async () => {
     history.pushState(null, "", "/claude?s=saved");
     interceptor.shows(location.href);
     back(HERE);
-    expect(calls).toEqual([`navigate ${HERE}`]);
+    await frame();
+    expect(calls).toEqual([`reload ${HERE}`]);
   });
 
-  it("load the page if it has a different path, or without a WebSocket", async () => {
-    back("/other?a=1");
-    await tick();
-    isOpen = false;
-    back("/other");
-    await tick();
-    expect(calls).toEqual(["again /other?a=1", "again /other"]);
+  it("load the page again for each step during the load", async () => {
+    click(link("/claude?s=2"));
+    for (const address of [`${HERE}#part`, HERE, "/claude?s=2"]) {
+      back(address);
+      await frame();
+    }
+    expect(calls.slice(1)).toEqual([`reload ${HERE}#part`, `reload ${HERE}`, "reload /claude?s=2"]);
   });
 });
 
 describe("while a save waits for its answer", () => {
-  const end = () => (saves!.forEach((done) => done()), tick());
+  const end = () => (saves!.forEach((done) => done()), frame());
   beforeEach(() => void (saves = []));
 
   it("the page opens after the answer", async () => {
@@ -148,6 +154,19 @@ describe("while a save waits for its answer", () => {
     expect(calls).toEqual([]);
     await end();
     expect(calls).toEqual(["load /other"]);
+  });
+
+  it("Back loads the page after the answer, and Forward before it ends this", async () => {
+    click(link("/claude?s=2"));
+    back(HERE);
+    await frame();
+    expect(calls).toEqual(["navigate /claude?s=2"]);
+    back("/claude?s=2");
+    await end();
+    expect(calls).toEqual(["navigate /claude?s=2"]);
+    back(HERE);
+    await end();
+    expect(calls).toEqual(["navigate /claude?s=2", `reload ${HERE}`]);
   });
 
   it.each([

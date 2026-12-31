@@ -12,19 +12,20 @@ export interface LinkInterceptorContext {
   /** Before a different page: the saves that wait go out. */
   leaving?(): Promise<void> | undefined;
   loadPage(href: string): void;
-  /** Loads the page of the address that the browser shows. */
-  loadAgain(): void;
+  /** Loads the page of the address that the browser shows, as its reload button does. */
+  reload(): void;
 }
 
 /**
  * Follows the links in the wrapper that change only the query: Mount runs again over the open
- * WebSocket, and the page stays. So do Back and Forward between two such addresses. A link to the
- * address of the page also runs Mount, as a new load does. All other links are for the browser.
+ * WebSocket, and the page stays. A link to the address of the page also runs Mount, as a new load
+ * does. All other links are for the browser. Back and Forward load the page if the query changes:
+ * the state of the open page can have more than its address, and can be of a different user.
  */
 export class LinkInterceptor {
   private popstateListener: (() => void) | null = null;
   private abortController: AbortController | null = null;
-  /** The address of the page before a popstate. location then has the new one already. */
+  /** The address of the state that the page shows. "" while the page loads again. */
   private currentHref: string = window.location.href;
 
   constructor(
@@ -111,18 +112,23 @@ export class LinkInterceptor {
     (document as any)[listenerKey] = listenLast("click", listener);
 
     if (!this.popstateListener && this.ownsPage) {
-      this.popstateListener = () => this.wentBack(new URL(this.currentHref), window.location);
+      this.popstateListener = () => this.wentBack();
       window.addEventListener("popstate", this.popstateListener);
     }
   }
 
-  /** Back or Forward, between two addresses of this document. */
-  private wentBack(from: URL, to: Location): void {
-    this.currentHref = to.href;
-    if (from.pathname === to.pathname && (from.search === to.search || this.changeQuery(to.href))) return;
+  /** Back or Forward, between two addresses of this document. A new hash alone loads nothing. */
+  private wentBack(): void {
     const signal = this.start();
+    const [address] = window.location.href.split("#");
+    if (address === this.currentHref.split("#")[0]) return;
     const saved = this.context.leaving?.() ?? Promise.resolve();
-    void saved.then(() => signal.aborted || this.context.loadAgain());
+    // The browser scrolls to the old place in the next frame, and a reload after it keeps this place.
+    void saved.then(() => requestAnimationFrame(() => setTimeout(() => {
+      if (signal.aborted) return;
+      this.currentHref = ""; // one more step back during the load must load again
+      this.context.reload();
+    })));
   }
 
   private changeQuery(href: string): boolean {
