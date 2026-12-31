@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Direct upload arrives also if the connection breaks during it.** The storage had the file, but the server did not hear about it if the WebSocket closed and opened again. Now the client ends such an upload over HTTP. It needs a core of the same release.
   - The client sends back an encrypted text that core gave it at the start, in place of the address, the type and the size. So with a new core and an older client, a Direct upload without a WebSocket gives "upload the file again".
 - **A button with `lvt-form:disable-with` keeps the text that the server wrote while it waited.** After the answer, the client put the old text back. So a button "Pay (2)" showed "Pay (1)". It keeps this text also if it is the same as the one of `lvt-form:disable-with`.
+- **Without a WebSocket, a dragged row stays where the user put it if the server accepts the drag.** This is also so if the action changes nothing on the page and core sends the full page. The client then changes nothing, as after an answer without a change.
 - **A button with an icon and `lvt-form:disable-with` has its icon again after the wait.** The client gave only the text back.
 - **The title of the tab changes also if a form on the page has the name `title`.**
 - A script can set an `lvt-` attribute on an element with `lvt-ignore` that is in the page already. The client finds it at the next update. Before, it found such an attribute only at the first update.
