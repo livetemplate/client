@@ -1598,16 +1598,11 @@ export class LiveTemplateClient {
     // One server said yes and the other one no.
     if (Date.now() - this.stayedAt < LiveTemplateClient.SESSION_ENDED_MS) await wait(LiveTemplateClient.SESSION_ENDED_MS);
     let who: Awaited<ReturnType<PageToken["askCore"]>>;
-    let isSecond = false;
+    let refusedAt: number | undefined;
     for (let pause = 200; this.doubt === doubt; pause = Math.min(2 * pause, 2000)) {
       who = await this.pageToken.askCore(this.getLiveUrl());
-      // Middleware can say no before it sees the new login.
-      if (who?.isOfApp && !isSecond) {
-        isSecond = true;
-        await wait(LiveTemplateClient.SESSION_ENDED_MS);
-        continue;
-      }
-      if (who && !this.reconnecting) break;
+      if (who?.staysFor) refusedAt ??= Date.now();
+      if (who && !this.reconnecting && !(who.staysFor && Date.now() - refusedAt! < who.staysFor)) break;
       await wait(pause);
     }
     if (this.doubt !== doubt || !who) return; // a link brought a different page, or the app disconnected
@@ -2460,23 +2455,27 @@ export class LiveTemplateClient {
     headers: Record<string, string>,
     { n, signal }: { n?: number; signal?: AbortSignal } = {}
   ): Promise<Response> {
-    if (this.doubt) {
-      const { page } = this;
-      await this.doubt.isOver;
-      if (page !== this.page) throw new Error(`${what} did not go out, because its user signed out`);
-    }
-    const url = this.getLiveUrl();
     const { page } = this;
-    const isOpen = !this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN;
-    this.posts++;
-    const response = await fetch(url, {
-      method: "POST",
-      credentials: "include", // Include cookies for session
-      headers: { ...headers, ...this.pageToken.headers(url, isOpen ? n : undefined), Accept: "application/json" },
-      body,
-      signal,
-    }).finally(() => this.posts--);
-    const session = page === this.page && !this.pageToken.isRefused(response) && response.ok && sessionIn(response);
+    let response: Response;
+    let isRefused: boolean;
+    do {
+      if (this.doubt) {
+        await this.doubt.isOver;
+        if (page !== this.page) throw new Error(`${what} did not go out, because its user signed out`);
+      }
+      const url = this.getLiveUrl();
+      const isOpen = !this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN;
+      this.posts++;
+      response = await fetch(url, {
+        method: "POST",
+        credentials: "include", // Include cookies for session
+        headers: { ...headers, ...this.pageToken.headers(url, isOpen ? n : undefined), Accept: "application/json" },
+        body,
+        signal,
+      }).finally(() => this.posts--);
+      isRefused = page === this.page && this.pageToken.isRefused(response);
+    } while (isRefused && this.doubt); // core did nothing, because it does not know the person yet
+    const session = page === this.page && !isRefused && response.ok && sessionIn(response);
     if (session) { // the action signed in or out, and the answer brought the new cookie
       this.browserSession.set(session);
       const own = newAddress(response) ?? (response.redirected ? response.url : undefined);

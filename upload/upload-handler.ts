@@ -757,6 +757,9 @@ export class UploadHandler {
         // Convert to base64
         const base64 = await this.fileToBase64(chunk);
 
+        // The server forgets the parts of a file with the connection, so the whole file goes again.
+        if (entry.overHTTP) return this.uploadMultipart(entry);
+
         // Send chunk
         const chunkMessage: UploadChunkMessage = {
           action: "upload_chunk",

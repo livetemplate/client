@@ -513,7 +513,7 @@ describe("The end of a session (close code 4001)", () => {
   it("does not take the answer of a different server for a yes", async () => {
     const answers: [() => Response | Promise<Response>, "goes" | "waits"][] = [
       [() => respond("", 200), "goes"], // a login page of the app
-      [() => respond("", 401, HERE), "goes"],
+      [() => respond("", 401, HERE), "waits"], // it can be a fault of the login
       [() => ({ ...respond("", 0), type: "opaqueredirect" }) as Response, "goes"],
       [() => respond("", 502), "waits"],
       [() => respond("", 429), "waits"],
@@ -593,10 +593,72 @@ describe("The end of a session (close code 4001)", () => {
     await connect();
     type("title", "mine");
     mockSockets[0].simulateClose(4001);
-    await wait(900);
-    expect(isHidden()).toBe(true);
-    await wait(200);
+    await wait(300);
     expect([isHidden(), field("title")!.value, mockSockets.length]).toEqual([false, "mine", 2]);
+  });
+
+  it.each([
+    [303, 900, 1500],
+    [401, 14_000, 17_000],
+  ])("goes after the answer %i of the app only if it stays", async (status, waits, goes) => {
+    who = () => respond("", status);
+    await connect();
+    type("title", "mine");
+    mockSockets[0].simulateClose(4001);
+    await wait(waits);
+    expect([isHidden(), loads.mock.calls.length]).toEqual([true, 0]);
+    await wait(goes - waits);
+    expect(loads).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the page if the login works again after an error 401", async () => {
+    who = () => respond("", 401);
+    await connect();
+    type("title", "mine");
+    mockSockets[0].simulateClose(4001);
+    await wait(10_000);
+    who = same;
+    await wait(2100);
+    expect([isHidden(), field("title")!.value, loads.mock.calls.length]).toEqual([false, "mine", 0]);
+  });
+
+  describe("a request that core did not do, because it did not know the person yet", () => {
+    const posts = () => requests.filter((r) => r.method === "POST");
+    const started = { upload_name: "doc", entries: [{ entry_id: "e1", client_name: "a.txt", valid: true, auto_upload: true, mode: "proxied" }] };
+    const kinds: [string, () => void][] = [
+      ["a click", () => client.send({ action: "save", data: { title: "mine" } })],
+      ["a form with a file", () => client.sendHTTPMultipart(document.createElement("form"), "save", new FormData())],
+      ["a file", () => void (client as any).uploadHandler.handleUploadStartResponse(started)],
+    ];
+
+    async function refuses(does: () => void, name: string): Promise<void> {
+      await connect();
+      (client as any).useHTTP = true;
+      if (name === "a file") (client as any).uploadHandler.starts = [{ uploadName: "doc", files: [new File(["x"], "a.txt")], isShown: false, replaced: new Set(), takenOut: new Set(), overHTTP: false }];
+      answer = later;
+      who = later;
+      does();
+      await wait(1000);
+      expect(posts()).toHaveLength(1);
+    }
+
+    it.each(kinds)("goes out again one time: %s", async (name, does) => {
+      await refuses(does, name);
+      answer = () => respond("{}");
+      who = same;
+      await wait(5000);
+      expect(posts()).toHaveLength(2);
+      expect(posts()[1].body).toBe(posts()[0].body);
+      expect(loads).not.toHaveBeenCalled();
+    });
+
+    it.each(kinds)("does not go out for a different person: %s", async (name, does) => {
+      await refuses(does, name);
+      who = other;
+      await wait(5000);
+      expect(posts()).toHaveLength(1);
+      expect(loads).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("waits for the answer to its own sign-in before it asks", async () => {

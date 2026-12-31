@@ -290,6 +290,20 @@ describe("UploadHandler", () => {
       }
     );
 
+    it("sends the whole file again if the connection closes between two parts", async () => {
+      const postMultipartUpload = jest.fn().mockResolvedValue(undefined);
+      const handler: UploadHandler = new UploadHandler((message) => {
+        mockSendMessage(message);
+        if (message.action === "upload_chunk" && message.offset === 1000) handler.connectionLost();
+      }, { postMultipartUpload });
+      await startChunkedUpload(handler, 3500, { chunk_size: 1000 });
+
+      expect(chunkOffsets()).toEqual([0, 1000]);
+      expect(postMultipartUpload).toHaveBeenCalledTimes(1);
+      expect((postMultipartUpload.mock.calls[0][0].get("test") as File).size).toBe(3500);
+      expect(mockSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "upload_complete" }));
+    });
+
     it("posts a multipart upload (not WS chunks) when mode is proxied", async () => {
       const postMultipart = jest.fn().mockResolvedValue(undefined);
       const proxiedHandler = new UploadHandler(mockSendMessage, {
