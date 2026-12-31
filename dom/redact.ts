@@ -29,7 +29,8 @@
  * pages in the same origin don't collide.
  *
  * A value belongs to one tab and to one session. A page that is open hears of the end of the
- * session, and the next page of the tab has a different one (`keepRedactedOf`).
+ * session, and the next page of the tab has a different one (`keepRedactedOf`). If the user of an
+ * open page signs in again, the page and its values go to the new session.
  */
 
 import { formElements } from "./form-methods";
@@ -58,12 +59,15 @@ function storageKey(scope: string, field: string): string {
 /** The session whose values are in the storage. */
 const OWNER = "livetemplate:redact";
 
-/** Removes the values of a different session, because its person can be a different one. */
-export function keepRedactedOf(session: string): void {
+/**
+ * Removes the values of a different session, because its person can be a different one.
+ * `isSame`: core says that he is not.
+ */
+export function keepRedactedOf(session: string, isSame = false): void {
   try {
     const storage = getStorage();
     if (!storage || storage.getItem(OWNER) === session) return;
-    if (storage.getItem(OWNER)) forgetRedacted();
+    if (storage.getItem(OWNER) && !isSame) forgetRedacted();
     storage.setItem(OWNER, session);
   } catch {} // see getStorage
 }

@@ -43,6 +43,8 @@ export interface LinkInterceptorContext {
 export class LinkInterceptor {
   private popstateListener: (() => void) | null = null;
   private abortController: AbortController | null = null;
+  /** The links whose page is on its way. */
+  loading = 0;
   // Tracks the URL that was last successfully navigated to (or the initial
   // page URL). Updated after each in-band __navigate__ push and after each
   // fetch-based navigation. The popstate handler uses this to compare the
@@ -277,6 +279,7 @@ export class LinkInterceptor {
     if (saved) await saved;
     if (signal.aborted) return;
 
+    this.loading++;
     try {
       const response = await fetch(href, {
         credentials: "include",
@@ -309,6 +312,8 @@ export class LinkInterceptor {
       // AbortError means a new navigation superseded this one — ignore
       if (e instanceof DOMException && e.name === "AbortError") return;
       window.location.href = href;
+    } finally {
+      this.loading--;
     }
   }
 }

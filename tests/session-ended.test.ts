@@ -68,25 +68,34 @@ function installMockWebSocket() {
 /** jsdom has no Response. */
 function respond(text: string, status = 200, headers: Record<string, string> = {}): Response {
   const get = (name: string) => headers[name] ?? null;
-  return { ok: status < 300, status, headers: { get }, text: async () => text, json: async () => JSON.parse(text) } as unknown as Response;
+  return { ok: status < 300, status, url: location.href, headers: { get, has: (name: string) => name in headers }, text: async () => text, json: async () => JSON.parse(text) } as unknown as Response;
 }
 
 /** The answer to a request that is no HEAD. */
 let answer: () => Response;
-let requests: { method: string; url: string; body: unknown; page?: string }[];
+let requests: { method: string; url: string; body: unknown; page?: string; asks: boolean }[];
+/** What core says to the question of a page if its person is still there. */
+let who: () => Response;
+const HERE = { "X-LiveTemplate-WebSocket": "enabled" };
+const same = () => respond("", 200, HERE);
+const other = () => respond("", 410, { ...HERE, "X-Lvt-Ended": NEXT });
+const later = () => respond("", 410, { ...HERE, "X-Lvt-Ended": "~" });
 
 function installFetchStub() {
   answer = () => respond("{}");
+  who = other;
   requests = [];
   if (typeof (globalThis as any).fetch !== "function") {
     (globalThis as any).fetch = () => {};
   }
   jest.spyOn(globalThis as any, "fetch").mockImplementation((...args: unknown[]) => {
     const opts = args[1] as any;
-    requests.push({ method: opts?.method, url: String(args[0]), body: opts?.body, page: opts?.headers?.["X-Lvt-Page"] });
+    const asks = opts?.headers?.["X-Lvt-Ask"] === "1";
+    requests.push({ method: opts?.method, url: String(args[0]), body: opts?.body, page: opts?.headers?.["X-Lvt-Page"], asks });
+    if (asks) return Promise.resolve().then(who);
     if (opts?.method === "HEAD") {
       return Promise.resolve(
-        respond("", 200, { "X-LiveTemplate-WebSocket": "enabled", ...(opts.headers?.["X-Lvt-Page"] && { "X-Lvt-Ended": NEXT }) })
+        respond("", 200, { ...HERE, ...(opts.headers?.["X-Lvt-Page"] && { "X-Lvt-Ended": NEXT }) })
       );
     }
     return Promise.resolve(answer());
@@ -160,16 +169,15 @@ describe("The end of a session (close code 4001)", () => {
 
   const wait = (ms: number) => jest.advanceTimersByTimeAsync(ms);
 
-  it("loads the page again after one second, one time", async () => {
+  it("loads the page again if a different person is there, one time", async () => {
     await connect();
     const disconnected = jest.fn();
     document.querySelector("[data-lvt-id]")!.addEventListener("lvt:disconnected", disconnected);
     mockSockets[0].simulateClose(4001);
     expect(disconnected).toHaveBeenCalledTimes(1);
-    await wait(900);
-    expect(loads).not.toHaveBeenCalled(); // the cookie of the sign-out can still be on its way
-    await wait(200);
+    await wait(10);
     expect(loads).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(SHARED)).toBe(NEXT);
     await wait(1000);
     expect(loads).toHaveBeenCalledTimes(1);
   });
@@ -197,9 +205,7 @@ describe("The end of a session (close code 4001)", () => {
   it("only connects again if a different page has the app inside", async () => {
     await connect({ embedded: true });
     mockSockets[0].simulateClose(4001);
-    await wait(900);
-    expect(mockSockets).toHaveLength(1);
-    await wait(200);
+    await wait(10);
     expect(loads).not.toHaveBeenCalled();
     expect(mockSockets).toHaveLength(2);
     mockSockets[1].simulateOpen();
@@ -213,8 +219,8 @@ describe("The end of a session (close code 4001)", () => {
     client.send({ action: "save", data: { pass: "SECRET" } });
     type("title", "SECRET"); // the save of it waits
     mockSockets[0].simulateClose(4001);
-    expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0); // at once, nobody sees it
-    await wait(1100);
+    await wait(10);
+    expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
     expect(mockSockets[1].url).toContain(`lvt-page=${NAME}~wait`); // it began again
     mockSockets[1].simulateOpen();
     await wait(0);
@@ -242,7 +248,7 @@ describe("The end of a session (close code 4001)", () => {
       await wait(1100);
       expect(loads).not.toHaveBeenCalled();
       expect(mockSockets[1].url).toContain(`lvt-page=${NAME}${page.includes("~end") ? "~end" : ""}~wait`);
-      expect(localStorage.getItem(SHARED)).toBe(page.includes(".") ? LAST : null); // the page of a cache can be old
+      expect(localStorage.getItem(SHARED)).toBe(NEXT);
       client.disconnect();
       mockSockets = [];
       document.body.replaceChildren();
@@ -299,14 +305,14 @@ describe("The end of a session (close code 4001)", () => {
     expect(localStorage.getItem(SHARED)).toBe(NOW);
     mockSockets[0].simulateClose(4001, "other session");
     await wait(0);
-    expect(heads()).toEqual([]);
+    expect(heads()).toMatchObject([{ asks: true }]); // this changes no cookie
     client.disconnect();
     mockSockets = [];
     document.body.replaceChildren();
     await connect();
     mockSockets[0].simulateClose(4001, "session ended");
     await wait(0);
-    expect(heads()).toMatchObject([{ page: NAME + NEW + ID }]);
+    expect(heads()[1]).toMatchObject({ page: NAME + NEW + ID, asks: false });
     expect(localStorage.getItem(SHARED)).toBe(NEXT); // the other tabs hear it
   });
 
@@ -320,16 +326,20 @@ describe("The end of a session (close code 4001)", () => {
     say(NOW);
     expect(document.querySelector("b")!.textContent).toBe("hello");
     say(NEXT);
+    await wait(10);
     expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
-    await wait(1100);
     expect(loads).toHaveBeenCalledTimes(1);
   });
+
+  const isHidden = () => document.querySelector("[data-lvt-id]")!.hasAttribute("data-lvt-hidden");
 
   it("looks for it when the tab wakes", async () => {
     for (const wake of [() => document.dispatchEvent(new Event("visibilitychange")), () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))]) {
       await connect();
       localStorage.setItem(SHARED, NEXT); // a tab that sleeps gets no event
       wake();
+      expect(isHidden()).toBe(true); // at once, nobody sees it
+      await wait(10);
       expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
       client.disconnect();
       mockSockets = [];
@@ -406,6 +416,15 @@ describe("The end of a session (close code 4001)", () => {
     expect(mockSockets).toHaveLength(2); // if the answer was a file, the page stays, and it is fresh
   });
 
+  it("does not stop a page load that began before the page had a connection", async () => {
+    const connected = connect();
+    window.dispatchEvent(new Event("beforeunload"));
+    await connected;
+    mockSockets[0].simulateClose(4001);
+    await wait(1100);
+    expect(loads).not.toHaveBeenCalled();
+  });
+
   it("loads again if the page stayed after a page load that was cancelled long ago", async () => {
     await connect();
     window.dispatchEvent(new Event("beforeunload"));
@@ -413,6 +432,231 @@ describe("The end of a session (close code 4001)", () => {
     mockSockets[mockSockets.length - 1].simulateClose(4001);
     await wait(1100);
     expect(loads).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the page of the same user, with the text, the cursor and what waits", async () => {
+    who = same;
+    await connect();
+    document.title = "Mail";
+    type("pass", "secret");
+    client.send({ action: "save", data: { pass: "secret" } }); // the value stays in the tab
+    type("title", "a long text");
+    field("title")!.setSelectionRange(2, 4);
+    const main = document.querySelector("main");
+    mockSockets[0].simulateClose(4001);
+    client.send({ action: "save", data: { title: "a long text" } });
+    expect(isHidden()).toBe(false); // the answer comes so fast that the user sees nothing
+    await wait(0);
+    expect(mockSockets).toHaveLength(2);
+    mockSockets[1].simulateOpen();
+    await wait(0);
+    mockSockets[1].simulateMessage(first(`${NAME}!${NEXT}and_a_user1${ID}`)); // it is in the new session now
+    await wait(5000);
+    expect(loads).not.toHaveBeenCalled();
+    expect(document.querySelector("main")).toBe(main);
+    expect([field("title")!.value, field("pass")!.value, document.title]).toEqual(["a long text", "secret", "Mail"]);
+    expect(document.activeElement).toBe(field("title"));
+    expect([field("title")!.selectionStart, field("title")!.selectionEnd]).toEqual([2, 4]);
+    expect(everythingSent()).toContain("a long text");
+    expect(requests.filter((r) => r.asks)).toHaveLength(1);
+  });
+
+  it("shows and sends nothing while nobody knows who is there", async () => {
+    who = later;
+    await connect();
+    document.title = "Mail of Alice";
+    type("title", "SECRET");
+    mockSockets[0].simulateClose(4001);
+    client.send({ action: "save", data: { title: "SECRET" } });
+    client.sendHTTPMultipart(document.createElement("form"), "save", new FormData());
+    await wait(400);
+    expect([isHidden(), document.title]).toEqual([true, ""]);
+    expect(getComputedStyle(document.querySelector("b")!).visibility).toBe("hidden");
+    for (const event of ["visibilitychange", "online"]) (event === "online" ? window : document).dispatchEvent(new Event(event));
+    await wait(10_000);
+    expect(mockSockets).toHaveLength(1);
+    expect(requests.every((r) => r.method === "HEAD")).toBe(true);
+    who = same;
+    await wait(3000);
+    expect([isHidden(), document.title]).toEqual([false, "Mail of Alice"]);
+    expect(field("title")!.value).toBe("SECRET");
+    expect(document.activeElement).toBe(field("title"));
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(3); // all waited, also the save of the typed text
+  });
+
+  it("drops what waits if a different person is there", async () => {
+    who = later;
+    await connect();
+    document.title = "Mail of Alice";
+    type("title", "SECRET");
+    mockSockets[0].simulateClose(4001);
+    client.send({ action: "save", data: { title: "SECRET" } });
+    client.sendHTTPMultipart(document.createElement("form"), "save", new FormData());
+    await wait(3000);
+    who = other;
+    await wait(3000);
+    expect(loads).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
+    expect(document.title).toBe("");
+    expect(requests.every((r) => r.method === "HEAD")).toBe(true);
+  });
+
+  it("does not take the answer of a different server for a yes", async () => {
+    const answers: [() => Response | Promise<Response>, "goes" | "waits"][] = [
+      [() => respond("", 200), "goes"], // a login page of the app
+      [() => respond("", 401, HERE), "goes"],
+      [() => ({ ...respond("", 0), type: "opaqueredirect" }) as Response, "goes"],
+      [() => respond("", 502), "waits"],
+      [() => respond("", 429), "waits"],
+      [() => Promise.reject(new TypeError("no network")), "waits"],
+    ];
+    for (const [answers1, does] of answers) {
+      who = answers1 as () => Response;
+      await connect();
+      mockSockets[0].simulateClose(4001);
+      await wait(5000);
+      expect([loads.mock.calls.length, isHidden()]).toEqual(does === "goes" ? [1, false] : [0, true]);
+      client.disconnect();
+      expect(isHidden()).toBe(false);
+      mockSockets = [];
+      document.body.replaceChildren();
+    }
+  });
+
+  it("does not ask without a pause if one server says yes and the other one no", async () => {
+    who = same;
+    await connect();
+    mockSockets[0].simulateClose(4001);
+    for (let i = 0; i < 100; i++) {
+      await wait(50);
+      const last = mockSockets[mockSockets.length - 1];
+      if (last.readyState !== MockWebSocket.CONNECTING) continue;
+      last.simulateOpen();
+      await wait(0);
+      last.simulateClose(4001);
+    }
+    expect(requests.filter((r) => r.asks).length).toBeLessThan(8);
+  });
+
+  it("asks one time for each new session of the same user", async () => {
+    who = same;
+    await connect();
+    for (const session of [NEXT, NEXT, "third_login"]) say(session);
+    await wait(10);
+    mockSockets[1].simulateOpen();
+    await wait(0);
+    document.dispatchEvent(new Event("visibilitychange")); // before the first message
+    await wait(10);
+    expect(requests.filter((r) => r.asks)).toHaveLength(1);
+    mockSockets[1].simulateMessage(first(`${NAME}!third_loginand_a_user1${ID}`));
+    say("4th_session");
+    await wait(1100);
+    expect(requests.filter((r) => r.asks)).toHaveLength(2);
+  });
+
+  it("goes to the address of the answer that ended the session, and does not load the page", async () => {
+    for (const [headers, to] of [
+      [{ "X-Lvt-Location": "/inbox" }, "http://localhost/inbox"],
+      [{ "X-Lvt-Address": "?left=1" }, "http://localhost/test?left=1"],
+    ] as const) {
+      await connect();
+      const goes = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
+      mockSockets[0].simulateClose(1006);
+      answer = () => respond("{}", 200, { ...headers, "X-Lvt-Ended": NEXT });
+      client.send({ action: "signIn", data: {} });
+      await wait(0);
+      expect(goes.mock.calls).toEqual([[to]]);
+      expect(localStorage.getItem(SHARED)).toBe(NEXT);
+      expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
+      const before = mockSockets.length;
+      await wait(1100);
+      expect(loads).not.toHaveBeenCalled();
+      expect(mockSockets).toHaveLength(before + 1); // the address was a file, so the page stays and is fresh
+      client.disconnect();
+      mockSockets = [];
+      document.body.replaceChildren();
+    }
+  });
+
+  it("asks a second time if middleware says no", async () => {
+    const answers = [() => respond("", 303), same];
+    who = () => answers.shift()!();
+    await connect();
+    type("title", "mine");
+    mockSockets[0].simulateClose(4001);
+    await wait(900);
+    expect(isHidden()).toBe(true);
+    await wait(200);
+    expect([isHidden(), field("title")!.value, mockSockets.length]).toEqual([false, "mine", 2]);
+  });
+
+  it("waits for the answer to its own sign-in before it asks", async () => {
+    await connect();
+    (client as any).useHTTP = true;
+    let arrive!: () => void;
+    const signsIn = new Promise<Response>((resolve) => (arrive = () => resolve(respond("{}", 200, { "X-Lvt-Location": "/inbox", "X-Lvt-Ended": NEXT }))));
+    answer = () => signsIn as unknown as Response;
+    const goes = jest.spyOn(client as any, "performFullNavigation").mockImplementation(() => {});
+    client.send({ action: "signIn", data: {} });
+    await wait(0);
+    say("a_different"); // of a tab that loaded in the meantime
+    await wait(5000);
+    expect([requests.filter((r) => r.asks).length, loads.mock.calls.length, isHidden()]).toEqual([0, 0, true]);
+    arrive();
+    await wait(0);
+    expect(goes.mock.calls).toEqual([["http://localhost/inbox"]]);
+    await wait(200);
+    expect(loads).not.toHaveBeenCalled();
+  });
+
+  it("follows its link to a page that signs out", async () => {
+    await connect();
+    document.querySelector("[data-lvt-id]")!.insertAdjacentHTML("beforeend", '<a href="/out">Sign out</a>');
+    let arrive!: () => void;
+    const signsOut = new Promise<Response>((resolve) => (arrive = () => resolve(respond('<div data-lvt-id="w1"><p>Bye</p></div>'))));
+    answer = () => signsOut as unknown as Response;
+    document.querySelector<HTMLElement>('a[href="/out"]')!.click();
+    await wait(0);
+    mockSockets[0].simulateClose(4001);
+    await wait(5000);
+    expect([requests.filter((r) => r.asks).length, isHidden()]).toEqual([0, true]);
+    arrive();
+    await wait(200);
+    expect([location.pathname, document.querySelector("p")?.textContent, isHidden(), loads.mock.calls.length]).toEqual(["/out", "Bye", false, 0]);
+  });
+
+  it("hears the other tabs also if its first connection failed", async () => {
+    createWrapper();
+    client = new LiveTemplateClient({ logLevel: "error" });
+    loads = jest.spyOn(client as any, "loadAgain").mockImplementation(() => {});
+    answer = () => respond("", 502);
+    void client.connect();
+    await wait(0);
+    mockSockets[0].simulateClose(1006);
+    if (mockSockets[1]) mockSockets[1].simulateClose(1006); // the address without the name
+    await wait(10);
+    say(NEXT);
+    await wait(10);
+    expect(requests.filter((r) => r.asks)).toHaveLength(1);
+    expect(document.querySelector("[data-lvt-id]")!.childNodes).toHaveLength(0);
+  });
+
+  it("does not open a sign-out page again without a WebSocket", async () => {
+    const goesUp = jest.spyOn(LiveTemplateClient.prototype as any, "goUp").mockImplementation(() => {});
+    createWrapper(NAME + NEW + "~end");
+    client = new LiveTemplateClient({ logLevel: "error" });
+    loads = jest.spyOn(client as any, "loadAgain").mockImplementation(() => {});
+    (globalThis as any).fetch.mockImplementationOnce(() => Promise.resolve(respond("", 200, { "X-LiveTemplate-WebSocket": "disabled" })));
+    answer = () => respond(JSON.stringify(first(NAME + NEW + "~end" + ID)));
+    void client.connect();
+    await wait(0);
+    const gets = () => requests.filter((r) => r.method === "GET").length;
+    const before = gets();
+    answer = refused;
+    client.send({ action: "save", data: {} });
+    await wait(1100);
+    expect(goesUp).toHaveBeenCalledTimes(1);
+    expect([gets(), loads.mock.calls.length]).toEqual([before, 0]);
   });
 
   it("does nothing if the app disconnected in the meantime", async () => {

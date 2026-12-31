@@ -1,7 +1,7 @@
 /**
  * The tabs of one browser tell each other which session the browser has. A server writes a hash of
- * the session into each page, so a tab whose page has a different one is of a person who left. The
- * tabs need no server for it, for example if each has its connection to a different one.
+ * the session into each page, so a tab whose page has a different one can be of a person who left.
+ * The tabs need no server to hear it, for example if each has its connection to a different one.
  */
 export class BrowserSession {
   constructor(

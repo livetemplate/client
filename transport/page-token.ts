@@ -17,8 +17,20 @@ const ADDRESS_HEADER = "X-Lvt-Address";
 /** In an answer with the update: its place among the messages of the socket. */
 const PLACE_HEADER = "X-Lvt-Place";
 
-/** In an answer if the session of the page is over: the session that the browser has now. */
+/**
+ * In an answer if the page is not of the person at the browser, or if the action ended the
+ * session: the session that the browser has now.
+ */
 const ENDED_HEADER = "X-Lvt-Ended";
+/** In place of this session: the answer of a sign-in or a sign-out is still on its way. */
+const LATER = "~";
+
+/** In a HEAD request that only asks if the page is still of the person at the browser. */
+const ASK_HEADER = "X-Lvt-Ask";
+const ASK_MS = 10_000;
+
+/** Core writes it into each answer of a page. */
+export const SOCKET_HEADER = "X-LiveTemplate-WebSocket";
 
 /** The handler writes the name of the page here, on the wrapper. */
 export const PAGE_ATTRIBUTE = "data-lvt-page";
@@ -32,8 +44,8 @@ export const WAITING_MARK = "~wait";
 /** A load of this page ended the session, for example of a sign-out page. */
 const END_MARK = "~end";
 
-/** The name of a page. Behind it stand a hash of the session, and one of the session and its user. */
-const NAME = /^([^.~!]*)(?:!([\w-]{11})[\w-]{11})?/;
+/** The name of a page. Behind it stand the key of the session, and a hash of the session and its user. */
+const NAME = /^([^.~!]*)(?:!([\w-]{11,})[\w-]{11})?/;
 
 /** The part of an answer that is there before its text. */
 export type AnswerHead = Pick<Response, "status" | "headers" | "url" | "redirected">;
@@ -43,16 +55,19 @@ export type AnswerHead = Pick<Response, "status" | "headers" | "url" | "redirect
  * and the first message brings `<name>.<id>`. The client gives back what it got last. An
  * older core gives no name, and then the client sends nothing.
  *
- * The name also says of which session the page is. Core refuses the page if the browser has a
- * different one, because the page can have text of a user who signed out.
+ * The name also says of which session and user the page is. Core refuses the page if a different
+ * person is at the browser, because the page can have text of a user who signed out.
  */
 export class PageToken {
   private text = "";
 
-  /** `isOf`: the page is of this session. `ended`: it is over, and the browser has this one now. */
+  /**
+   * `isOf`: the page is of this session. `refused`: the page is of a different person, or
+   * nobody knows it yet.
+   */
   constructor(
     private readonly isOf: (session: string, isFromServer: boolean) => void = () => {},
-    private readonly ended: (now: string) => void = () => {},
+    private readonly refused: (isKnown: boolean, answer: AnswerHead) => void = () => {},
   ) {}
 
   /** The client connects to a page that is in the document. It keeps the id of the same page. */
@@ -77,9 +92,12 @@ export class PageToken {
     return NAME.exec(this.text)?.[2] ?? "";
   }
 
-  /** Is `now`, the session of the browser, a different one than that of this open page? */
-  isOver(now: string | null): boolean {
-    return !!now && this.canLoadAgain && !!this.session && now !== this.session;
+  /**
+   * Is `now`, the session of the browser, a different one than that of this open page? `isSettled`:
+   * the client is done with its first connection, also if it failed.
+   */
+  isOver(now: string | null, isSettled: boolean): boolean {
+    return !!now && (isSettled || this.canLoadAgain) && !this.endsSession && !!this.session && now !== this.session;
   }
 
   /**
@@ -97,11 +115,41 @@ export class PageToken {
     return name ? name + (this.text.includes(END_MARK) ? END_MARK : "") + WAITING_MARK : null;
   }
 
-  /** Reads if an answer says that the session of the page is over. */
-  hasEnded(answer: Response): boolean {
-    const now = sessionIn(answer);
-    if (now) this.ended(now);
-    return !!now;
+  /** A load of this page ended the session. A second load would do it to the next person. */
+  get endsSession(): boolean {
+    return this.text.includes(END_MARK);
+  }
+
+  /** Reads if core refused the page, because maybe a different person is at the browser. */
+  isRefused(answer: Response): boolean {
+    const says = answer.status === 410 ? answer.headers.get(ENDED_HEADER) : null;
+    if (says) this.refused(says !== LATER, answer);
+    return !!says;
+  }
+
+  /**
+   * Asks core if the page is still of the person at the browser. Undefined if core cannot say it
+   * yet. An answer of the app itself, for example a redirect to its login page, is a no too.
+   */
+  async askCore(address: string): Promise<{ isSame: boolean; isOfApp?: boolean; answer?: AnswerHead } | undefined> {
+    const headers = this.headers(address);
+    if (!headers[PAGE_HEADER]) return { isSame: false };
+    const end = new AbortController();
+    const timer = setTimeout(() => end.abort(), ASK_MS);
+    try {
+      const answer = await fetch(address, {
+        method: "HEAD", credentials: "include", cache: "no-store", redirect: "manual", signal: end.signal,
+        headers: { ...headers, [ASK_HEADER]: "1" },
+      });
+      if (answer.status >= 500 || answer.status === 429 || answer.headers.get(ENDED_HEADER) === LATER) return undefined;
+      const ends = answer.headers.has(ENDED_HEADER);
+      const isSame = answer.ok && answer.headers.has(SOCKET_HEADER) && !ends;
+      return { isSame, isOfApp: !isSame && !ends, answer };
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The other parameters stay as they are. URLSearchParams would write some in a new form. */
@@ -139,9 +187,10 @@ export class PageToken {
   }
 }
 
-/** The new session of the browser, or "" if the one of the page is not over. */
+/** The new session of the browser, or "" if the answer does not say it. */
 export function sessionIn({ headers }: Pick<Response, "headers">): string {
-  return headers?.get(ENDED_HEADER) ?? ""; // some tests give no headers
+  const session = headers?.get(ENDED_HEADER) ?? ""; // some tests give no headers
+  return session.length < 11 ? "" : session;
 }
 
 const nameOf = (text: string): string => NAME.exec(text)![1];

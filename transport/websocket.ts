@@ -1,9 +1,9 @@
 import type { LiveTemplateClientOptions } from "../types";
 import { decode, type Message } from "../state/decode";
 import type { Logger } from "../utils/logger";
-import { type PageToken, withoutToken } from "./page-token";
+import { type PageToken, SOCKET_HEADER, withoutToken } from "./page-token";
 
-/** The close code of core after `ctx.EndSession()`: a different tab signed out. */
+/** The close code of core after the end of a session. The tabs of the same user can stay. */
 export const SESSION_ENDED = 4001;
 
 export interface WebSocketTransportOptions {
@@ -350,7 +350,7 @@ export async function checkWebSocketAvailability(
       method: "HEAD",
     });
 
-    const wsHeader = response.headers.get("X-LiveTemplate-WebSocket");
+    const wsHeader = response.headers.get(SOCKET_HEADER);
     if (wsHeader) {
       return wsHeader === "enabled";
     }
@@ -384,7 +384,7 @@ export async function fetchInitialState(
       },
     });
 
-    if (response.status === 410 && pageToken?.hasEnded(response)) return null;
+    if (pageToken?.isRefused(response)) return null;
     if (!response.ok) {
       // A server that does not know the page name refuses it with a 4xx.
       retryUnnamed = others.length > 0 && response.status >= 400 && response.status < 500;

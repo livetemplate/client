@@ -21,6 +21,7 @@ import { FormDisabler } from "./dom/form-disabler";
 import { setupReactiveAttributeListeners } from "./dom/reactive-attributes";
 import { setupInvokerPolyfill } from "./dom/invoker-polyfill";
 import { setupHashLink, teardownHashLink, openFromHash } from "./dom/hash-link";
+import { Curtain } from "./dom/curtain";
 import { forgetRedacted, hydrateRedactedTokens, keepRedactedOf, redactFormData, redactOutgoingMessage, removeOldRedacted } from "./dom/redact";
 import {
   attachRegistryRoot,
@@ -289,14 +290,23 @@ export class LiveTemplateClient {
   private readonly browserSession = new BrowserSession(() => this.getLiveUrl(), () => this.checkSession());
   private readonly pageToken = new PageToken(
     (session, isFromServer) => {
-      keepRedactedOf(session);
+      keepRedactedOf(session, isFromServer);
       if (isFromServer) this.browserSession.set(session);
     },
-    (now) => {
-      this.browserSession.set(now);
-      this.sessionEnded();
+    (isKnown, answer) => {
+      if (!isKnown) return void this.askWho();
+      this.browserSession.set(sessionIn(answer));
+      this.sessionEnded({ now: true });
     },
   );
+  /** Set while nobody knows if the person of this page is still at the browser, see askWho. */
+  private doubt: { isOver: Promise<void>; end: () => void; askNow: () => void } | null = null;
+  /** The session of the browser for which core said that the page stays, and when it said so. */
+  private movesTo: string | null = null;
+  private stayedAt = -Infinity;
+  /** The requests that wait for their answer. Each can bring the cookies of a sign-in. */
+  private posts = 0;
+  private readonly curtain = new Curtain({ get: () => document.title, set: (title) => this.setDocumentTitle(title) });
   private webSocketManager: WebSocketManager;
   public ws: WebSocket | null = null;
   private wrapperElement: Element | null = null;
@@ -487,6 +497,10 @@ export class LiveTemplateClient {
   // so this is a gentle self-heal, not the tight loop `autoReconnect` guards.
   private static readonly DEFAULT_HEARTBEAT_MS = 20000;
   private static readonly SESSION_ENDED_MS = 1000;
+  // How long a page that the user sees stays there while the client asks who is at the browser.
+  private static readonly DOUBT_MS = 300;
+  // How long core waits for the answer of a sign-in or a sign-out to arrive.
+  private static readonly ANSWER_MS = 15_000;
   // How long an answer to a form or a link can take. After it, the page probably stays.
   private static readonly LEAVE_MS = 30_000;
   private heartbeatMs: number = LiveTemplateClient.DEFAULT_HEARTBEAT_MS;
@@ -676,7 +690,7 @@ export class LiveTemplateClient {
           if (this.repair.waits) this.askForFullPage();
         });
       },
-      onSessionEnded: (byPage) => this.sessionEnded(byPage),
+      onSessionEnded: (byPage) => (byPage ? this.sessionEnded({ byPage }) : void this.askWho()),
       onMessage: (text) => this.receive(text),
       onReconnectAttempt: () => {
         this.logger.info("Attempting to reconnect...");
@@ -1246,6 +1260,12 @@ export class LiveTemplateClient {
       );
     }
 
+    if (!this.beforeUnloadHandler) { // before the first request, because the user can leave during it
+      this.beforeUnloadHandler = () => {
+        this.leftAt = Date.now();
+      };
+      window.addEventListener("beforeunload", this.beforeUnloadHandler);
+    }
     removeOldRedacted();
     this.pageTags ??= new PageTags(this.wrapperElement);
     this.pageToken.connectTo(getAttribute(this.wrapperElement, PAGE_ATTRIBUTE));
@@ -1349,6 +1369,7 @@ export class LiveTemplateClient {
   }
 
   private flushPendingSends(): void {
+    if (this.doubt) return; // performVisibilityReconnect does it after a yes
     const queued = this.pendingSends;
     this.pendingSends = null;
     for (const { message, sent, send } of queued ?? []) {
@@ -1373,6 +1394,7 @@ export class LiveTemplateClient {
    */
   disconnect(): void {
     this.detachActions(); // first, so that a save that waits does not go out
+    this.endDoubt();
     this.pendingSends = null;
     this.connectGeneration++;
     this.page++;
@@ -1476,7 +1498,7 @@ export class LiveTemplateClient {
         }
         return;
       }
-      if (this.checkSession()) return;
+      if (this.checkSession(true)) return;
       // A lost socket has no hiddenAt (that is only recorded while OPEN) and no
       // live connection to protect, so any return to visible retries it.
       if (this.wsLost) {
@@ -1495,7 +1517,7 @@ export class LiveTemplateClient {
     // its in-memory connection state is unknown, so reconnect unconditionally
     // (no 3s threshold). visibilitychange handles ordinary tab-switch cases.
     this.pageshowHandler = (event: PageTransitionEvent) => {
-      if (event.persisted && !this.checkSession()) {
+      if (event.persisted && !this.checkSession(true)) {
         this.scheduleVisibilityReconnect();
       }
     };
@@ -1504,14 +1526,10 @@ export class LiveTemplateClient {
     // the backoff. For an app that opted out of the heartbeat, this and a
     // return to visible are the only retries.
     this.onlineHandler = () => {
-      if (this.wsLost) this.scheduleVisibilityReconnect();
+      if (this.doubt) this.doubt.askNow();
+      else if (this.wsLost) this.scheduleVisibilityReconnect();
     };
 
-    this.beforeUnloadHandler = () => {
-      this.leftAt = Date.now();
-    };
-
-    window.addEventListener("beforeunload", this.beforeUnloadHandler);
     document.addEventListener("visibilitychange", this.visibilityHandler);
     window.addEventListener("pageshow", this.pageshowHandler);
     window.addEventListener("online", this.onlineHandler);
@@ -1523,6 +1541,10 @@ export class LiveTemplateClient {
       clearTimeout(this.visibilityReconnectTimer);
       this.visibilityReconnectTimer = null;
     }
+    if (this.beforeUnloadHandler) {
+      window.removeEventListener("beforeunload", this.beforeUnloadHandler);
+      this.beforeUnloadHandler = null;
+    }
     if (!this.visibilityHandlerAttached || typeof document === "undefined") return;
     if (this.visibilityHandler) {
       document.removeEventListener("visibilitychange", this.visibilityHandler);
@@ -1531,10 +1553,6 @@ export class LiveTemplateClient {
     if (this.pageshowHandler) {
       window.removeEventListener("pageshow", this.pageshowHandler);
       this.pageshowHandler = null;
-    }
-    if (this.beforeUnloadHandler) {
-      window.removeEventListener("beforeunload", this.beforeUnloadHandler);
-      this.beforeUnloadHandler = null;
     }
     if (this.onlineHandler) {
       window.removeEventListener("online", this.onlineHandler);
@@ -1545,22 +1563,94 @@ export class LiveTemplateClient {
   }
 
   /**
-   * The session of this page is over, so all that the page has is of a user who signed out. The
-   * next user must not see it, and nothing of it may go out with the cookies of the next user.
-   * The page then loads again, or connects as a new page if it cannot load. It waits one second
-   * for this, because the tab of the sign-out must first get the answer with the new cookie.
+   * The session of this page is over. Maybe a different person is at the browser now, and maybe the
+   * same user signed in again, for example after his login ran out. Only core knows it. Until it
+   * says it, nothing goes out, and the page is hidden. If a different tab signed in or out, core
+   * waits for the answer to it, because the browser then has the new cookies.
+   *
+   * `atOnce`: nobody saw the page until now. Else it shows for a moment more. Most answers come in
+   * this time, and then the user sees nothing of it.
    */
-  private sessionEnded(byPage = false): void {
+  private async askWho(atOnce = false): Promise<void> {
+    const wrapper = this.wrapperElement;
+    if (!wrapper) return;
+    if (atOnce) this.curtain.drop(wrapper);
+    if (this.doubt) return this.doubt.askNow();
+    let end!: () => void;
+    const isOver = new Promise<void>((resolve) => (end = resolve));
+    const doubt = (this.doubt = { isOver, end, askNow: () => {} });
+    this.pendingSends ??= [];
+    this.webSocketManager.disconnect();
+    this.ws = null;
+    const hide = () => this.doubt === doubt && this.curtain.drop(wrapper);
+    if (document.hidden) hide();
+    else setTimeout(hide, LiveTemplateClient.DOUBT_MS);
+    const wait = (ms: number) => new Promise<void>((resolve) => {
+      doubt.askNow = resolve;
+      setTimeout(resolve, ms);
+    });
+    // A new load of the page would take the answer to its own sign-in or sign-out away.
+    for (const from = Date.now(); this.posts + this.linkInterceptor.loading > 0 && Date.now() - from < LiveTemplateClient.ANSWER_MS; ) await wait(100);
+    // One server said yes and the other one no.
+    if (Date.now() - this.stayedAt < LiveTemplateClient.SESSION_ENDED_MS) await wait(LiveTemplateClient.SESSION_ENDED_MS);
+    let who: Awaited<ReturnType<PageToken["askCore"]>>;
+    let isSecond = false;
+    for (let pause = 200; this.doubt === doubt; pause = Math.min(2 * pause, 2000)) {
+      who = await this.pageToken.askCore(this.getLiveUrl());
+      // Middleware can say no before it sees the new login.
+      if (who?.isOfApp && !isSecond) {
+        isSecond = true;
+        await wait(LiveTemplateClient.SESSION_ENDED_MS);
+        continue;
+      }
+      if (who && !this.reconnecting) break;
+      await wait(pause);
+    }
+    if (this.doubt !== doubt || !who) return; // a link brought a different page, or the app disconnected
+    if (!who.isSame) {
+      this.browserSession.set(who.answer ? sessionIn(who.answer) : "");
+      this.sessionEnded({ now: true });
+      return;
+    }
+    this.movesTo = this.browserSession.get();
+    this.stayedAt = Date.now();
+    this.endDoubt();
+    void this.performVisibilityReconnect();
+  }
+
+  private endDoubt(): void {
+    this.curtain.lift(true);
+    this.doubt?.end();
+    this.doubt = null;
+  }
+
+  /**
+   * All that the page has is of a user who is no more at the browser. The next user must not see
+   * it, and nothing of it may go out with the cookies of the next user. The page then loads again,
+   * or connects as a new page if it cannot load.
+   *
+   * `byPage`: the page did it over the WebSocket, and waits one second for its new cookie. `now`:
+   * the browser has the cookie. `to`: the answer of its action sends the browser there.
+   */
+  private sessionEnded({ byPage = false, now = false, to }: { byPage?: boolean; now?: boolean; to?: string } = {}): void {
     const wrapper = this.wrapperElement;
     if (!wrapper) return;
     const loads = this.ownsPage && this.pageToken.canLoadAgain;
+    const goesUp = this.ownsPage && this.pageToken.endsSession && this.useHTTP;
     const url = this.getLiveUrl();
     const headers = this.pageToken.headers(url);
     if (byPage && headers[PAGE_HEADER]) this.askForSession(url, headers);
     this.forgetUser();
+    const empties = this.curtain.isDown || !this.isLeaving;
+    this.curtain.lift(false);
     this.disconnect();
     const { page } = this;
-    if (!this.isLeaving) call(wrapper, "replaceChildren");
+    if (empties) call(wrapper, "replaceChildren");
+    if (to !== undefined) {
+      this.leftAt = Date.now(); // if the address is a download, the page stays and connects below
+      if (to === window.location.href.split("#")[0]) this.loadAgain();
+      else this.performFullNavigation(to);
+    }
     setTimeout(() => {
       if (page !== this.page) return; // a link brought a different page, or the app disconnected
       if (loads && !this.isLeaving) {
@@ -1568,9 +1658,16 @@ export class LiveTemplateClient {
         return;
       }
       call(wrapper, "replaceChildren");
+      if (goesUp && to === undefined) return this.goUp();
       this.goToPage(this.pageToken.emptied);
       this.connect(wrapperSelector(wrapper)).catch((error) => this.logger.error("The page after a sign-out has no connection:", error));
-    }, LiveTemplateClient.SESSION_ENDED_MS);
+    }, now && to === undefined ? 0 : LiveTemplateClient.SESSION_ENDED_MS);
+  }
+
+  /** Without a WebSocket, a sign-out page would run its Mount again, and sign out the next user. */
+  private goUp(): void {
+    const { href, pathname } = window.location;
+    if (pathname !== "/") window.location.replace(new URL(pathname.endsWith("/") ? ".." : ".", href));
   }
 
   /** Core gives the browser its new session, also if this server does not know of the end. */
@@ -1581,10 +1678,11 @@ export class LiveTemplateClient {
   }
 
   /** A tab that slept did not hear the others. */
-  private checkSession(): boolean {
-    const isOver = this.pageToken.isOver(this.browserSession.get());
-    if (isOver) this.sessionEnded();
-    return isOver;
+  private checkSession(atOnce = false): boolean {
+    const now = this.browserSession.get();
+    const asks = this.doubt !== null || (now !== this.movesTo && this.pageToken.isOver(now, this.transportChosen));
+    if (asks) void this.askWho(atOnce);
+    return asks;
   }
 
   /** Nothing that the user typed, chose or kept in this page goes to the next user. */
@@ -1682,9 +1780,9 @@ export class LiveTemplateClient {
   }
 
   private async performVisibilityReconnect(): Promise<void> {
-    if (this.reconnecting) return;
+    if (this.reconnecting || this.doubt) return;
     this.reconnecting = true;
-    const queue: typeof this.pendingSends = []; // of clicks while there is no transport
+    const queue = this.pendingSends ?? []; // of clicks while there is no transport
 
     try {
       this.logger.info("Reconnecting after visibility change");
@@ -1694,7 +1792,7 @@ export class LiveTemplateClient {
       this.formLifecycleManager.connectionLost();
       this.repair.reconnect();
       this.resetSessionState();
-      if (!this.useHTTP) this.pendingSends = queue;
+      if (!this.useHTTP || queue.length) this.pendingSends = queue;
       this.events?.flush();
 
       // With a transport, a click does not wait for the new WebSocket: it goes over HTTP.
@@ -1786,6 +1884,7 @@ export class LiveTemplateClient {
   private heartbeatTick(): void {
     if (
       this.reconnecting ||
+      this.doubt ||
       (typeof document !== "undefined" && document.hidden)
     ) {
       return;
@@ -2357,16 +2456,28 @@ export class LiveTemplateClient {
     headers: Record<string, string>,
     { n, signal }: { n?: number; signal?: AbortSignal } = {}
   ): Promise<Response> {
+    if (this.doubt) {
+      const { page } = this;
+      await this.doubt.isOver;
+      if (page !== this.page) throw new Error(`${what} did not go out, because its user signed out`);
+    }
     const url = this.getLiveUrl();
+    const { page } = this;
     const isOpen = !this.useHTTP && this.webSocketManager.getReadyState() === WebSocket.OPEN;
+    this.posts++;
     const response = await fetch(url, {
       method: "POST",
       credentials: "include", // Include cookies for session
       headers: { ...headers, ...this.pageToken.headers(url, isOpen ? n : undefined), Accept: "application/json" },
       body,
       signal,
-    });
-    this.pageToken.hasEnded(response);
+    }).finally(() => this.posts--);
+    const session = page === this.page && !this.pageToken.isRefused(response) && response.ok && sessionIn(response);
+    if (session) { // the action signed in or out, and the answer brought the new cookie
+      this.browserSession.set(session);
+      const own = newAddress(response) ?? (response.redirected ? response.url : undefined);
+      this.sessionEnded({ now: true, to: otherPage(response) ?? (own && withoutToken(new URL(own, location.href).href)) });
+    }
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
       throw Object.assign(new Error(`${what} failed: ${response.status}${detail ? ` — ${detail}` : ""}`), { status: response.status });
