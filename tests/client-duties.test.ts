@@ -2,6 +2,7 @@
 import type { Values } from "./helpers/edit-world";
 import { ClientPage, waitingSaves } from "./helpers/edit-page";
 import { mockSockets } from "./helpers/mock-connect";
+import { EarlyLinks } from "../dom/early-links";
 
 const FIRST: Values = { note: "", title: "a", day: "", done: false, color: null, tags: [] };
 let page: ClientPage;
@@ -118,4 +119,12 @@ it("sends the click of a custom element whose type is submit", () => {
   button.type = "submit";
   button.click();
   expect(socket().sent.map((m) => JSON.parse(m).action)).toContain("preview");
+});
+
+it("the early fetch of links is the last step of connect, so an error there stops nothing else", async () => {
+  page.destroy();
+  jest.spyOn(EarlyLinks.prototype, "start").mockImplementationOnce(() => { throw new Error("planted"); });
+  await expect(ClientPage.open(FIRST)).rejects.toThrow("planted");
+  document.dispatchEvent(new Event("visibilitychange")); // the client then sends a ping
+  expect(socket().sent.map((m) => JSON.parse(m).action)).toContain("__ping__");
 });
