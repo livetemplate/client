@@ -1,5 +1,5 @@
 import { closest, formElements } from "../dom/form-methods";
-import { get, getAttribute as attr, hasAttribute as has, localNameOf } from "../utils/read-node";
+import { call, get, getAttribute as attr, hasAttribute as has, localNameOf } from "../utils/read-node";
 
 export { attr, has };
 
@@ -24,6 +24,17 @@ export function sentForm(el: Element): HTMLFormElement | null {
     (el instanceof HTMLButtonElement && el.type === "submit") ||
     (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image"));
   return sends ? el.form : null;
+}
+
+/** The buttons that send the form, in the sequence of the page. The browser clicks the first one for Enter in a field. */
+export function submitButtons(form: HTMLFormElement): Element[] {
+  const isOfForm = (el: Element): boolean => sentForm(el) === form;
+  const buttons = Array.from(formElements(form)).filter(isOfForm);
+  // `elements` has no picture buttons. One can be outside the form, with the attribute `form`.
+  const all = call(call(form, "getRootNode") as ParentNode & Node, "querySelectorAll", "input[type=image]") as NodeListOf<Element>;
+  const pictures = Array.from(all).filter(isOfForm);
+  if (pictures.length === 0) return buttons;
+  return buttons.concat(pictures).sort((a, b) => (call(a, "compareDocumentPosition", b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
 }
 
 /** The name of the action that a submit has, or null if the app gave it none. */
@@ -86,7 +97,7 @@ function leavesPage(form: HTMLFormElement): boolean {
   const leaves = (submitter: Element | null) => goesTo(form, submitter) !== "here" && opensPage(form, submitter);
   // Each typed character asks this, so the quick answer comes first.
   if (!leaves(null) && !document.querySelector("[formaction]")) return false;
-  const submitters = Array.from(formElements(form)).filter((el) => sentForm(el) === form);
+  const submitters = submitButtons(form);
   return (submitters.length ? submitters : [null]).every(leaves);
 }
 
