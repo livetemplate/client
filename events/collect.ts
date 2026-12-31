@@ -97,9 +97,10 @@ function addButtonValue(data: Data, { value }: HTMLButtonElement): void {
 function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null): Data {
   const data: Data = {};
   const boxes = new Map<string, HTMLInputElement[]>();
-  /** How many hidden fields send a value under this name? */
-  const hidden = new Map<string, number>();
-  const selects = new Set<string>();
+  /** The values of the hidden fields. */
+  const hidden = new Map<string, string[]>();
+  /** For each `<select multiple>`: how many of the hidden fields with its name come before it. */
+  const selects = new Map<string, number>();
   for (const el of Array.from(formElements(form))) {
     // The type comes first, because most fields are texts, and a form can have hundreds.
     const type = get(el as HTMLInputElement, "type");
@@ -107,11 +108,11 @@ function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null):
     if (!isField(el) || !el.name) continue;
     if (type === "checkbox") addTo(boxes, el.name, el as HTMLInputElement);
     else if (matches(el, ":disabled")) continue;
-    else if (type === "hidden") hidden.set(el.name, (hidden.get(el.name) ?? 0) + 1);
-    else selects.add(el.name);
+    else if (type === "hidden") addTo(hidden, el.name, el.value);
+    else if (!selects.has(el.name)) selects.set(el.name, hidden.get(el.name)?.length ?? 0);
   }
   const texts = new Map<string, string[]>();
-  selects.forEach((name) => texts.set(name, []));
+  selects.forEach((_, name) => texts.set(name, []));
   new FormData(form).forEach((value, name) => {
     // The client sends a file in its own way, and the name of the button is the action.
     if (value instanceof File || (submitter?.name && name === submitter.name)) return;
@@ -119,11 +120,24 @@ function formValues(form: HTMLFormElement, submitter: HTMLButtonElement | null):
   });
   texts.forEach((all, name) => {
     // A hidden field with the name of another field is for the case without a choice.
-    const shown = all.length - (hidden.get(name) ?? 0);
-    data[name] = selects.has(name) ? all.slice(-shown || all.length) : all.length === 1 || shown === 1 ? all[all.length - 1] : all;
+    const unshown = hidden.get(name) ?? [];
+    const before = selects.get(name);
+    if (before !== undefined) data[name] = choicesOf(all, unshown, before);
+    else data[name] = all.length === 1 || all.length - unshown.length === 1 ? all[all.length - 1] : all;
   });
   boxes.forEach((group, name) => (data[name] = choiceOf(group)));
   return data;
+}
+
+/** What the user chose in a `<select multiple>`: all values but those of the hidden fields. Without a choice, the last hidden field says what to send, if it has a value. */
+function choicesOf(all: string[], hidden: string[], before: number): string[] {
+  const chosen = [...all];
+  hidden.forEach((value, i) => {
+    // A choice can have the same value.
+    const at = i < before ? chosen.indexOf(value) : chosen.lastIndexOf(value);
+    if (at >= 0) chosen.splice(at, 1);
+  });
+  return chosen.length > 0 ? chosen : hidden.slice(-1).filter(Boolean);
 }
 
 /** A copy of the list for each value takes too long in a table with 10,000 rows. */
