@@ -23,8 +23,12 @@ export class PageHooks implements PatchHooks {
     readonly fields: UserState,
     private readonly changes: Changes | undefined,
     private readonly watch: Changes,
-    readonly drag?: Drag
+    readonly held?: Drag
   ) {}
+
+  get drag(): Drag | undefined {
+    return this.held?.lists.size ? this.held : undefined;
+  }
 
   /** lvt-ignore, on the live element, so that the page can add it and take it away. */
   skip(live: Element): boolean {

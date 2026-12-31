@@ -63,16 +63,21 @@ export interface FieldRule {
   wasSent(row: Element): boolean;
 }
 
-/** The rows that the user holds with the pointer, and the lists that the drag changed. */
+/** The rows that a script moved while the pointer is down, and the lists that do not have the order of the server. */
 export interface Drag {
   readonly rows: ReadonlySet<Node>;
   readonly lists: ReadonlySet<Node>;
   /** The page does not have the order of the server in them now. */
   owe(): void;
+  /** The server sorts this list. True: the pointer is down on something in it, and a click needs it there at the release too. */
+  keepsOrder(list: Element): boolean;
 }
 
 export interface PatchHooks {
+  /** Undefined if each list has the order of the server. */
   readonly drag?: Drag;
+  /** Undefined if the pointer is not down. */
+  readonly held?: Drag;
   /** True: leave the element and all that is in it. It is not behind. */
   skip(live: Element): boolean;
   /**
