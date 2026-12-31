@@ -1,5 +1,6 @@
 import { isCancelled, listenLast } from "../dom/cancelled";
 import { attachEvents, type Act, type Events, type Page } from "../events/attach";
+import { submitButtons } from "../events/forms";
 import { FormLifecycleManager } from "../state/form-lifecycle-manager";
 import { choose, click, composing, fire, key, leave, press, type } from "./helpers/user";
 
@@ -567,6 +568,23 @@ describe("keys", () => {
     fire($("input"), new KeyboardEvent("keypress", { key: "Enter", bubbles: true }));
     fire($("button"), new MouseEvent("click", { bubbles: true, detail: 0 }));
     expect([actions(), rules]).toEqual([[], expect.arrayContaining(["e1"])]);
+  });
+
+  const picture = `<input type="image" alt="Save">`;
+  it.each([
+    ["a picture after Preview", `<form><input name="a"><button lvt-on:click="preview">x</button>${picture}</form>`, ["submit"]],
+    ["a picture outside", `<form id="f"><input name="a"><button lvt-on:click="preview">x</button></form><input type="image" form="f">`, ["submit"]],
+    ["a disabled picture", `<form><input name="a"><button lvt-on:click="preview">x</button><input type="image" disabled></form>`, ["preview"]],
+    ["the picture of a different form", `<form><input name="a"><button lvt-on:click="preview">x</button></form><form>${picture}</form>`, ["preview"]],
+  ])("Enter in a form without a name, with %s", (_name, html, want) => {
+    page(html);
+    press($("[name=a]"), "Enter");
+    expect(actions()).toEqual(want);
+  });
+
+  it("the submit buttons of a form have the sequence of the page, with its pictures", () => {
+    page(`<input type="image" id="1" form="f"><form id="f"><button id="2"></button><input name="querySelectorAll"><input type="image" id="3"><input type="submit" id="4"><button type="button"></button></form><button id="5" form="f"></button><form><input type="image"></form>`);
+    expect(submitButtons($("#f") as unknown as HTMLFormElement).map((el) => el.id)).toEqual(["1", "2", "3", "4", "5"]);
   });
 
   it("Enter clicks the first button of the form, also if it is outside", () => {
@@ -3063,6 +3081,26 @@ describe("habits of the client before events/", () => {
     page(`<form name="f"><input type="hidden" name="s" value=""><select name="s" multiple><option selected>1<option selected>2</select><button>x</button></form>`);
     click($("button"));
     expect(data()).toEqual([{ s: ["1", "2"] }]);
+  });
+
+  const select = (...chosen: string[]) => `<select name="s" multiple>${["1", "2", "3"].map((v) => `<option${chosen.includes(v) ? " selected" : ""}>${v}`).join("")}</select>`;
+  const hidden = (value: string) => `<input type="hidden" name="s" value="${value}">`;
+  it.each([
+    ["two choices, hidden after", select("1", "2") + hidden(""), ["1", "2"]],
+    ["two choices, hidden before and after", hidden("0") + select("1", "2") + hidden("0"), ["1", "2"]],
+    ["a choice with the value of the hidden field after it", select("1", "2") + hidden("1"), ["1", "2"]],
+    ["a choice with the value of the hidden field before it", hidden("2") + select("1", "2"), ["1", "2"]],
+    ["hidden between two selects", select("1") + hidden("0") + select("2", "3"), ["1", "2", "3"]],
+    ["a text beside it", select("1", "2") + `<input name="s" value="own">` + hidden("0"), ["1", "2", "own"]],
+    ["no choice, a default before", hidden("none") + select(), ["none"]],
+    ["no choice, a default after", select() + hidden("none"), ["none"]],
+    ["no choice, two defaults", hidden("a") + select() + hidden("b"), ["b"]],
+    ["no choice, an empty default before", hidden("") + select(), []],
+    ["no choice, an empty default after", select() + hidden(""), []],
+  ])("a select with multiple: %s", (_name, html, want) => {
+    page(`<form name="f">${html}<button>x</button></form>`);
+    click($("button"));
+    expect(data()).toEqual([{ s: want }]);
   });
 
   it("`send` gives the click of a submit button back: the submit goes", () => {

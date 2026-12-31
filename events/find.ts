@@ -1,8 +1,8 @@
 import { buttonAction } from "../dom/cancelled";
-import { formElements, matches, parentElementOf } from "../dom/form-methods";
+import { matches, parentElementOf } from "../dom/form-methods";
 import { contains as holds, elementsFrom, namesOf } from "../utils/read-node";
 import { actionNamesMatch } from "../utils/action-name";
-import { attr, isBox, isField, sentForm, submitName } from "./forms";
+import { attr, isBox, isField, sentForm, submitButtons, submitName } from "./forms";
 import { isClickOfEnter, type Gesture } from "./gesture";
 import { isCombo, keyFits } from "./keys";
 
@@ -72,9 +72,9 @@ function isOnlyAction(button: Element, form: HTMLFormElement, { key }: Gesture):
   return !!action && submitName(form, button) === null && !hasPlainSubmit(form) && !hasKeyup(key!.target, form, action);
 }
 
-/** Has the form a button that only submits it? It can be outside the form, with the attribute `form`. */
+/** Has the form a button that only submits it? */
 const hasPlainSubmit = (form: HTMLFormElement): boolean =>
-  Array.from(formElements(form)).some((el) => sentForm(el) === form && !matches(el, ":disabled") && !attr(el, "lvt-on:click"));
+  submitButtons(form).some((el) => !matches(el, ":disabled") && !attr(el, "lvt-on:click"));
 
 /** Can the browser make a nearer action from this click? `below` are the elements from the target up to this one. */
 function waitsForMore(element: Element, below: Element[]): "nearer" | "never" | undefined {
@@ -128,8 +128,7 @@ function canBeBeaten(e: KeyboardEvent, target: Element, { element, action }: Nam
   if (matches(target, `a[href], ${BUTTONS}`)) return element !== target;
   const form = target instanceof HTMLInputElement && target.form;
   if (!form) return false;
-  const button = Array.from(formElements(form)).find((el) => sentForm(el) === form) ?? null;
-  return (element !== form && holds(element, form)) || actionNamesMatch(action, submitAction(form, button));
+  return (element !== form && holds(element, form)) || actionNamesMatch(action, submitAction(form, submitButtons(form)[0] ?? null));
 }
 
 /** Does an element from the field up to its form name Enter in `lvt-key` for keyup? Its action comes after the submit of the Enter. */
