@@ -544,6 +544,56 @@ describe("rows that a script moved go back if the server refuses the action", ()
       expect(both()).toBe("1,2,3|");
     });
 
+    // Core sends the full page if it does not know what the browser shows. The page must then look
+    // as after an answer that has only the changes.
+    describe.each([
+      ["with the changes", (error: string) => (error ? { 2: error } : {})],
+      ["with the full page", (error: string) => page(["1", "2", "3"], [], error)],
+    ])("after an answer %s", (_, tree) => {
+      it.each([
+        ["no", ok, "", "1,3|2"],
+        ["no", refused("move"), "", "1,2,3|"],
+        ["a", refused("move"), "not allowed", "1,2,3|"],
+      ])("that brings %s new text, a dragged row is where the answer says", async (_, meta, error, want) => {
+        reply(200, { tree: tree(error), meta: { action: "move", ...meta } });
+        await drag("2", "b");
+        move();
+        await tick();
+        expect(both()).toBe(want);
+        expect(wrapper.querySelector("p")!.textContent).toBe(error);
+      });
+
+      it.each([["accepted", ok], ["refused", refused("save")]])("what scripts changed stays if an action without a change is %s", async (_, meta) => {
+        reply(200, { tree: tree(""), meta: { action: "save", ...meta } });
+        list("a").append(row("2"), row("1"));
+        const button = wrapper.querySelector("button")!;
+        button.className = "busy";
+        await tick();
+        press(button);
+        move("save");
+        await tick();
+        expect(keys("a")).toBe("3,2,1");
+        expect(button.className).toBe("busy");
+      });
+
+      it("a form waits no longer", async () => {
+        reply(200, { tree: tree(""), meta: { action: "save", ...ok } });
+        const form = wrapper.querySelector("form")!;
+        const ended = jest.fn();
+        form.addEventListener("lvt:done", ended);
+        form.requestSubmit(form.querySelector("button")!);
+        await tick();
+        expect(ended).toHaveBeenCalledTimes(1);
+        expect(form.hasAttribute("aria-busy")).toBe(false);
+      });
+    });
+
+    it("goes back if the full page comes without an action", async () => {
+      await drag("2", "b");
+      receive({ tree: page(["1", "2", "3"], []) });
+      expect(both()).toBe("1,2,3|");
+    });
+
     it("stays after a server error, because nobody knows what it did", async () => {
       reply(500, {});
       await drag("2", "b");

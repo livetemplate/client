@@ -2821,7 +2821,7 @@ export class LiveTemplateClient {
     this.user.start(element, cause);
     let changed: boolean;
     try {
-      changed = this.turns.change(() => this.changePage(element, update, rules));
+      changed = this.turns.change(() => this.changePage(element, update, rules, typeof cause.from === "object"));
     } catch (error) {
       this.logger.error(`An update of the page failed in ${this.stage}:`, error);
       rules.ok = false;
@@ -2852,7 +2852,7 @@ export class LiveTemplateClient {
   }
 
   /** Merge, Render and Patch. Returns false when the page stays as it is. */
-  private changePage(element: Element, update: TreeNode, rules: UpdateRules): boolean {
+  private changePage(element: Element, update: TreeNode, rules: UpdateRules, isAnswer: boolean): boolean {
     this.stage = "merge";
     if (this.changes?.element !== element) this.forgetChanges();
     const { record, domBehindState } = this;
@@ -2867,9 +2867,11 @@ export class LiveTemplateClient {
     // The action still completed, so updateDOM uses its reply. Without it, an action
     // that changes nothing leaves its form locked. A page that waits for an earlier
     // update, or that has an element that did not take it, is compared in any case.
+    // Without a WebSocket, core can answer an action with the full page. If it is the page
+    // that the client has, the action changed nothing, and what a script moved stays.
     const watch = this.changes ?? new Changes(element, this.edited, this.scriptMoves);
     const hooks = new PageHooks(this.user, this.changes, watch, this.scriptMoves.held());
-    if (!merged.changed && !hasStatics(update) && !domBehindState && !hooks.isBehind(this.memory)) {
+    if (!merged.changed && (isAnswer || !hasStatics(update)) && !domBehindState && !hooks.isBehind(this.memory)) {
       decide(rules, "z1");
       return false;
     }
