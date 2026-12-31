@@ -72,6 +72,19 @@ describe("the rule", () => {
     expect(rules()).toHaveLength(0);
   });
 
+  it("comes at once, and after an old rule only when a frame passed", () => {
+    const start = () => early.start(`[data-lvt-id="x"]`);
+    (EarlyLinks as any).hadRule = false;
+    start();
+    expect(rules()).toHaveLength(1);
+    early.stop();
+    early = new EarlyLinks(() => newest); // of a second client in the same page
+    start();
+    expect(rules()).toHaveLength(0);
+    frame();
+    expect(rules()).toHaveLength(1);
+  });
+
   it("does not come back after stop, and comes again with a new start", () => {
     start();
     early.stop();

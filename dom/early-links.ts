@@ -44,6 +44,7 @@ const pageOf = (address: string): string => address.split("#")[0];
  * frame. In the same task as the end of the old rule, the browser would keep the pages.
  */
 export class EarlyLinks {
+  private static hadRule = false; // in this document, also from a client that ended
   private rule: HTMLScriptElement | null = null;
   private listener: AbortController | null = null;
   private press: Press | null = null;
@@ -76,7 +77,8 @@ export class EarlyLinks {
     for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => this.released(), options);
     navigation.addEventListener("navigate", (e) => this.leaves(e as NavigateEvent), options);
     window.addEventListener("pagehide", () => this.end(), options); // the browser can keep this page for Back
-    this.addLater();
+    if (EarlyLinks.hadRule) this.addLater();
+    else this.add();
   }
 
   stop(): void {
@@ -101,22 +103,25 @@ export class EarlyLinks {
   }
 
   private addLater(): void {
-    requestAnimationFrame(() => setTimeout(() => {
-      if (!this.listener || this.rule || this.isRefused) return;
-      const rule = document.createElement("script");
-      rule.type = "speculationrules";
-      rule.nonce = document.querySelector<HTMLScriptElement>("script[nonce]")?.nonce;
-      // Each rule that a policy refuses is one more report, so no other rule comes.
-      rule.addEventListener("securitypolicyviolation", () => (this.isRefused = true));
-      try {
-        rule.textContent = this.text;
-      } catch { // of require-trusted-types-for: the browser loads each page at the click
-        this.isRefused = true;
-        return;
-      }
-      insertBefore(document.head, rule, null);
-      this.rule = rule;
-    }));
+    requestAnimationFrame(() => setTimeout(() => this.add()));
+  }
+
+  private add(): void {
+    if (!this.listener || this.rule || this.isRefused) return;
+    const rule = document.createElement("script");
+    rule.type = "speculationrules";
+    rule.nonce = document.querySelector<HTMLScriptElement>("script[nonce]")?.nonce;
+    // Each rule that a policy refuses is one more report, so no other rule comes.
+    rule.addEventListener("securitypolicyviolation", () => (this.isRefused = true));
+    try {
+      rule.textContent = this.text;
+    } catch { // of require-trusted-types-for: the browser loads each page at the click
+      this.isRefused = true;
+      return;
+    }
+    insertBefore(document.head, rule, null);
+    this.rule = rule;
+    EarlyLinks.hadRule = true;
   }
 
   private pressed(e: Event): void {
