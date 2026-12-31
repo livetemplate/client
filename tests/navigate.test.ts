@@ -128,10 +128,34 @@ describe("Back and Forward", () => {
 
   it("load the page after a redirect changed the address", async () => {
     history.pushState(null, "", "/claude?s=saved");
-    interceptor.shows(location.href);
+    interceptor.addressChanged();
     back(HERE);
     await frame();
     expect(calls).toEqual([`reload ${HERE}`]);
+  });
+
+  it("keep the page after a link to ?, which adds nothing to the address", async () => {
+    back("/claude");
+    interceptor.setup(wrapper);
+    expect(click(link("?"))).toBe("client");
+    back("/claude#part");
+    await frame();
+    expect(calls).toEqual(["navigate /claude?"]);
+  });
+
+  it("load the page that the browser kept only if a link stopped the load", async () => {
+    history.pushState(null, "", "/claude?box=1"); // of a script
+    expect(interceptor.cameBack()).toBe(false);
+    back(HERE);
+    expect(interceptor.cameBack()).toBe(false);
+    click(link("/claude?s=2"));
+    back(HERE);
+    click(link("/other"));
+    await frame();
+    expect(calls).toEqual(["navigate /claude?s=2"]);
+    expect(interceptor.cameBack()).toBe(true);
+    await frame();
+    expect(calls).toEqual(["navigate /claude?s=2", `reload ${HERE}`]);
   });
 
   it("load the page again for each step during the load", async () => {
@@ -142,6 +166,19 @@ describe("Back and Forward", () => {
     }
     expect(calls.slice(1)).toEqual([`reload ${HERE}#part`, `reload ${HERE}`, "reload /claude?s=2"]);
   });
+});
+
+it.each([true, false])("the entry of the page keeps its address and state, and no script sees the change (own page: %s)", (own) => {
+  interceptor.teardown("links");
+  history.replaceState({ n: 1 }, "", `${HERE}#part`);
+  const [real, script] = [jest.spyOn(History.prototype, "replaceState"), jest.fn()];
+  history.replaceState = script;
+  ownsPage = own;
+  interceptor.setup(wrapper);
+  const { length } = real.mock.calls;
+  delete (history as Partial<History>).replaceState;
+  real.mockRestore();
+  expect([length, script.mock.calls, at(), history.state]).toEqual([own ? 1 : 0, [], `${HERE}#part`, { n: 1 }]);
 });
 
 describe("while a save waits for its answer", () => {

@@ -16,6 +16,9 @@ export interface LinkInterceptorContext {
   reload(): void;
 }
 
+/** Without the hash. "/a" and "/a?" are the same address here. */
+const addressOf = ({ pathname, search }: Location | HTMLAnchorElement): string => pathname + search;
+
 /**
  * Follows the links in the wrapper that change only the query: Mount runs again over the open
  * WebSocket, and the page stays. A link to the address of the page also runs Mount, as a new load
@@ -26,7 +29,9 @@ export class LinkInterceptor {
   private popstateListener: (() => void) | null = null;
   private abortController: AbortController | null = null;
   /** The address of the state that the page shows. "" while the page loads again. */
-  private currentHref: string = window.location.href;
+  private shown = addressOf(window.location);
+  /** Back changed the address, and the page of this address did not come yet. */
+  private isBehind = false;
 
   constructor(
     private readonly context: LinkInterceptorContext
@@ -49,13 +54,18 @@ export class LinkInterceptor {
     this.popstateListener = null;
   }
 
-  /** The page now has this address without a link. */
-  shows(href: string): void {
-    this.currentHref = href;
+  /** The page now has the address of the browser, without a link. */
+  addressChanged(): void {
+    this.shown = addressOf(window.location);
+  }
+
+  /** The browser shows the page that it kept. Loads it if a link stopped the load of Back. */
+  cameBack(): boolean {
+    return this.isBehind && this.wentBack();
   }
 
   setup(wrapper: Element): void {
-    this.currentHref = window.location.href;
+    this.addressChanged();
 
     const wrapperId = getAttribute(wrapper, "data-lvt-id");
     const listenerKey = `__lvt_link_intercept_${wrapperId}`;
@@ -84,7 +94,7 @@ export class LinkInterceptor {
       if (target.hasAttribute("lvt-nav:no-intercept")) return isHere ? undefined : this.leave(e, target.href);
 
       if (!this.ownsPage) {
-        if (isOwnPath && target.search !== new URL(this.currentHref).search && this.changeQuery(target.href)) e.preventDefault();
+        if (isOwnPath && addressOf(target) !== this.shown && this.changeQuery(target)) e.preventDefault();
         else if (!isHere) this.leave(e, target.href);
         return;
       }
@@ -103,7 +113,7 @@ export class LinkInterceptor {
         return;
       }
 
-      if (isOwnPath && this.changeQuery(target.href)) {
+      if (isOwnPath && this.changeQuery(target)) {
         e.preventDefault();
         if (!isHere) window.history.pushState(null, "", target.href);
       } else this.leave(e, target.href);
@@ -114,27 +124,31 @@ export class LinkInterceptor {
     if (!this.popstateListener && this.ownsPage) {
       this.popstateListener = () => this.wentBack();
       window.addEventListener("popstate", this.popstateListener);
+      // If the page is the answer to a form, Back to it must not send the form again. This makes its
+      // entry one of a GET. A script that replaced the method, to count pages, does not see the call.
+      History.prototype.replaceState.call(window.history, window.history.state, "");
     }
   }
 
   /** Back or Forward, between two addresses of this document. A new hash alone loads nothing. */
-  private wentBack(): void {
+  private wentBack(): boolean {
     const signal = this.start();
-    const [address] = window.location.href.split("#");
-    if (address === this.currentHref.split("#")[0]) return;
+    this.isBehind = addressOf(window.location) !== this.shown;
+    if (!this.isBehind) return false;
     const saved = this.context.leaving?.() ?? Promise.resolve();
     // The browser scrolls to the old place in the next frame, and a reload after it keeps this place.
     void saved.then(() => requestAnimationFrame(() => setTimeout(() => {
       if (signal.aborted) return;
-      this.currentHref = ""; // one more step back during the load must load again
+      this.shown = ""; // one more step back during the load must load again
       this.context.reload();
     })));
+    return true;
   }
 
-  private changeQuery(href: string): boolean {
-    if (!this.context.sendNavigate(href)) return false;
+  private changeQuery(link: HTMLAnchorElement): boolean {
+    if (!this.context.sendNavigate(link.href)) return false;
     this.start();
-    this.currentHref = href;
+    this.shown = addressOf(link);
     return true;
   }
 

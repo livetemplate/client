@@ -184,6 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Without a WebSocket, a link that changes only the query also loads the page.**
   - A link that changes only the query still updates the page over an open WebSocket.
   - Back and Forward to a different query load the page again, with its scroll position. If the address has a part after `#`, the page shows this part. So a filter that the address does not have is gone, as before. The part after `#` stays in the address, also after the connection was lost.
+  - The reload button on a page that is the answer to a form loads this page with GET, and does not send the form again.
   - A click on a link to a different path is a click of plain HTML now. A label or a submit button inside a link does its own work and does not open the link. `<base target>` applies, and a question of `beforeunload` shows.
 - **A click on a link to the address of the page runs `Mount` again.** Before, nothing happened. So "Try again" needs no extra parameter in its address. A link with `lvt-on:click` runs only its action there, and a link to `#` still does nothing.
   - **Without a WebSocket, this click loads the page again.** Text that the user typed there and did not send goes away.

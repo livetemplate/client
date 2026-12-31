@@ -1476,7 +1476,7 @@ export class LiveTemplateClient {
     // at once, also over HTTP: the user can have signed out since then, and only
     // the server knows. visibilitychange handles ordinary tab-switch cases.
     this.pageshowHandler = (event: PageTransitionEvent) => {
-      if (event.persisted) {
+      if (event.persisted && !this.linkInterceptor.cameBack()) {
         this.leftAt = -Infinity;
         this.scheduleVisibilityReconnect(true);
       }
@@ -1843,7 +1843,7 @@ export class LiveTemplateClient {
     if (hasFlashParams) {
       this.logger.debug("Clearing flash query params from URL");
       window.history.replaceState(null, "", url.toString());
-      this.linkInterceptor.shows(url.href);
+      this.linkInterceptor.addressChanged();
     }
   }
 
@@ -2245,7 +2245,7 @@ export class LiveTemplateClient {
     // A client in a page of a different address does not change this address.
     if (this.ownsPage && this.isHere(location.href) && to.href !== location.href) {
       history.pushState(null, "", to);
-      this.linkInterceptor.shows(to.href);
+      this.linkInterceptor.addressChanged();
     }
     this.liveUrlOverride = live;
     this.webSocketManager.setLiveUrl(live);
