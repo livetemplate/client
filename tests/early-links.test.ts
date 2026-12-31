@@ -28,7 +28,8 @@ it("puts one rule into the page, with the nonce of its scripts", () => {
   early.start(`[data-lvt-id="x"]`);
   expect(rules()).toHaveLength(1);
   expect(rules()[0].nonce).toBe("n1");
-  const [{ where, eagerness }] = JSON.parse(rules()[0].textContent!).prefetch;
+  const { tag, prefetch: [{ where, eagerness }] } = JSON.parse(rules()[0].textContent!);
+  expect(tag).toBe("lvt");
   expect(eagerness).toBe("conservative");
   expect(JSON.stringify(where)).toContain(JSON.stringify(`${location.origin}/a\\(1\\)\\?*`));
 });

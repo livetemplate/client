@@ -43,10 +43,11 @@ export class EarlyLinks {
         ...[isHere, isHereAlone, { selector_matches: NOT_EARLY }].map((not) => ({ not })),
       ],
     };
+    // With the tag, a server knows this fetch from others: nothing more comes at the click.
     this.rule = document.createElement("script");
     this.rule.type = "speculationrules";
     this.rule.nonce = document.querySelector<HTMLScriptElement>("script[nonce]")?.nonce;
-    this.rule.textContent = JSON.stringify({ prefetch: [{ where, eagerness: "conservative" }] });
+    this.rule.textContent = JSON.stringify({ tag: "lvt", prefetch: [{ where, eagerness: "conservative" }] });
     insertBefore(document.head, this.rule, null);
     window.addEventListener("pointerdown", (e) => {
       const link = elementPath(e).find((el) => matches(el, "a[href]")) as HTMLAnchorElement | undefined;
