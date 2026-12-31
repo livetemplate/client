@@ -9,16 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A link shows its page sooner.** Chrome and Edge now fetch the page when the mouse button goes down, about 0.1 seconds before the click. A link to a slow page shows "Loading" at once, if its `Mount` calls `Async`.
-  - `Mount` can now run for a page that nobody opens, for example after a scroll on a phone that starts on a link. A link must not change data. Use a form with `method="post"`.
-  - The browser does not fetch a link with `rel="nofollow"`, `download`, `target`, `data-confirm`, `onclick` or `lvt-nav:no-intercept`. It also leaves out an address with `logout`, `signout`, `log-out` or `sign-out`. **If your app signs out with a different link, such as `/bye`, add `rel="nofollow"` to it.**
-  - A fetched page is only for the click that ends the press. After each other end, for example a scroll, Ctrl and a click, or Back, the browser forgets it. After an action of the page, the client also opens a new page.
-  - If your own handler signs a user in or out, send the header `Clear-Site-Data: "prefetchCache"`. The browser then forgets such pages in all tabs. `ctx.EndSession()` over HTTP and `CookieAuthenticator` send it.
-  - Core refuses the fetch for a page with stored fields (`lvt:"persist"`) or a flash, and for a page that sets a cookie. The browser loads such a page at the click.
-  - If the fetched page is good, the server gets no request at the click. Code that counts page views and leaves out `Sec-Purpose: prefetch` then misses these clicks. The fetch has the header `Sec-Speculation-Tags: "lvt"`, so count it with this header. Chrome and Edge send the header from version 136 on.
-  - The client adds a `<script type="speculationrules">` to the head. In chromedp, `WaitVisible("ul")` without `ByQuery` also searches text, finds this script and waits until its limit. Write `WaitVisible("ul", chromedp.ByQuery)`.
-  - A Content Security Policy without a nonce stops this, and the browser writes one error to its console for each page. The links work as before. To permit it, add `'inline-speculation-rules'` to `script-src`.
-  - A click on a link to a different path is a click of plain HTML now. A label or a submit button inside a link does its own work and does not open the link. `<base target>` applies, and a question of `beforeunload` or `data-confirm` shows.
+- **A link to a slow page shows "Loading" at once.** This is for a page whose `Mount` calls `Async`, in a core that supports it.
 - **A click right after a phone or a laptop wakes up is not lost.** It waits until the client has a new transport, and then it goes over HTTP, while the WebSocket opens. Before, a click in the first moment got an error.
 - **If the first request without a WebSocket fails, a page with "Loading" does not stay.** The client asks again after 1, 2 and 4 seconds, and then with longer pauses of at most 30 seconds. The page and the typed text stay until a good answer. The browser loads the page again for an error that stays: a 4xx at once, and a 500 after the third try. A 502, 503 or 504 gets five tries, which is about half a minute. This is only for a page whose `Mount` calls `Async`, in a core that supports it.
 - **After a sign-out in one tab, the other tabs load again.** Core closes them with the code 4001 if an action calls `ctx.EndSession()`. The client waits one second, because the browser must first get the answer of the sign-out. Then it loads the address of the page again with GET. So the page shows no data of the user who signed out, also not in a field with the cursor. Text that the user typed there, but did not send, is gone.
@@ -39,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Back from memory shows nothing of a user who signed out.** Without a WebSocket, the page that the browser kept stayed as it was. The client now asks the server at once, also with a WebSocket, and the page loads again.
+- **An embedded app keeps its own address after a link that changes the query.** Without a connection, it sent its next actions to the address of the page around it. This is for a client with `embedded: true`.
+- **After Back, a page that the browser kept is new again at once.** The client asks the server as soon as the page shows, also without a WebSocket. If the user signed out since then, the page loads again.
 - **A Direct upload arrives also if the connection breaks during it.** The storage had the file, but the server did not hear about it if the WebSocket closed and opened again. Now the client ends such an upload over HTTP. It needs a core of the same release.
   - The client sends back an encrypted text that core gave it at the start, in place of the address, the type and the size. So with a new core and an older client, a Direct upload without a WebSocket gives "upload the file again".
 - **A button with `lvt-form:disable-with` keeps the text that the server wrote while it waited.** After the answer, the client put the old text back. So a button "Pay (2)" showed "Pay (1)". It keeps this text also if it is the same as the one of `lvt-form:disable-with`.
@@ -191,6 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `window`, timers and players of the old page end with it, as on each other website. To keep them, use a link that changes only the query.
   - **Without a WebSocket, a link that changes only the query also loads the page.**
   - A link that changes only the query still updates the page over an open WebSocket. So do Back and Forward.
+  - A click on a link to a different path is a click of plain HTML now. A label or a submit button inside a link does its own work and does not open the link. `<base target>` applies, and a question of `beforeunload` shows.
 - **A click on a link to the address of the page runs `Mount` again.** Before, nothing happened. So "Try again" needs no extra parameter in its address. A link with `lvt-on:click` runs only its action there, and a link to `#` still does nothing.
 - **An action over HTTP goes on if the user opens a link.** The browser stopped its request with the page. This applies to a request with less than 5,000 characters. For a longer one, the link waits for the answer for at most one second.
 - **One act of the user sends one action.** The element nearest to the click or the key wins. Before, a click could send two actions. **If your page needs both, do the work of both in one method.** Examples:

@@ -13,7 +13,6 @@ import { decode, IS_PAGE, type ErrorMessage, type Message, type PageMessage, typ
 import { WIRE } from "./state/wire";
 import { setupToastClickOutside } from "./dom/directives";
 import { EventDelegator } from "./dom/event-delegation";
-import { EarlyLinks } from "./dom/early-links";
 import { LinkInterceptor } from "./dom/link-interceptor";
 import { PageTags } from "./dom/page-tags";
 import { ObserverManager } from "./dom/observer-manager";
@@ -327,7 +326,6 @@ export class LiveTemplateClient {
 
   private eventDelegator: EventDelegator;
   private linkInterceptor: LinkInterceptor;
-  private readonly earlyLinks = new EarlyLinks(() => (this.actions.isIdle ? this.actions.newest : NaN));
   private observerManager: ObserverManager;
   private formLifecycleManager: FormLifecycleManager;
   private loadingIndicator: LoadingIndicator;
@@ -1219,14 +1217,14 @@ export class LiveTemplateClient {
 
   /**
    * Connect to WebSocket and start receiving updates
-   * @param selector - CSS selector for the LiveTemplate wrapper (defaults to '[data-lvt-id]')
+   * @param wrapperSelector - CSS selector for the LiveTemplate wrapper (defaults to '[data-lvt-id]')
    */
-  async connect(selector: string = "[data-lvt-id]"): Promise<void> {
+  async connect(wrapperSelector: string = "[data-lvt-id]"): Promise<void> {
     // Find the wrapper element
-    this.wrapperElement = document.querySelector(selector);
+    this.wrapperElement = document.querySelector(wrapperSelector);
     if (!this.wrapperElement) {
       throw new Error(
-        `LiveTemplate wrapper not found with selector: ${selector}`
+        `LiveTemplate wrapper not found with selector: ${wrapperSelector}`
       );
     }
 
@@ -1318,7 +1316,6 @@ export class LiveTemplateClient {
       this.setupInfiniteScroll();
 
       this.setupVisibilityReconnect();
-      if (this.ownsPage) this.earlyLinks.start(wrapperSelector(this.wrapperElement));
     } finally {
       // Last, so any response to a queued action meets a fully set-up client.
       // In finally, so a setup step that throws cannot leave the queue open,
@@ -1372,7 +1369,6 @@ export class LiveTemplateClient {
     this.teardownVisibilityReconnect();
     this.uploadHandler.revokePreviews();
     this.eventDelegator.teardownDOMEventTriggerDelegation();
-    this.earlyLinks.stop();
     this.linkInterceptor.teardown((this.wrapperElement && getAttribute(this.wrapperElement, "data-lvt-id")) ?? null);
     if (this.ownsPage) teardownHashLink();
     this.loadingIndicator.disablePerActionIndicator();
@@ -1559,7 +1555,6 @@ export class LiveTemplateClient {
     this.events?.forgetAll();
     this.uploadHandler.forgetAll();
     forgetRedacted();
-    this.earlyLinks.end();
     if (this.wrapperElement) findAll(this.wrapperElement, "input, select, textarea").forEach((el) => this.user.reset(el));
   }
 
@@ -2122,7 +2117,8 @@ export class LiveTemplateClient {
       data[k] = v;
     });
 
-    const newLiveUrl = url.pathname + url.search;
+    // An app inside a page that is not its own keeps its path. The link has the one of this page.
+    const newLiveUrl = (this.ownsPage ? url.pathname : this.getLiveUrl().split(/[?#]/)[0]) + url.search;
 
     this.liveUrlOverride = newLiveUrl;
     this.webSocketManager.setLiveUrl(newLiveUrl);
@@ -2451,7 +2447,7 @@ export class LiveTemplateClient {
 
   /** The client opens a page only here. */
   private loadPage(address: string, how: "assign" | "replace" = "assign"): void {
-    this.earlyLinks.open(address, how);
+    window.location[how](address);
   }
 
   /** The wrapper now has a different page. An older core gives it no name. */

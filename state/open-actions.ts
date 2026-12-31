@@ -93,10 +93,6 @@ export class OpenActions {
     this.open.set(action.n, { action, answered: false, overtakenBy: 0, late: false });
   }
 
-  get isIdle(): boolean {
-    return this.open.size === 0;
-  }
-
   get(n: number): OpenAction | undefined {
     return this.open.get(n)?.action;
   }

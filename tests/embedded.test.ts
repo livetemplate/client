@@ -81,6 +81,16 @@ describe.each([
   });
 });
 
+it("after a link with a new query, an embedded app without a connection sends its actions to its own address", async () => {
+  document.body.innerHTML = `<div data-lvt-id="app">${APP}</div>`;
+  await open("app", { liveUrl: "/app?page=1", embedded: true });
+  expect(follows("#to")).toBe(false);
+  mockSockets[mockSockets.length - 1].readyState = 3; // closed
+  at("[name=go]").click();
+  const [url, request] = (globalThis.fetch as unknown as jest.Mock).mock.calls.pop();
+  expect([url, request.method]).toEqual(["/app?page=2", "POST"]);
+});
+
 it("Back and # do nothing in an embedded app", async () => {
   document.body.innerHTML = `<div data-lvt-id="app">${APP}</div>`;
   history.replaceState(null, "", "/host?error=no#box");
