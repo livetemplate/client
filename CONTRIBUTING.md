@@ -6,7 +6,7 @@ Thank you for your interest in contributing to the LiveTemplate client library!
 
 ### Prerequisites
 
-- Node.js 18.x or higher
+- Node.js 20.19+, 22.13+, or 23.5+
 - npm 9.x or higher
 - Git
 

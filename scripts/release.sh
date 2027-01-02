@@ -359,6 +359,8 @@ verify_build() {
         "dist/compiler/cli.js"
         "dist/compiler/compile-attributes.js"
         "dist/compiler/compile-attributes.d.ts"
+        "dist/compiler/parse5-cjs.js"
+        "dist/compiler/parse5-cjs.d.ts"
         "dist/compiler/types.d.ts"
     )
     for f in "${required_files[@]}"; do
@@ -378,11 +380,8 @@ verify_build() {
     }
     log_info "Smoke test passed"
 
-    node -e "
-        const c = require('./dist/compiler/compile-attributes.js');
-        if (typeof c.compileAttributes !== 'function') process.exit(1);
-    " || {
-        log_error "Compiler smoke test failed: module doesn't export compileAttributes"
+    node scripts/smoke-compiler.cjs || {
+        log_error "Compiler smoke test failed"
         exit 1
     }
     node dist/compiler/cli.js --help > /dev/null || {
@@ -420,9 +419,12 @@ verify_package_contents() {
         "dist/compiler/cli.js"
         "dist/compiler/compile-attributes.js"
         "dist/compiler/compile-attributes.d.ts"
+        "dist/compiler/parse5-cjs.js"
+        "dist/compiler/parse5-cjs.d.ts"
         "dist/compiler/types.d.ts"
         "compiler/cli.ts"
         "compiler/compile-attributes.ts"
+        "compiler/parse5-cjs.ts"
         "compiler/types.ts"
         "compiler/handler-types.ts"
     )

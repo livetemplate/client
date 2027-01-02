@@ -24,6 +24,8 @@ The server sends tree-based HTML updates; this client applies them to the DOM. I
 
 ### npm
 
+Node.js 20.19+, 22.13+, or 23.5+ is required.
+
 ```bash
 npm install @livetemplate/client
 ```
@@ -232,6 +234,8 @@ export default {
 ```
 
 Use compile-time client-only attributes when a static page needs behavior without loading the LiveTemplate browser client. The compiler bundles the used handlers into a plain JavaScript IIFE. It adds no attribute registry, browser client, WebSocket, fetch, or server channel.
+
+The compiler requires Node.js 20.19+, 22.13+, or 23.5+. The browser client and CDN bundle do not have this Node requirement.
 
 Load the generated file with `defer` or at the end of `<body>`. It initializes when evaluated; it does not wait for `DOMContentLoaded`.
 
