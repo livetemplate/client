@@ -212,6 +212,137 @@ is public API under semver:
 - **Deprecation:** a member being removed logs a deprecation warning for at least
   one minor release first.
 
+### Compile attributes for static pages
+
+```html
+<button lvt-x:copy="/docs/getting-started">Copy link</button>
+<script defer src="/assets/app.js"></script>
+```
+
+```js
+// client/attributes/copy.js
+export default {
+  attribute: "lvt-x:copy",
+  onElementAdded(element, ctx) {
+    element.addEventListener("click", () => {
+      void navigator.clipboard.writeText(ctx.value);
+    }, { signal: ctx.signal });
+  },
+};
+```
+
+Use compile-time client-only attributes when a static page needs behavior without loading the LiveTemplate browser client. The compiler bundles the used handlers into a plain JavaScript IIFE. It adds no attribute registry, browser client, WebSocket, fetch, or server channel.
+
+Load the generated file with `defer` or at the end of `<body>`. It initializes when evaluated; it does not wait for `DOMContentLoaded`.
+
+The scanner reads actual HTML attributes in full documents and fragment partials. It ignores prose, attribute values, comments, script and style contents, entity-escaped examples, and inert `<template>` contents. Go actions between tags and in quoted values are supported, including comment trim markers. Ordinary expressions in raw text are ignored when they cannot complete a closing-tag fragment. Actions in tag or attribute names, unquoted values, conditional quoted values, HTML comments, and ambiguous positions between attributes are rejected instead of being guessed. Only literal markers are compiled; markup emitted by Go actions is outside this scanner's contract. Conditional branches are scanned as a union, so every possible marker needs a manifest entry; the rendered snapshot decides which handlers initialize. Attribute names follow HTML case folding: `LVT-X:COPY` and `lvt-x:Copy` both address the manifest name `lvt-x:copy`.
+
+```json
+{
+  "template": "templates/index.tmpl",
+  "output": "static/app.js",
+  "attributes": [
+    {
+      "name": "lvt-x:copy",
+      "module": "./attributes/copy.js",
+      "kind": "element"
+    }
+  ]
+}
+```
+
+Install the package and esbuild, then compile the bundle:
+
+```bash
+npm install --save-dev @livetemplate/client esbuild
+npx lvt-compile-attributes --root .
+```
+
+The default manifest path is `client/attributes.json`. Module paths resolve relative to that manifest. Template and output paths resolve relative to `--root`. Handler dependency graphs must produce only the configured JavaScript file; CSS or other additional esbuild outputs are rejected rather than discarded.
+
+`ctx.value` reads the element's current attribute value. `ctx.signal` covers the static page lifetime, including back/forward-cache restores. Static handlers arm by attribute presence in the rendered document when the bundle evaluates, including an empty value. Page handlers also run only when their marker is present. The bundle snapshots every marker's elements before directly requiring handler modules. Empty snapshots skip that handler's require and initialization, and later handlers use the same snapshot, so one handler cannot arm another. Shared imports should be side-effect-free because an active handler can initialize them. Static handlers do not receive server renders, dynamic disarming, later DOM insertions, or `ctx.send`; use the runtime handlers above when those are needed. Runtime handlers instead require a non-empty value.
+
+A page can use runtime and compile-time handlers for different names. List runtime-owned names in `exclude` so the static compiler leaves them alone:
+
+```json
+{
+  "exclude": ["lvt-x:runtime-copy"],
+  "attributes": [
+    {
+      "name": "lvt-x:static-copy",
+      "module": "./attributes/static-copy.js",
+      "kind": "element"
+    }
+  ]
+}
+```
+
+Do not register the same name in both systems. The runtime attribute census only sees runtime registrations, so it can report a static-only name as unclaimed when both clients are loaded.
+
+Page handlers run once when their marker is present and can coordinate several elements. Use `after` when one handler must initialize before another. Independent attributes keep their manifest order, and dependency cycles are rejected.
+
+```json
+{
+  "attributes": [
+    {
+      "name": "lvt-x:counter",
+      "module": "./attributes/counter.js",
+      "kind": "page"
+    },
+    {
+      "name": "lvt-x:copy",
+      "module": "./attributes/copy.js",
+      "kind": "element",
+      "after": ["lvt-x:counter"]
+    }
+  ]
+}
+```
+
+```js
+// client/attributes/counter.js
+export default {
+  attribute: "lvt-x:counter",
+  setup({ root, signal }) {
+    root.addEventListener("click", (event) => {
+      // Handle clicks for the whole static page.
+    }, { signal });
+  },
+};
+```
+
+The compiler rejects unknown or malformed attributes and missing dependencies. An optional `notice` sets the comments above the generated file. It must contain only JavaScript comments, such as `/* Generated by my build. */` or `// Generated by my build`; executable text is rejected before anything is written. A strict-mode directive is always included. The CLI also accepts `--notice`.
+
+A template with no compile-time markers fails by default instead of replacing an existing bundle. Set `allowEmpty: true` in the manifest or pass `allowEmpty: true` to the Node API when an empty IIFE is intentional.
+
+Check that the checked-in bundle matches a fresh compilation in CI. The check compares bytes and accepts LF/CRLF differences, but rejects every other change. Use the same locked esbuild version for generation and checking because its emission can change between releases:
+
+```bash
+npx lvt-compile-attributes --root . --check
+```
+
+The Node API provides the same operation:
+
+```ts
+import { compileAttributes } from "@livetemplate/client/dist/compiler/compile-attributes.js";
+
+export async function build(): Promise<void> {
+  await compileAttributes({
+    rootDir: ".",
+    manifestPath: "client/attributes.json",
+    check: true,
+  });
+}
+```
+
+DOM-enabled handler modules can import their contracts separately:
+
+```ts
+import type { ClientOnlyElementHandler } from "@livetemplate/client/dist/compiler/handler-types.js";
+```
+
+The Node API entry does not require DOM type libraries.
+
 ### Drag-and-drop notes
 
 The client supports six native HTML5 drag events as `lvt-on:*` bindings: `dragstart`, `dragover`, `drop`, `dragend`, `dragenter`, `dragleave`. On `drop`, the action message includes `dragSourceKey` (the dragged item's `data-key`) and `dragTargetKey` (the drop target's `data-key`).
@@ -254,7 +385,8 @@ npm run build
 
 ```
 client/
-├── livetemplate-client.ts       # Main client
+├── livetemplate-client.ts       # Main browser client
+├── compiler/                    # Node-only attribute compiler and CLI
 ├── dom/                         # DOM utilities
 │   ├── directives.ts
 │   ├── event-delegation.ts

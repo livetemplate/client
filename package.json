@@ -5,6 +5,9 @@
   "main": "dist/livetemplate-client.js",
   "browser": "dist/livetemplate-client.browser.js",
   "types": "dist/livetemplate-client.d.ts",
+  "bin": {
+    "lvt-compile-attributes": "dist/compiler/cli.js"
+  },
   "scripts": {
     "build": "tsc && npm run build:browser",
     "build:browser": "esbuild livetemplate-client.ts --bundle --format=iife --global-name=LiveTemplateClient --outfile=dist/livetemplate-client.browser.js --sourcemap --minify --target=es2018 --legal-comments=none",
@@ -38,21 +41,35 @@
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
+    "@types/jsdom": "^21.1.7",
     "@types/node": "^20.0.0",
     "esbuild": "^0.25.10",
     "jest": "^30.1.3",
     "jest-environment-jsdom": "^30.2.0",
+    "jsdom": "^26.1.0",
     "ts-jest": "^29.4.4",
     "typescript": "^5.9.3"
   },
   "files": [
     "dist/**/*",
+    "!dist/tests/**",
+    "!dist/tests/**/*",
+    "compiler/**/*.ts",
     "livetemplate.css",
     "README.md",
     "LICENSE"
   ],
   "dependencies": {
     "@types/morphdom": "^2.3.0",
-    "morphdom": "^2.7.7"
+    "morphdom": "^2.7.7",
+    "parse5": "^7.3.0"
+  },
+  "peerDependencies": {
+    "esbuild": ">=0.25.10"
+  },
+  "peerDependenciesMeta": {
+    "esbuild": {
+      "optional": true
+    }
   }
 }

@@ -6,6 +6,7 @@ module.exports = {
   testMatch: ['**/*.test.ts', '**/*.spec.ts'],
   collectCoverageFrom: [
     'livetemplate-client.ts',
+    'compiler/**/*.ts',
     'dom/**/*.ts',
     'state/**/*.ts',
     'transport/**/*.ts',

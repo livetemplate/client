@@ -356,6 +356,10 @@ verify_build() {
         "dist/livetemplate-client.js"
         "dist/livetemplate-client.d.ts"
         "dist/livetemplate-client.browser.js"
+        "dist/compiler/cli.js"
+        "dist/compiler/compile-attributes.js"
+        "dist/compiler/compile-attributes.d.ts"
+        "dist/compiler/types.d.ts"
     )
     for f in "${required_files[@]}"; do
         if [ ! -s "$f" ]; then
@@ -373,6 +377,24 @@ verify_build() {
         exit 1
     }
     log_info "Smoke test passed"
+
+    node -e "
+        const c = require('./dist/compiler/compile-attributes.js');
+        if (typeof c.compileAttributes !== 'function') process.exit(1);
+    " || {
+        log_error "Compiler smoke test failed: module doesn't export compileAttributes"
+        exit 1
+    }
+    node dist/compiler/cli.js --help > /dev/null || {
+        log_error "Compiler CLI smoke test failed"
+        exit 1
+    }
+    log_info "Compiler smoke tests passed"
+
+    if grep -Eq 'compileAttributes|client-only attribute compiler|fs/promises|require\("esbuild"\)' dist/livetemplate-client.browser.js; then
+        log_error "Browser bundle contains Node-only compiler code"
+        exit 1
+    fi
 
     local pkg_version
     pkg_version=$(jq -r '.version' package.json)
@@ -395,6 +417,14 @@ verify_package_contents() {
         "dist/livetemplate-client.js"
         "dist/livetemplate-client.d.ts"
         "dist/livetemplate-client.browser.js"
+        "dist/compiler/cli.js"
+        "dist/compiler/compile-attributes.js"
+        "dist/compiler/compile-attributes.d.ts"
+        "dist/compiler/types.d.ts"
+        "compiler/cli.ts"
+        "compiler/compile-attributes.ts"
+        "compiler/types.ts"
+        "compiler/handler-types.ts"
     )
     for f in "${required_in_pack[@]}"; do
         if ! echo "$pack_output" | grep -qF "$f"; then
@@ -402,6 +432,10 @@ verify_package_contents() {
             exit 1
         fi
     done
+    if echo "$pack_output" | grep -qF "dist/tests/"; then
+        log_error "npm pack must not contain compiled tests"
+        exit 1
+    fi
 
     log_info "Package contents verified"
 }
