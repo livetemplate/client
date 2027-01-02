@@ -102,6 +102,18 @@ describe("compile-time client-only attributes", () => {
     expect(generateEntry(manifest, template).used).toEqual(["lvt-x:scenes"]);
   });
 
+  it("handles consecutive low surrogates without crashing", () => {
+    const pair = String.fromCharCode(0xdc00, 0xdc00);
+    const template = `<div data-pair="${pair}" title="{{.Name}} lvt-x:sounds" lvt-x:photo-zoom></div>`;
+    expect(Array.from(findAttributeNames(template))).toEqual(["lvt-x:photo-zoom"]);
+  });
+
+  it("preserves marker offsets after a valid surrogate pair", () => {
+    const pair = String.fromCharCode(0xd83d, 0xde00);
+    const template = `<div data-pair="${pair}" title="{{.Name}} lvt-x:sounds" lvt-x:photo-zoom></div>`;
+    expect(Array.from(findAttributeNames(template))).toEqual(["lvt-x:photo-zoom"]);
+  });
+
   it("handles Go actions without hiding adjacent HTML attributes", () => {
     const template = `
       {{if .Enabled}}<div {{if .Photo}} lvt-x:photo-zoom{{end}} title="{{.Name}} lvt-x:sounds">

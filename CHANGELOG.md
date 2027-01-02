@@ -5,6 +5,16 @@ All notable changes to @livetemplate/client will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Node.js 20.19+, 22.13+, or 23.5+ is now required.** The updated parser needs stable `require(ESM)` support. Node 18 users can stay on 0.39.9.
+
+### Fixed
+
+- **The attribute compiler handles consecutive low surrogates without crashing.** Update `parse5` to 8.1.1. This addresses [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
+
 ## [v0.39.9] - 2027-01-02
 
 ### Added

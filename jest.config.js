@@ -4,6 +4,11 @@ module.exports = {
   testEnvironment: 'jsdom',
   roots: ['<rootDir>/tests'],
   testMatch: ['**/*.test.ts', '**/*.spec.ts'],
+  transform: {
+    '^.+\\.tsx?$': 'ts-jest',
+    '/node_modules/(parse5|entities)/.+\\.js$': '<rootDir>/tests/esbuild-transformer.cjs',
+  },
+  transformIgnorePatterns: ['/node_modules/(?!parse5/|entities/)'],
   collectCoverageFrom: [
     'livetemplate-client.ts',
     'compiler/**/*.ts',

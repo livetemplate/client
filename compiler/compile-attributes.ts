@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { dirname, join, resolve } from "path";
-import { parse, parseFragment } from "parse5";
+import { parse, parseFragment } from "./parse5-cjs";
 import { lvtSelector } from "../utils/lvt-selector";
 import type {
   ClientOnlyAttributeDefinition,

@@ -5,6 +5,9 @@
   "main": "dist/livetemplate-client.js",
   "browser": "dist/livetemplate-client.browser.js",
   "types": "dist/livetemplate-client.d.ts",
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=23.5.0"
+  },
   "bin": {
     "lvt-compile-attributes": "dist/compiler/cli.js"
   },
@@ -62,7 +65,7 @@
   "dependencies": {
     "@types/morphdom": "^2.3.0",
     "morphdom": "^2.7.7",
-    "parse5": "^7.3.0"
+    "parse5": "^8.1.1"
   },
   "peerDependencies": {
     "esbuild": ">=0.25.10"
