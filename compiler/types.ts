@@ -35,7 +35,7 @@ export interface CompileAttributesOptions {
   rootDir?: string;
   /** Manifest path, absolute or relative to rootDir. Defaults to client/attributes.json. */
   manifestPath?: string;
-  /** Fail instead of writing when bytes differ; LF and CRLF are treated as equivalent. */
+  /** Fail instead of writing when output differs; equivalent LF and CRLF files are preserved. */
   check?: boolean;
   /** Overrides the manifest notice with JavaScript comments. The strict directive is always appended. */
   notice?: string;

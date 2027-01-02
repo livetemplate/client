@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Compile-time client-only attributes.** The Node-only `compileAttributes` API and `lvt-compile-attributes` CLI bundle `lvt-x:*` handlers into a standalone JavaScript IIFE. Element and page handlers support dependency ordering and reproducibility checks. Page handlers use a pre-initialization marker snapshot. The scanner reads HTML attributes case-insensitively and ignores prose, values, and raw text. Notices are comment-only, and empty templates require explicit opt-in. Listeners last for the static page lifetime. The generated file adds no LiveTemplate browser runtime or server channel.
+- **Compile-time client-only attributes.** The Node-only `compileAttributes` API and `lvt-compile-attributes` CLI bundle `lvt-x:*` handlers into a standalone JavaScript IIFE. Element and page handlers support dependency ordering and reproducibility checks. Page handlers use a pre-initialization marker snapshot. The scanner reads HTML attributes case-insensitively and ignores prose, values, and raw text. Notices are comment-only, and empty templates require explicit opt-in. Output replacement is atomic, and equivalent line endings are preserved. Listeners last for the static page lifetime. The generated file adds no LiveTemplate browser runtime or server channel.
 
 ## [v0.39.8] - 2026-12-21
 

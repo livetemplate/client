@@ -2,7 +2,8 @@
  * @jest-environment node
  */
 
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "fs/promises";
+import fsPromises = require("fs/promises");
 import { tmpdir } from "os";
 import { join, relative } from "path";
 import { JSDOM } from "jsdom";
@@ -205,6 +206,18 @@ describe("compile-time client-only attributes", () => {
       <main lvt-x:scenes="enabled"></main>
     `;
     expect(Array.from(findAttributeNames(template))).toEqual(["lvt-x:scenes"]);
+  });
+
+  it("matches parse5 for plaintext, CDATA, and quoted angle brackets", () => {
+    expect(Array.from(findAttributeNames(
+      '<div title="1 > 0" lvt-x:photo-zoom></div>',
+    ))).toEqual(["lvt-x:photo-zoom"]);
+    expect(Array.from(findAttributeNames(
+      "<![CDATA[<div lvt-x:sounds></div>]]><div lvt-x:photo-zoom></div>",
+    ))).toEqual(["lvt-x:photo-zoom"]);
+    expect(Array.from(findAttributeNames(
+      "<plaintext><div lvt-x:sounds></div></plaintext><div lvt-x:photo-zoom></div>",
+    ))).toEqual([]);
   });
 
   it("matches HTML attribute names and manifest names case-insensitively", () => {
@@ -414,7 +427,7 @@ describe("compile-time client-only attributes", () => {
     }
   });
 
-  it("checks output bytes and tolerates CRLF only in check mode", async () => {
+  it("checks output bytes and preserves equivalent CRLF files", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "client-attributes-bytes-"));
     const notice = "/* Generated \uFFFD */";
     try {
@@ -440,13 +453,12 @@ describe("compile-time client-only attributes", () => {
       const replacementIndex = canonical.indexOf(replacement);
       expect(replacementIndex).toBeGreaterThanOrEqual(0);
 
-      await writeFile(
-        outputPath,
-        Buffer.from(canonical.toString("utf8").replace(/\n/g, "\r\n")),
-      );
+      const crlf = Buffer.from(canonical.toString("utf8").replace(/\n/g, "\r\n"));
+      await writeFile(outputPath, crlf);
       await expect(compileAttributes({ rootDir, notice, check: true }))
         .resolves.toMatchObject({ changed: false });
-      expect((await compileAttributes({ rootDir, notice })).changed).toBe(true);
+      expect((await compileAttributes({ rootDir, notice })).changed).toBe(false);
+      expect(await readFile(outputPath)).toEqual(crlf);
 
       const corrupted = Buffer.concat([
         canonical.subarray(0, replacementIndex),
@@ -458,6 +470,41 @@ describe("compile-time client-only attributes", () => {
         .rejects.toThrow(/static\/app\.js is stale/);
       expect(await readFile(outputPath)).toEqual(corrupted);
     } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the original bundle when atomic replacement fails", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "client-attributes-atomic-"));
+    const renameSpy = jest.spyOn(fsPromises, "rename").mockRejectedValue(
+      new Error("simulated rename failure"),
+    );
+    try {
+      await mkdir(join(rootDir, "client/attributes"), { recursive: true });
+      await mkdir(join(rootDir, "templates"), { recursive: true });
+      await mkdir(join(rootDir, "static"), { recursive: true });
+      await writeFile(join(rootDir, "client/attributes.json"), JSON.stringify({
+        attributes: [
+          { name: "lvt-x:copy", module: "./attributes/copy.js", kind: "element" },
+        ],
+      }));
+      await writeFile(
+        join(rootDir, "templates/index.tmpl"),
+        '<div lvt-x:copy="enabled"></div>',
+      );
+      await writeFile(
+        join(rootDir, "client/attributes/copy.js"),
+        "export default { onElementAdded() {} };\n",
+      );
+      const outputPath = join(rootDir, "static/app.js");
+      await writeFile(outputPath, "original bundle\n");
+
+      await expect(compileAttributes({ rootDir })).rejects.toThrow("simulated rename failure");
+      expect(await readFile(outputPath, "utf8")).toBe("original bundle\n");
+      const entries = await readdir(join(rootDir, "static"));
+      expect(entries.filter((entry) => entry.startsWith(".lvt-attributes-"))).toEqual([]);
+    } finally {
+      renameSpy.mockRestore();
       await rm(rootDir, { recursive: true, force: true });
     }
   });

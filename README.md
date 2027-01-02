@@ -258,7 +258,7 @@ npm install --save-dev @livetemplate/client esbuild
 npx lvt-compile-attributes --root .
 ```
 
-The default manifest path is `client/attributes.json`. Module paths resolve relative to that manifest. Template and output paths resolve relative to `--root`. Handler dependency graphs must produce only the configured JavaScript file; CSS or other additional esbuild outputs are rejected rather than discarded.
+The default manifest path is `client/attributes.json`. Module paths resolve relative to that manifest. Template and output paths resolve relative to `--root`. The manifest is trusted build input; these paths are not sandboxed and may reference files outside the root. Handler dependency graphs must produce only the configured JavaScript file; CSS or other additional esbuild outputs are rejected rather than discarded.
 
 `ctx.value` reads the element's current attribute value. `ctx.signal` covers the static page lifetime, including back/forward-cache restores. Static handlers arm by attribute presence in the rendered document when the bundle evaluates, including an empty value. Page handlers also run only when their marker is present. The bundle snapshots every marker's elements before directly requiring handler modules. Empty snapshots skip that handler's require and initialization, and later handlers use the same snapshot, so one handler cannot arm another. Shared imports should be side-effect-free because an active handler can initialize them. Static handlers do not receive server renders, dynamic disarming, later DOM insertions, or `ctx.send`; use the runtime handlers above when those are needed. Runtime handlers instead require a non-empty value.
 
@@ -315,7 +315,7 @@ The compiler rejects unknown or malformed attributes and missing dependencies. A
 
 A template with no compile-time markers fails by default instead of replacing an existing bundle. Set `allowEmpty: true` in the manifest or pass `allowEmpty: true` to the Node API when an empty IIFE is intentional.
 
-Check that the checked-in bundle matches a fresh compilation in CI. The check compares bytes and accepts LF/CRLF differences, but rejects every other change. Use the same locked esbuild version for generation and checking because its emission can change between releases:
+Check that the checked-in bundle matches a fresh compilation in CI. Compilation and `--check` preserve equivalent LF/CRLF files. Other differences are written during compilation and reported as stale by `--check`. Changed files are replaced atomically. Use the same locked esbuild version for generation and checking because its emission can change between releases:
 
 ```bash
 npx lvt-compile-attributes --root . --check

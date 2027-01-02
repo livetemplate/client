@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "fs/promises";
-import { dirname, resolve } from "path";
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "fs/promises";
+import { dirname, join, resolve } from "path";
 import { parse, parseFragment } from "parse5";
 import { lvtSelector } from "../utils/lvt-selector";
 import type {
@@ -42,6 +42,7 @@ const rawTextTags = new Set([
   "noembed",
   "noframes",
   "noscript",
+  "plaintext",
 ]);
 
 interface HtmlNode {
@@ -148,6 +149,8 @@ function hasActionSeparation(previous: string | undefined, next: string | undefi
 }
 
 function isRawEndTag(template: string, index: number, tagName: string): boolean {
+  // HTML plaintext has no closing tag; everything after it remains raw text.
+  if (tagName === "plaintext") return false;
   if (template[index] !== "<" || template[index + 1] !== "/") return false;
   const candidate = template.slice(index + 2, index + 2 + tagName.length).toLowerCase();
   if (candidate !== tagName) return false;
@@ -485,7 +488,10 @@ function stripGoTemplateActions(template: string): string {
     if (transformed === source) return source;
     source = transformed;
   }
-  throw new Error("Go template actions could not be normalized safely by the static attribute scanner.");
+  const snippet = source.slice(0, 160);
+  throw new Error(
+    `Go template actions could not be normalized safely after 8 passes. Source starts with ${JSON.stringify(snippet)}.`,
+  );
 }
 
 function hasExplicitDocumentTag(node: HtmlNode): boolean {
@@ -841,16 +847,24 @@ export async function compileAttributes(
     throw error;
   });
   const unchanged = current !== null && (
-    current.equals(outputBytes) ||
-    (options.check === true && normalizeCrlf(current).equals(normalizeCrlf(outputBytes)))
+    current.equals(outputBytes) || normalizeCrlf(current).equals(normalizeCrlf(outputBytes))
   );
   if (unchanged) return { changed: false, outputPath, used };
   if (options.check) {
     throw new Error(
-      `${outputPath} is stale. Run lvt-compile-attributes with the same esbuild version (${esbuild.version}) and line endings, then commit the result.`,
+      `${outputPath} is stale. Run lvt-compile-attributes with the same esbuild version (${esbuild.version}), then commit the result.`,
     );
   }
-  await mkdir(dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, outputBytes);
+
+  const outputDir = dirname(outputPath);
+  await mkdir(outputDir, { recursive: true });
+  const temporaryDir = await mkdtemp(join(outputDir, ".lvt-attributes-"));
+  const temporaryPath = join(temporaryDir, "output.js");
+  try {
+    await writeFile(temporaryPath, outputBytes);
+    await rename(temporaryPath, outputPath);
+  } finally {
+    await rm(temporaryDir, { recursive: true, force: true });
+  }
   return { changed: true, outputPath, used };
 }
