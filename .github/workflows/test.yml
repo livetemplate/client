@@ -48,3 +48,28 @@ jobs:
         test -f dist/livetemplate-client.js
         test -f dist/livetemplate-client.browser.js
         test -f dist/livetemplate-client.d.ts
+        test -f dist/compiler/cli.js
+        test -f dist/compiler/compile-attributes.js
+        test -f dist/compiler/compile-attributes.d.ts
+        test -f dist/compiler/types.d.ts
+        node dist/compiler/cli.js --help > /dev/null
+        node -e "const c = require('./dist/compiler/compile-attributes.js'); if (typeof c.compileAttributes !== 'function') process.exit(1)"
+        if grep -Eq 'compileAttributes|client-only attribute compiler|fs/promises|require\("esbuild"\)' dist/livetemplate-client.browser.js; then
+          echo 'Browser bundle contains Node-only compiler code'
+          exit 1
+        fi
+        npm pack --dry-run --json 2>/dev/null | node -e '
+          let input = "";
+          process.stdin.on("data", chunk => input += chunk);
+          process.stdin.on("end", () => {
+            const result = JSON.parse(input)[0];
+            for (const path of ["compiler/cli.ts", "compiler/compile-attributes.ts", "compiler/types.ts", "compiler/handler-types.ts"]) {
+              if (!result.files.some(file => file.path === path)) {
+                throw new Error(`npm pack missing ${path}`);
+              }
+            }
+            if (result.files.some(file => file.path.startsWith("dist/tests/"))) {
+              throw new Error("npm pack contains compiled tests");
+            }
+          });
+        '
